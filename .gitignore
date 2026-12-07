@@ -57,3 +57,24 @@ __pycache__/
 ai-engine/fastgame/*.c
 ai-engine/fastgame/*.html
 ai-engine/build/
+
+# Local training run metadata, logs and candidate models
+ai-engine/training_runs/
+
+ai-engine/model_registry/
+
+ai-engine/benchmark_runs/
+
+ai-engine/job_runtime/
+
+# Generated pilot dataset; regenerate from the local PGN using the documented command.
+ai-engine/pilot_2500_result_gameid.csv
+ai-engine/pilot_2500_prepared.csv
+ai-engine/prepared_datasets/
+
+# Local administrator credential (mounted as a Docker secret)
+ai-engine/.admin-token
+
+ai-engine/lc0_training_data
+
+Licenta

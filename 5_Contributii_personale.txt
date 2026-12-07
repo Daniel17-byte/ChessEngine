@@ -1,0 +1,62 @@
+5. Contributii personale:
+
+Contributii personale din cadrul proiectului au acoperit atat partea de implementare efectiva, cat si partea de integrare, stabilizare si validare. Accentul principal a fost pus pe transformarea unui set de componente partial functionale intr-un flux complet utilizabil in scenarii reale (doi utilizatori, doua browsere, servicii distribuite).
+
+1) Contributii pe frontend (`chess-web-ui`)
+
+- Am integrat fluxul complet de matchmaking in interfata de joc:
+  - intrare in coada,
+  - polling status,
+  - iesire din coada,
+  - reactii UI pentru stari intermediare (searching, matched, error).
+- Am activat efectiv modul PvP in dialogul de creare joc nou, inlocuind starea de tip "coming soon" cu flux functional.
+- Am extins contextul de joc pentru a include metadate PvP (`matchId`, adversar, tip joc), astfel incat informatiile de meci sa fie consistente in componente.
+- Am ajustat mecanismul de sincronizare a tablei pentru PvP prin interogare periodica a starii de joc.
+- Am actualizat clientii API pentru a transmite contextul de sesiune (`matchId`, `playerId`) la apelurile critice.
+
+2) Contributii pe backend matchmaking (`matchmaking-be`)
+
+- Am adaugat endpoint-ul de obtinere meci dupa ID (`GET /api/matches/{id}`), necesar frontend-ului pentru determinarea rolului jucatorului in meci.
+- Am extins testarea controller/service cu scenarii suplimentare relevante pentru integrarea reala cu FE.
+- Am implementat comportament robust la indisponibilitatea RabbitMQ:
+  - publicarea mesajelor in broker este tratata cu `try/catch`;
+  - logica de matchmaking continua in memorie daca brokerul nu este disponibil;
+  - se evita blocarea utilizatorului din cauza unei dependinte auxiliare.
+
+3) Contributii pe backend engine (`ai-engine`)
+
+- Am refactorizat modul de gestionare a jocurilor din model global intr-un model multi-sesiune.
+- Am introdus stocare sesiuni pe `matchId`, permitand meciuri concurente independente.
+- Am adaugat validare pe `playerId` pentru operatiile PvP, astfel incat doar jucatorii inregistrati intr-un meci sa poata interactiona cu sesiunea respectiva.
+- Am propagat contextul de sesiune in endpoint-uri (`start_new_game`, `make_move`, `get_board`, `reset`, `set_player_color`).
+- Am introdus cleanup TTL pentru sesiuni expirate si mecanism periodic de curatare.
+
+4) Contributii pe API Gateway (`gateway-api`)
+
+- Am configurat rutare REST centralizata pentru endpoint-urile principale consumate de FE.
+- Am implementat un controller de proxy capabil sa redirectioneze request-uri catre microserviciul corect, pastrand status code si headers relevante.
+- Am adaugat configurare CORS adecvata pentru rularea frontend-ului local.
+- Am standardizat variabilele de configurare pentru URL-urile serviciilor downstream.
+
+5) Contributii de infrastructura si configurare
+
+- Am aliniat porturile microserviciilor astfel incat fiecare serviciu backend sa ruleze pe port distinct.
+- Am actualizat configurarile in `docker-compose` pentru corespondenta corecta intre servicii, porturi si variabile de mediu.
+- Am verificat functionalitatea pe scenarii locale reale prin comenzi de tip smoke test.
+
+6) Contributii de testare si validare
+
+- Am rulat si verificat testele Java in serviciile backend modificate.
+- Am rulat verificari TypeScript pentru frontend dupa fiecare set major de modificari API.
+- Am adaugat si executat teste Python dedicate izolarii sesiunilor PvP.
+- Am diagnosticat si corectat probleme de integrare aparute in rulare (ex.: erori 500 la matchmaking cauzate de RabbitMQ down).
+
+7) Impactul contributiilor
+
+Contributiile personale au avut impact direct asupra stabilitatii si completitudinii proiectului:
+
+- de la fluxuri partiale la fluxuri complete FE -> Gateway -> microservicii;
+- de la comportament fragil in fata dependintelor externe la comportament robust;
+- de la joc PvP limitat la jocuri concurente corect izolate.
+
+Aceste rezultate sustin caracterul aplicativ si tehnic al lucrarii de licenta si demonstreaza implicare directa in toate straturile relevante ale sistemului.

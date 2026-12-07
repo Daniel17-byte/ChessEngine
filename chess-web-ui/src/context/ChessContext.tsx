@@ -1,8 +1,10 @@
 "use client";
 
-import React, { createContext, useContext, useState, useCallback, useEffect } from "react";
+import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from "react";
 import { getBoard, makeMove, resetBoard, setPlayerColor as setBackendPlayerColor } from "../api/chessApi";
 import { recordWin, recordLoss, recordDraw } from "../api/statsApi";
+
+import { getPlayerIdentity } from "../utils/playerIdentity";
 
 export enum GameType {
     AI = "ai",
@@ -23,6 +25,8 @@ export type GameResult = "win" | "loss" | "draw" | null;
 
 interface ChessContextType {
     fen: string;
+    error: string | null;
+    connectionLost: boolean;
     setFen: (fen: string) => void;
     isLoading: boolean;
     makePlayerMove: (from: string, to: string, promotion?: string) => Promise<boolean>;
@@ -56,6 +60,8 @@ interface ChessContextType {
 export const ChessContext = createContext<ChessContextType | undefined>(undefined);
 
 export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+    const [error, setError] = useState<string | null>(null);
+    const [connectionLost, setConnectionLost] = useState(false);
     const [fen, setFen] = useState<string>("");
     const [isLoading, setIsLoading] = useState(false);
     const [lastAiMove, setLastAiMove] = useState<string | null>(null);
@@ -72,6 +78,9 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const [isCheckmate, setIsCheckmate] = useState(false);
     const [isStalemate, setIsStalemate] = useState(false);
     const [isCheck, setIsCheck] = useState(false);
+
+    const resultHandled = useRef(false);
+    const requestInFlight = useRef(false);
 
     const getUserId = (): string | null => {
         try {
@@ -118,10 +127,13 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }, [playerColor]);
 
     const makePlayerMove = async (from: string, to: string, promotion?: string): Promise<boolean> => {
-        if (isLoading || !gameStarted) return false;
+        if (requestInFlight.current || isLoading || !gameStarted || isGameOver) return false;
         const move = from + to + (promotion || "");
-        const playerId = getUserId();
+        const playerId = gameType === GameType.PVP ? getPlayerIdentity().playerId : getUserId();
 
+        requestInFlight.current = true;
+
+        setError(null);
         setIsLoading(true);
         try {
             if (gameType === GameType.PVP) {
@@ -137,6 +149,7 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             });
 
             if (data.error) {
+                setError(data.error === "Network error" ? "Connection failed. Please try again." : data.error);
                 console.warn("Move rejected:", data.error);
                 if (data.board) setFen(data.board);
                 return false;
@@ -152,7 +165,8 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             setIsGameOver(over);
             setMoveCount(prev => prev + 1);
 
-            if (over) {
+            if (over && !resultHandled.current) {
+                resultHandled.current = true;
                 const result = determineResult(data);
                 setGameResult(result);
                 await recordGameResult(result);
@@ -160,20 +174,30 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
             return true;
         } catch (err) {
+            setError("The move could not be sent. Please try again.");
             console.error("Move error:", err);
             return false;
         } finally {
+            requestInFlight.current = false;
             setIsLoading(false);
         }
     };
 
     const resetGame = async () => {
+        if (requestInFlight.current) return;
+        requestInFlight.current = true;
+        setError(null);
         setIsLoading(true);
         try {
             const fenResult = await resetBoard({
                 matchId: gameType === GameType.PVP ? pvpMatchId : null,
             });
-            setFen(fenResult ?? "");
+            if (!fenResult) {
+                setError("The game could not be reset. Your current position has been kept.");
+                return;
+            }
+            resultHandled.current = false;
+            setFen(fenResult);
             setLastAiMove(null);
             setIsGameOver(false);
             setGameResult(null);
@@ -185,8 +209,10 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             setPvpMatchId(null);
             setOpponentId(null);
         } catch (err) {
+            setError("The game could not be reset. Please try again.");
             console.error("Reset error:", err);
         } finally {
+            requestInFlight.current = false;
             setIsLoading(false);
         }
     };
@@ -197,10 +223,16 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
 
         let stopped = false;
+        let syncing = false;
 
         const syncBoard = async () => {
+            if (syncing || requestInFlight.current) return;
+            syncing = true;
             const boardState = await getBoard({ matchId: pvpMatchId });
-            if (!boardState || stopped) return;
+            syncing = false;
+            if (stopped || requestInFlight.current) return;
+            setConnectionLost(!boardState);
+            if (!boardState) return;
 
             setFen(boardState.board ?? "");
             setIsCheck(boardState.is_check || false);
@@ -210,7 +242,8 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             const over = boardState.is_checkmate || boardState.is_stalemate || boardState.is_insufficient_material || false;
             setIsGameOver(over);
 
-            if (over) {
+            if (over && !resultHandled.current) {
+                resultHandled.current = true;
                 const result = determineResult(boardState);
                 setGameResult(result);
             }
@@ -241,6 +274,9 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         newAiOpponent?: AiOpponent,
         multiplayerOptions?: { matchId?: number; opponentId?: string | null }
     ) => {
+        resultHandled.current = false;
+        setError(null);
+        setConnectionLost(false);
         setGameType(newGameType);
         setPlayerColor(newPlayerColor);
         setAiOpponent(newAiOpponent || AiOpponent.DANIBOT);
@@ -260,6 +296,8 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return (
         <ChessContext.Provider value={{
             fen,
+            error,
+            connectionLost,
             setFen,
             isLoading,
             makePlayerMove,

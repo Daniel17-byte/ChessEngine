@@ -1,4 +1,4 @@
-import { io, Socket } from "socket.io-client";
+import { io } from "socket.io-client";
 
 const ADMIN_API_HOST = process.env.NEXT_PUBLIC_ADMIN_API_HOST || "http://localhost:8080";
 const SOCKET_HOST = process.env.NEXT_PUBLIC_ADMIN_SOCKET_HOST || "http://localhost:5050";
@@ -6,6 +6,8 @@ const ADMIN_API_BASE = `${ADMIN_API_HOST}/api/admin`;
 
 export interface TrainingStatus {
     is_training: boolean;
+    run_id?: string;
+    metrics?: { rows?: number; positions_per_second?: number; validation?: { loss: number; top1: number; top5: number } };
     strategy: string | null;
     epochs: number;
     max_epochs: number;
@@ -27,16 +29,12 @@ export interface TrainingStrategy {
 }
 
 // --- WebSocket for real-time training status ---
-let socket: Socket | null = null;
 
 export function connectTrainingSocket(
     onStatus: (status: TrainingStatus) => void
 ): () => void {
-    if (socket) {
-        socket.disconnect();
-    }
-
-    socket = io(SOCKET_HOST, {
+    const socket = io(SOCKET_HOST, {
+        withCredentials: true,
         transports: ["websocket", "polling"],
         reconnection: true,
         reconnectionDelay: 1000,
@@ -56,10 +54,7 @@ export function connectTrainingSocket(
 
     // Return cleanup function
     return () => {
-        if (socket) {
-            socket.disconnect();
-            socket = null;
-        }
+        socket.disconnect();
     };
 }
 
@@ -68,6 +63,8 @@ export function connectTrainingSocket(
 export const getTrainingStatus = async (): Promise<TrainingStatus | null> => {
     try {
         const res = await fetch(`${ADMIN_API_BASE}/training/status`, {
+            signal: AbortSignal.timeout(10000),
+            cache: "no-store",
             credentials: "include",
         });
         if (!res.ok) return null;
@@ -84,7 +81,8 @@ export const startTraining = async (
     max_moves: number = 80,
     white_strategy: string = "model",
     black_strategy: string = "model",
-    fen_type: string = "endgames"
+    fen_type: string = "from_scratch",
+    csvOptions?: { dataset: string; batch_size: number; max_rows: number | null }
 ): Promise<boolean> => {
     try {
         const res = await fetch(`${ADMIN_API_BASE}/training/start`, {
@@ -98,7 +96,8 @@ export const startTraining = async (
                 max_moves,
                 white_strategy,
                 black_strategy,
-                fen_type
+                fen_type,
+                ...csvOptions
             }),
             credentials: "include",
         });
@@ -142,7 +141,9 @@ export interface EloLevelResult {
     wins: number;
     draws: number;
     losses: number;
-    win_rate: number;
+    win_rate: number | null;
+    capped?: number;
+    scored_games?: number;
     elo: number;
 }
 
@@ -157,37 +158,30 @@ export interface EloStatus {
     status: string;
 }
 
-export const startEloEstimation = async (gamesPerLevel: number = 20, maxLevel: number = 10): Promise<boolean> => {
-    try {
-        const res = await fetch(`${ADMIN_API_BASE}/elo/start`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ games_per_level: gamesPerLevel, max_level: maxLevel }),
-            credentials: "include",
-        });
-        return res.ok;
-    } catch (error) {
-        console.error("Start ELO estimation failed:", error);
-        return false;
+async function requestEloAction(action: "start" | "stop", input?: { games_per_level: number; max_level: number }): Promise<boolean> {
+    const response = await fetch(`${ADMIN_API_BASE}/elo/${action}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input || {}),
+        credentials: "include",
+    });
+    if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.error || "ELO request failed. Check the connection and try again.");
     }
-};
+    return true;
+}
 
-export const stopEloEstimation = async (): Promise<boolean> => {
-    try {
-        const res = await fetch(`${ADMIN_API_BASE}/elo/stop`, {
-            method: "POST",
-            credentials: "include",
-        });
-        return res.ok;
-    } catch (error) {
-        console.error("Stop ELO estimation failed:", error);
-        return false;
-    }
-};
+export const startEloEstimation = (gamesPerLevel = 20, maxLevel = 10): Promise<boolean> =>
+    requestEloAction("start", { games_per_level: gamesPerLevel, max_level: maxLevel });
+
+export const stopEloEstimation = (): Promise<boolean> => requestEloAction("stop");
 
 export const getEloStatus = async (): Promise<EloStatus | null> => {
     try {
         const res = await fetch(`${ADMIN_API_BASE}/elo/status`, {
+            signal: AbortSignal.timeout(10000),
+            cache: "no-store",
             credentials: "include",
         });
         if (!res.ok) return null;
@@ -199,23 +193,98 @@ export const getEloStatus = async (): Promise<EloStatus | null> => {
 };
 
 export function connectEloSocket(onStatus: (status: EloStatus) => void): () => void {
-    // Reuse the existing socket or create one
-    if (!socket) {
-        socket = io(SOCKET_HOST, {
-            transports: ["websocket", "polling"],
+    const socket = io(SOCKET_HOST, {
+            withCredentials: true,
+        transports: ["websocket", "polling"],
             reconnection: true,
             reconnectionDelay: 1000,
         });
-    }
 
     socket.on("elo_status", (data: EloStatus) => {
         onStatus(data);
     });
 
     return () => {
-        if (socket) {
-            socket.off("elo_status");
-        }
+        socket.disconnect();
     };
 }
 
+
+export interface TrainingDataset { name: string; has_result: boolean; has_game_id: boolean; has_prepared_split?: boolean; bytes: number }
+export interface TrainingRun {
+    id: string; strategy: string; status: string; started_at: string; finished_at: string | null;
+    config: { epochs: number; dataset?: string }; message?: string;
+    metrics: NonNullable<TrainingStatus["metrics"]>;
+}
+export async function getTrainingDatasets(): Promise<TrainingDataset[]> {
+    const response = await fetch(`${ADMIN_API_BASE}/training/datasets`, { credentials: "include" });
+    if (!response.ok) throw new Error("Could not load training datasets");
+    return (await response.json()).datasets;
+}
+export async function getTrainingRuns(): Promise<TrainingRun[]> {
+    const response = await fetch(`${ADMIN_API_BASE}/training/runs`, { credentials: "include" });
+    if (!response.ok) throw new Error("Could not load training history");
+    return (await response.json()).runs;
+}
+
+export interface MetricPoint {
+    phase: string; epoch: number; rows?: number; loss?: number; top1?: number;
+    validation?: { rows: number; loss: number; top1: number; top5: number };
+}
+export async function getRunMetrics(id: string): Promise<MetricPoint[]> {
+    const response = await fetch(`${ADMIN_API_BASE}/training/runs/${encodeURIComponent(id)}/metrics`, { credentials: "include" });
+    if (!response.ok) throw new Error("Could not load run metrics");
+    return (await response.json()).series;
+}
+export async function resumeTraining(id: string): Promise<void> {
+    const response = await fetch(`${ADMIN_API_BASE}/training/runs/${encodeURIComponent(id)}/resume`, { method: "POST", credentials: "include" });
+    if (!response.ok) {
+        const data = await response.json();
+        throw new Error(data.error || "Could not resume training");
+    }
+}
+
+export interface RegisteredModel { sha256: string; run_id: string | null; variant: string; registered_at: string }
+export interface ModelState { active: RegisteredModel | null; previous: RegisteredModel | null; fallback: string | null }
+export async function getModels(): Promise<ModelState> {
+    const res = await fetch(`${ADMIN_API_BASE}/models`, { credentials: "include" });
+    if (!res.ok) throw new Error("Could not load the active model");
+    return res.json();
+}
+export async function changeModel(action: "promote" | "rollback", run_id?: string, variant?: string): Promise<ModelState> {
+    const res = await fetch(`${ADMIN_API_BASE}/models/${action}`, {
+        method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ run_id, variant }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Could not change the model");
+    return data;
+}
+
+export interface BenchmarkRun {
+    id: string; status: string; started_at: string; message?: string;
+    config: { run_id: string; variant: string; pairs: number; max_plies: number; mode?: string; simulations?: number };
+    metrics: { win?: number; draw?: number; loss?: number; capped?: number; score?: number | null; pairs?: { complete_scored_pairs: number; excluded_pairs: number; mean_score: number | null; bootstrap_95: [number, number] | null } };
+}
+export async function getBenchmarks(): Promise<{ running: boolean; runs: BenchmarkRun[] }> {
+    const res = await fetch(`${ADMIN_API_BASE}/benchmarks`, { credentials: "include" });
+    if (!res.ok) throw new Error("Could not load benchmarks");
+    return res.json();
+}
+export async function benchmarkAction(action: "start" | "stop", input?: { run_id: string; variant: string; pairs: number; max_plies: number; mode: string; simulations: number }): Promise<void> {
+    const res = await fetch(`${ADMIN_API_BASE}/benchmarks/${action}`, {
+        method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input || {}),
+    });
+    if (!res.ok) { const data = await res.json(); throw new Error(data.error || "Benchmark request failed"); }
+}
+export const benchmarkReportUrl = (id: string) => `${ADMIN_API_BASE}/benchmarks/${encodeURIComponent(id)}/report`;
+
+export async function adminSession(method: "GET" | "POST" | "DELETE", token?: string): Promise<{ authorized: boolean; configured?: boolean }> {
+    const response = await fetch(`${ADMIN_API_BASE}/session`, {
+        method, credentials: "include", cache: "no-store", signal: AbortSignal.timeout(10000),
+        ...(method === "POST" ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) } : {}),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Admin access failed");
+    return data;
+}

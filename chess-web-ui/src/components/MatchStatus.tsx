@@ -5,12 +5,16 @@ import { GameType, useChess } from "../context/ChessContext";
 import styles from "./MatchStatus.module.css";
 
 export const MatchStatus: React.FC = () => {
-    const { moveCount, isGameOver, lastAiMove, isCheck, gameType, pvpMatchId, opponentId } = useChess();
+    const { moveCount, isGameOver, lastAiMove, isCheck, gameType, pvpMatchId, opponentId, fen, playerColor, isLoading, error, connectionLost } = useChess();
+
+    const myTurn = fen.split(" ")[1] === (playerColor === "white" ? "w" : "b");
+    const status = isGameOver ? "Game over" : connectionLost ? "Connection lost — reconnecting…" : isLoading ? (gameType === GameType.AI ? "AI is thinking…" : "Sending move…") : myTurn ? (isCheck ? "Your turn — check!" : "Your turn") : "Waiting for opponent…";
 
     return (
-        <div className={styles.statusBar}>
+        <>
+        <div className={styles.statusBar} role="status" aria-live="polite">
             <div className={styles.statusItem}>
-                <span className={styles.label}>Moves</span>
+                <span className={styles.label}>Your moves</span>
                 <span className={styles.value}>{moveCount}</span>
             </div>
 
@@ -31,9 +35,11 @@ export const MatchStatus: React.FC = () => {
             <div className={styles.statusItem}>
                 <span className={styles.label}>Status</span>
                 <span className={`${styles.value} ${isGameOver ? styles.gameOver : isCheck ? styles.check : styles.active}`}>
-                    {isGameOver ? "🏁 Over" : isCheck ? "⚠️ Check" : "🎮 Playing"}
+                    {status}
                 </span>
             </div>
         </div>
+        {error && <p role="alert" style={{ color: "#b91c1c", margin: "8px 0", textAlign: "center" }}>{error}</p>}
+        </>
     );
 };

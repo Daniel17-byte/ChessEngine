@@ -1,0 +1,65 @@
+3. Rezultate obtinute:
+
+In urma implementarii si integrarii componentelor, proiectul a atins un nivel functional semnificativ, acoperind obiectivele principale propuse in tema. Rezultatele pot fi prezentate pe straturi: functional, arhitectural, operational si de calitate software.
+
+1) Rezultate functionale la nivel de produs
+
+- Aplicatia permite autentificarea utilizatorilor si utilizarea unei sesiuni de joc in interfata web.
+- Tabla de sah este interactiva, suporta mutari si afiseaza stari de joc relevante (check, checkmate, stalemate, game over).
+- Modul AI este operational: utilizatorul poate porni jocuri impotriva motorului AI si poate selecta tipul de adversar.
+- Modul PvP este operational pentru doua browsere diferite:
+  - ambii jucatori sunt alocati intr-un meci;
+  - jocul este sincronizat pe acelasi `matchId`;
+  - mutarile unui jucator sunt vizibile celuilalt.
+- Mecanismul de matchmaking este functional (join, status, leave, matched).
+
+2) Rezultate arhitecturale
+
+- Solutia este separata in microservicii, fiecare cu responsabilitate clara.
+- API Gateway a devenit punctul principal de intrare pentru request-urile REST din frontend, ceea ce simplifica configurarea clientului si permite schimbari interne in backend fara impact direct in UI.
+- Configurarea porturilor backend a fost standardizata pe porturi distincte, reducand conflictele in dezvoltare si testare.
+
+3) Rezultate tehnice importante obtinute in iteratiile de integrare
+
+- A fost eliminata dependenta de stare globala pentru jocurile PvP in engine.
+  - Initial, o singura stare de joc crea conflicte la meciuri concurente.
+  - Dupa refactorizare, fiecare meci foloseste sesiune proprie, identificata prin `matchId`.
+- A fost introdus contextul de joc (`matchId`, `playerId`) in apelurile critice de backend.
+- A fost implementat cleanup TTL pentru sesiunile inactive, imbunatatind comportamentul pe rulare prelungita.
+- A fost rezolvata situatia in care indisponibilitatea RabbitMQ genera erori 500 la matchmaking:
+  - publicarea in RabbitMQ este tratata acum rezilient;
+  - fluxul principal de matchmaking continua local.
+
+4) Rezultate privind fiabilitatea operationala
+
+- Serviciile pornesc in mod reproductibil in mediu local, prin Docker Compose.
+- Endpoint-urile principale au fost validate prin teste automate si teste manuale de tip smoke.
+- Fluxurile critice FE -> Gateway -> microservicii au fost validate pentru rutele importante.
+
+5) Rezultate privind calitatea codului si verificarea
+
+- Testele backend Java din serviciile cheie ruleaza cu succes dupa modificarile majore.
+- Frontend-ul trece verificarea TypeScript fara erori de tip.
+- Fisierele Python modificate in engine trec verificari de sintaxa.
+- Au fost adaugate teste dedicate pentru izolarea sesiunilor PvP si curatarea sesiunilor expirate.
+
+6) Rezultate din perspectiva obiectivelor de licenta
+
+Proiectul nu ramane la nivel de prototip minimal, ci demonstreaza:
+
+- o arhitectura distribuita reala;
+- integrarea tehnologica multiplatforma (Java, Python, React);
+- rezolvarea unor probleme reale de integrare (routing, sesiuni concurente, dependinte externe);
+- o baza valida pentru extinderi ulterioare (de exemplu websocket real-time complet, turnee, ranking avansat).
+
+In concluzie, rezultatele obtinute confirma indeplinirea obiectivelor tehnice de baza si ofera un nivel de maturitate suficient pentru prezentare in cadrul unei lucrari de licenta.
+
+7) Rezultate obtinute in zona de antrenare AI
+
+- Pipeline-ul de antrenare este functional end-to-end pentru mai multe strategii (`Mirror Match`, `Stockfish Trainer`, `Archive Alpha`).
+- Componenta administrativa permite controlul explicit al sesiunilor de training (start/stop/status), inclusiv monitorizare prin API si evenimente realtime.
+- Motorul salveaza modelul antrenat in format reutilizabil (de exemplu fisier de tip `.pth`), ceea ce permite iteratii succesive de imbunatatire fara a relua procesul de la zero.
+- Exista suport pentru estimare ELO, util pentru evaluarea comparativa a modelului in raport cu nivele de dificultate standardizate.
+- Au fost validate scenarii in care engine-ul ruleaza simultan functionalitatile de joc si cele administrative (antrenare/evaluare), fara a compromite fluxurile de baza ale aplicatiei.
+
+Prin aceste rezultate, functionalitatea centrala a proiectului (AI engine antrenabil) este demonstrata practic, nu doar conceptual.

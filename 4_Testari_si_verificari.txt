@@ -1,0 +1,115 @@
+4. Testari si verificari:
+
+Strategia de validare a proiectului a fost construita incremental, cu accent pe fluxurile critice pentru utilizator si pe zonele cu risc tehnic ridicat (matchmaking, rutare prin gateway, sesiuni PvP concurente, sincronizare stare). Testarea a combinat metode automate si verificari manuale orientate pe scenarii reale.
+
+1) Testari backend Java (Spring Boot)
+
+a) `matchmaking-be`
+
+Au fost utilizate teste unitare/integrare pentru:
+
+- logica de coada si matching (`MatchmakingQueueServiceTest`):
+  - join in coada,
+  - evitare duplicate,
+  - match instant la doi jucatori,
+  - tratare leave,
+  - corectitudinea starii cozii;
+- endpoint-uri REST (`MatchmakingQueueControllerTest`):
+  - validare request-uri,
+  - coduri HTTP,
+  - payload-uri de raspuns;
+- endpoint-uri de match (`MatchControllerTest`):
+  - listare,
+  - obtinere meci dupa ID,
+  - tratare caz not found.
+
+Executie: `./mvnw test`.
+
+b) `gateway-api`
+
+S-a verificat compilarea, initializarea contextului Spring si functionalitatea de baza a aplicatiei dupa introducerea controlerului de proxy si configurarii CORS.
+
+Executie: `./mvnw test`.
+
+2) Testari backend Python (`ai-engine`)
+
+a) Verificare sintaxa
+
+- Fisierele modificate au fost validate cu `python -m py_compile`, pentru detectarea rapida a erorilor de sintaxa.
+
+b) Teste dedicate pentru PvP
+
+Au fost adaugate teste automate (pytest) pentru:
+
+- izolarea sesiunilor pe `matchId`;
+- validarea accesului jucatorilor la sesiuni (blocare player neautorizat);
+- cleanup sesiuni expirate pe baza de TTL.
+
+Executie: `python -m pytest -q tests/test_pvp_sessions.py`.
+
+c) Smoke test operational
+
+A fost creat un script de smoke test care:
+
+- initializeaza doua meciuri distincte,
+- executa mutari in ambele,
+- verifica faptul ca board-urile raman diferite (izolare reala a starii).
+
+3) Testari frontend
+
+a) Verificare statica TypeScript
+
+- Validare de tipuri pentru codul API/context/componente afectate de schimbari.
+
+Executie: `npx tsc --noEmit`.
+
+b) Testare functionala manuala
+
+- deschidere in browser a ecranului de joc,
+- pornire joc nou AI,
+- pornire matchmaking PvP,
+- urmarire status coada,
+- confirmare intrare in meci si propagare mutari.
+
+4) Testari de integrare intre servicii
+
+S-au facut verificari prin `curl` pe endpoint-uri critice pentru a izola rapid problemele de infrastructura:
+
+- health/ping gateway;
+- endpoint-uri matchmaking direct si prin gateway;
+- endpoint-uri join queue;
+- verificari de cod HTTP si payload.
+
+Aceste teste au fost utile in diagnosticarea unei probleme reale: indisponibilitatea RabbitMQ care cauza erori 500 la join matchmaking. Dupa introducerea fallback-ului, comportamentul a devenit robust.
+
+5) Verificari de configurare si deploy local
+
+- validarea porturilor distincte intre microservicii;
+- verificarea variabilelor de mediu in `docker-compose`;
+- verificarea rutarii REST prin gateway catre serviciile downstream.
+
+6) Concluzie privind testarea
+
+Abordarea de testare a fost orientata pe valoare practica:
+
+- acoperire buna a zonelor cu impact major asupra utilizatorului;
+- detectarea timpurie a regresiilor in integrare;
+- confirmarea functionarii scenariilor cheie ale temei (AI, PvP, matchmaking, gateway).
+
+Desi exista loc pentru extindere (de exemplu testare E2E browser automatizata), nivelul actual de verificare este adecvat pentru o lucrare de licenta cu componenta software complexa, distribuita.
+
+7) Testari specifice pentru metodele de antrenament AI
+
+Au fost efectuate verificari functionale pentru partea de training, avand in vedere ca aceasta reprezinta functionalitatea principala a engine-ului:
+
+- verificarea endpoint-urilor administrative de training:
+  - `GET /api/admin/training/status`
+  - `POST /api/admin/training/start`
+  - `POST /api/admin/training/stop`
+  - `GET /api/admin/strategies`
+- verificarea transmiterii statusului in timp real prin socket events (`training_status`, respectiv status ELO);
+- validarea executiei scripturilor de antrenament pentru strategiile disponibile (`Mirror Match`, `Stockfish Trainer`, `Archive Alpha`), inclusiv parsarea progresului pe epoci/batch-uri;
+- verificarea salvarii modelului antrenat dupa finalizarea unei rulari;
+- verificarea pornirii/opriri controlate a antrenarii fara blocarea serverului.
+
+Aceste validari confirma ca subsistemul de training este operational si poate fi folosit in mod repetat pentru iteratii de imbunatatire a modelului AI.

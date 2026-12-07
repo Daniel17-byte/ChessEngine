@@ -8,7 +8,7 @@ WORKDIR /app
 
 # Copiem fișierele de configurare și instalăm dependențele
 COPY package.json package-lock.json ./
-RUN npm install
+RUN npm ci
 
 # Copiem restul codului sursă
 COPY . .

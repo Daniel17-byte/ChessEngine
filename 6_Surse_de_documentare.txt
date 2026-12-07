@@ -1,0 +1,131 @@
+6. Surse de documentare:
+
+In realizarea proiectului au fost utilizate surse oficiale de documentare tehnica, articole de referinta si materiale interne de proiect. Selectia surselor a urmarit in mod explicit fiabilitatea informatiei, compatibilitatea cu versiunile utilizate in implementare si relevanta pentru problemele concrete rezolvate.
+
+1) Framework-uri si platforme backend
+
+a) Spring Boot
+
+- Documentatie oficiala: https://docs.spring.io/spring-boot/docs/current/reference/html/
+- Utilizare in proiect:
+  - configurare aplicatii,
+  - management proprietati,
+  - bootstrapping servicii,
+  - testare context aplicatie.
+
+b) Spring Framework (Web / MVC)
+
+- Documentatie oficiala: https://docs.spring.io/spring-framework/reference/web.html
+- Utilizare in proiect:
+  - endpoint-uri REST,
+  - manipulare request/response,
+  - configurare CORS,
+  - proxy REST in gateway.
+
+c) Spring AMQP / RabbitMQ integration
+
+- Documentatie oficiala: https://docs.spring.io/spring-amqp/reference/
+- Utilizare in proiect:
+  - publicare mesaje,
+  - consumatori Rabbit,
+  - gestionare exceptii de conectare broker.
+
+2) Broker de mesaje
+
+a) RabbitMQ
+
+- Documentatie oficiala: https://www.rabbitmq.com/documentation.html
+- Utilizare in proiect:
+  - model de exchange/queue/routing key,
+  - intelegerea cauzelor de `connection refused`,
+  - bune practici de conectare in mediu local/containerizat.
+
+3) Componenta AI si backend Python
+
+a) Flask
+
+- Documentatie oficiala: https://flask.palletsprojects.com/
+- Utilizare in proiect:
+  - definire endpoint-uri HTTP,
+  - management request context,
+  - integrare rapida pentru motorul de joc.
+
+b) Flask-SocketIO
+
+- Documentatie oficiala: https://flask-socketio.readthedocs.io/
+- Utilizare in proiect:
+  - evenimente realtime pentru partea administrativa.
+
+c) python-chess
+
+- Documentatie oficiala: https://python-chess.readthedocs.io/
+- Utilizare in proiect:
+  - reprezentarea starii de joc,
+  - validare mutari,
+  - detectie stari finale.
+
+4) Frontend si tooling
+
+a) Next.js
+
+- Documentatie oficiala: https://nextjs.org/docs
+- Utilizare in proiect:
+  - structura aplicatie frontend,
+  - organizare pagini/componente,
+  - integrare API clients.
+
+b) React
+
+- Documentatie oficiala: https://react.dev/
+- Utilizare in proiect:
+  - state management la nivel de componente/context,
+  - randare UI interactiva pentru tabla de sah.
+
+c) TypeScript
+
+- Documentatie oficiala: https://www.typescriptlang.org/docs/
+- Utilizare in proiect:
+  - tipizare API payload,
+  - verificare statica (`tsc --noEmit`),
+  - reducerea erorilor de integrare.
+
+5) Containerizare si orchestrare
+
+a) Docker / Docker Compose
+
+- Documentatie oficiala Docker Compose: https://docs.docker.com/compose/
+- Utilizare in proiect:
+  - definire servicii,
+  - mapare porturi,
+  - variabile de mediu,
+  - reproducibilitate a mediului local.
+
+6) Practici de testare
+
+a) JUnit / Spring Test (prin ecosistem Spring Boot)
+
+- referinte din documentatia Spring Boot Test si Maven Surefire;
+- utilizare pentru teste de servicii si controllere Java.
+
+b) Pytest
+
+- documentatie oficiala: https://docs.pytest.org/
+- utilizare pentru testele Python dedicate sesiunilor PvP.
+
+7) Surse interne ale proiectului
+
+Pe langa documentatia externa, au fost consultate si utilizate in mod direct:
+
+- fisierele de configurare existente in repository (`docker-compose.yaml`, `application.properties`);
+- documentele tehnice interne din proiect (ghiduri, rezumate de implementare, note de integrare);
+- testele existente in modulele backend, ca baza pentru extinderea suitei de validare.
+
+8) Observatie metodologica pentru lucrarea de licenta
+
+Pentru redactarea lucrarii, este recomandat ca in bibliografie sa fie incluse:
+
+- data accesarii pentru resursele web;
+- versiunea tehnologiei (unde este relevant);
+- corelarea fiecarei surse cu capitolul in care a fost utilizata (arhitectura, implementare, testare).
+
+Aceasta abordare creste rigoarea academica si trasabilitatea argumentelor tehnice prezentate in lucrare.

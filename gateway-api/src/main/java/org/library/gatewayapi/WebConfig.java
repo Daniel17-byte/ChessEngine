@@ -1,5 +1,6 @@
 package org.library.gatewayapi;
 
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.client.RestTemplate;
@@ -11,7 +12,8 @@ public class WebConfig implements WebMvcConfigurer {
 
     @Bean
     public RestTemplate restTemplate() {
-        return new RestTemplate();
+        // Preserve error bodies for POST 401 responses (URLConnection streaming can discard them).
+        return new RestTemplate(new JdkClientHttpRequestFactory());
     }
 
     @Override

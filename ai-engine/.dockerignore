@@ -1,0 +1,16 @@
+venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.so
+*.pyd
+.env
+.env.*
+training_runs/
+benchmark_runs/
+model_registry/
+job_runtime/
+checkpoints/
+build/
+.git/
+.admin-token

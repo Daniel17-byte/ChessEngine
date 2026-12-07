@@ -18,7 +18,7 @@ import java.util.Map;
 public class ApiProxyController {
 
     private static final List<String> SKIPPED_REQUEST_HEADERS = List.of("host", "content-length", "connection");
-    private static final List<String> SKIPPED_RESPONSE_HEADERS = List.of("transfer-encoding", "connection");
+    private static final List<String> SKIPPED_RESPONSE_HEADERS = List.of("transfer-encoding", "connection", "content-length");
 
     private final RestTemplate restTemplate;
     private final String usersServiceBaseUrl;
@@ -132,7 +132,7 @@ public class ApiProxyController {
 
         for (Map.Entry<String, List<String>> entry : upstreamHeaders.entrySet()) {
             String headerName = entry.getKey();
-            if (headerName == null || SKIPPED_RESPONSE_HEADERS.contains(headerName.toLowerCase())) {
+            if (headerName == null || headerName.toLowerCase().startsWith("access-control-") || SKIPPED_RESPONSE_HEADERS.contains(headerName.toLowerCase())) {
                 continue;
             }
             headers.put(headerName, entry.getValue());

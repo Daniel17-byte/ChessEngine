@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM python:3.10-slim
+FROM python:3.11-slim
 
 # Setăm directorul de lucru în container
 WORKDIR /app
@@ -12,7 +12,7 @@ COPY . .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Expunem portul Flask (default)
-EXPOSE 5000
+EXPOSE 5050
 
 # Pornim aplicația
-CMD ["python", "app.py"]
+CMD ["python", "serve.py", "--bind", "0.0.0.0:5050"]

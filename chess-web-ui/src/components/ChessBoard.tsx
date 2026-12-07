@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useRef, useCallback } from "react";
+import React, { useState, useRef, useCallback, useEffect } from "react";
 import styles from "./ChessBoard.module.css";
 import { useChess } from "../context/ChessContext";
 
@@ -40,12 +40,22 @@ const PROMOTION_PIECES_BLACK = [
 ];
 
 const ChessBoard: React.FC = () => {
-    const { fen, makePlayerMove, isLoading, boardFlipped, gameStarted, isCheck, playerColor } = useChess();
+    const { fen, makePlayerMove, isLoading, boardFlipped, gameStarted, isCheck, playerColor, isGameOver, connectionLost } = useChess();
     const board = fen ? parseFEN(fen) : Array(8).fill(null).map(() => Array(8).fill(""));
     const [selected, setSelected] = useState<{ row: number; col: number } | null>(null);
     const [dragging, setDragging] = useState<{ row: number; col: number } | null>(null);
     const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
     const [pendingPromotion, setPendingPromotion] = useState<{ from: string; to: string; col: number; isWhite: boolean } | null>(null);
+    const canMove = gameStarted && !isLoading && !isGameOver && !connectionLost &&
+        fen.split(" ")[1] === (playerColor === "white" ? "w" : "b");
+    const isOwnPiece = (piece: string) => Boolean(piece) &&
+        (piece === piece.toUpperCase()) === (playerColor === "white");
+    useEffect(() => {
+        setSelected(null);
+        setDragging(null);
+        setDragPos(null);
+        setPendingPromotion(null);
+    }, [fen, boardFlipped, gameStarted]);
     const boardRef = useRef<HTMLDivElement>(null);
 
     const getSquareName = (row: number, col: number) => {
@@ -110,6 +120,7 @@ const ChessBoard: React.FC = () => {
     };
 
     const attemptMove = async (from: string, to: string, displayCol: number) => {
+        if (!canMove) return;
         if (isPromotionMove(from, to)) {
             const isWhite = playerColor === "white";
             setPendingPromotion({ from, to, col: displayCol, isWhite });
@@ -132,11 +143,11 @@ const ChessBoard: React.FC = () => {
 
     // ---- Click to move ----
     const handleClick = async (row: number, col: number) => {
-        if (isLoading || !gameStarted || dragging || pendingPromotion) return;
+        if (!canMove || dragging || pendingPromotion) return;
         const displayBoard = getBoardDisplay();
 
         if (!selected) {
-            if (displayBoard[row][col] !== "") setSelected({ row, col });
+            if (isOwnPiece(displayBoard[row][col])) setSelected({ row, col });
         } else {
             if (selected.row === row && selected.col === col) {
                 setSelected(null);
@@ -159,9 +170,9 @@ const ChessBoard: React.FC = () => {
 
     // ---- Drag & drop ----
     const handlePointerDown = (e: React.PointerEvent, row: number, col: number) => {
-        if (isLoading || !gameStarted || pendingPromotion) return;
+        if (!canMove || pendingPromotion) return;
         const displayBoard = getBoardDisplay();
-        if (displayBoard[row][col] === "") return;
+        if (!isOwnPiece(displayBoard[row][col])) return;
 
         setDragging({ row, col });
         setSelected({ row, col });
@@ -260,6 +271,7 @@ const ChessBoard: React.FC = () => {
                 ref={boardRef}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
+                onPointerCancel={() => { setDragging(null); setDragPos(null); setSelected(null); }}
             >
                 {displayBoard.map((row, rowIndex) => (
                     <div className={styles.row} key={rowIndex}>

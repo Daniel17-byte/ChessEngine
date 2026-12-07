@@ -1,0 +1,47 @@
+1. Cerintele temei:
+
+Tema proiectului a vizat proiectarea si implementarea unei platforme complete de sah online, cu suport atat pentru joc impotriva unui motor AI, cat si pentru joc intre doi utilizatori umani, in conditii de scalabilitate si separare clara a responsabilitatilor software. Din perspectiva unei lucrari de licenta, cerintele au fost formulate pe doua directii principale: cerinte functionale (ce trebuie sa faca sistemul) si cerinte nefunctionale (cum trebuie sa se comporte sistemul in exploatare).
+
+1) Cerinte functionale principale
+
+- Sistemul trebuie sa permita autentificarea si gestionarea utilizatorilor (inregistrare, login, identificare in sesiune), astfel incat fiecare utilizator sa poata fi urmarit in cadrul meciurilor si statisticilor.
+- Aplicatia trebuie sa ofere o interfata web interactiva pentru jocul de sah, cu reprezentare grafica a tablei, mutari valide, evidentierea starii jocului (check, checkmate, stalemate) si control intuitiv al sesiunii de joc.
+- Trebuie implementat modul de joc versus AI, cu posibilitatea de selectare a strategiei motorului (de exemplu model propriu sau Stockfish), precum si initializarea jocului cu culoare aleasa de jucator.
+- Trebuie implementat modul PvP (player versus player), in care doi utilizatori distincti sunt conectati printr-un mecanism de matchmaking si joaca acelasi meci sincronizat.
+- Sistemul de matchmaking trebuie sa permita:
+  - intrarea in coada,
+  - iesirea din coada,
+  - interogarea statusului curent,
+  - alocarea automata a unui meci cand exista doi jucatori compatibili.
+- Aplicatia trebuie sa inregistreze rezultate de joc (victorie, infrangere, remiza) si sa ofere endpoint-uri pentru consultarea statisticilor la nivel de utilizator.
+- Trebuie asigurata comunicarea intre frontend si serviciile backend printr-un punct unic de intrare (API Gateway), pentru a simplifica consumul API din frontend si pentru a separa clientul de topologia interna a microserviciilor.
+
+2) Cerinte arhitecturale
+
+- Solutia trebuie dezvoltata pe o arhitectura de microservicii, cu separarea clara a domeniilor:
+  - serviciu utilizatori,
+  - serviciu joc,
+  - serviciu statistici,
+  - serviciu matchmaking,
+  - API Gateway,
+  - engine AI.
+- Fiecare microserviciu trebuie sa poata rula independent, pe port distinct, cu configurari proprii si posibilitate de orchestrare in container.
+- Trebuie asigurata extensibilitatea arhitecturii, astfel incat viitoare module (de exemplu plati, turnee, notificari) sa poata fi adaugate fara refactorizare majora.
+
+3) Cerinte nefunctionale
+
+- Sistemul trebuie sa fie robust la indisponibilitatea partiala a unor dependinte externe (exemplu: RabbitMQ), evitand esecul total al fluxurilor critice de business.
+- Trebuie sa existe un nivel rezonabil de testare pentru componentele cu impact major asupra functionalitatii (matchmaking, routing, sesiuni PvP).
+- Codul trebuie sa fie documentat si structurat astfel incat sa poata fi evaluat academic (trasabilitate intre cerinta, implementare, testare).
+- Trebuie furnizata o configurare de rulare reproductibila in mediul local, folosind Docker Compose, astfel incat evaluatorii lucrarii sa poata porni sistemul in mod controlat.
+
+4) Cerinte specifice implementate pe parcurs
+
+In urma etapelor de integrare, au aparut cerinte suplimentare derivate din scenarii reale de utilizare:
+
+- izolarea jocurilor PvP pe baza unui identificator de meci (`matchId`), pentru a permite rularea concurenta a mai multor meciuri active;
+- propagarea contextului de joc (`matchId`, `playerId`) in toate apelurile critice dintre frontend si backend;
+- introducerea unui mecanism de cleanup pentru sesiuni expirate (TTL), pentru controlul consumului de memorie in engine;
+- centralizarea rutelor REST in gateway, astfel incat frontend-ul sa comunice predominant cu un singur host/port.
+
+In concluzie, cerintele temei au depasit implementarea unei simple interfete de sah si au acoperit proiectarea unei platforme distribuite complete, cu obiective clare de modularitate, robustete, testabilitate si pregatire pentru evaluare academica de nivel licenta.

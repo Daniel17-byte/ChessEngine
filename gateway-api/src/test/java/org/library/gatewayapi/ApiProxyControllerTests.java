@@ -1,0 +1,38 @@
+package org.library.gatewayapi;
+
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletRequest;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import static org.junit.jupiter.api.Assertions.*;
+
+class ApiProxyControllerTests {
+    @Test
+    void postUnauthorizedPreservesBodyWithoutForwardingLengthOrCors() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        byte[] error = "{\"error\":\"Invalid admin key\"}".getBytes(StandardCharsets.UTF_8);
+        server.createContext("/api/admin/session", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "http://localhost:3000");
+            exchange.sendResponseHeaders(401, error.length);
+            exchange.getResponseBody().write(error);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            var proxy = new ApiProxyController(new WebConfig().restTemplate(), base, base, base, base, base);
+            var request = new MockHttpServletRequest("POST", "/api/admin/session");
+            request.addHeader("Content-Type", "application/json");
+            var result = proxy.proxyRequest(request, "{\"token\":\"invalid\"}".getBytes(StandardCharsets.UTF_8));
+            assertEquals(401, result.getStatusCode().value());
+            assertArrayEquals(error, result.getBody());
+            assertFalse(result.getHeaders().containsKey("Content-Length"));
+            assertFalse(result.getHeaders().containsKey("Access-Control-Allow-Origin"));
+        } finally {
+            server.stop(0);
+        }
+    }
+}

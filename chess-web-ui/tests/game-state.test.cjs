@@ -1,0 +1,129 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const ts = require('typescript');
+
+function load(file, dependencies = {}, globals = {}) {
+    const output = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+        compilerOptions: { esModuleInterop: true, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React },
+    }).outputText;
+    const exports = {};
+    vm.runInNewContext(output, { exports, require: name => dependencies[name], console, ...globals });
+    return exports;
+}
+
+function identity(stored, guest) {
+    const values = new Map(guest ? [['guest_matchmaking_player_id', guest]] : []);
+    return load('src/utils/playerIdentity.ts', {}, {
+        sessionStorage: { getItem: () => stored },
+        localStorage: { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) },
+        crypto: { randomUUID: () => 'new-id' },
+    }).getPlayerIdentity;
+}
+
+test('matchmaking and moves use UUID while keeping the display name', () => {
+    const getIdentity = identity(JSON.stringify({ uuid: 'user-123', username: 'Daniel' }));
+    assert.equal(getIdentity().playerId, 'user-123');
+    assert.equal(getIdentity().playerName, 'Daniel');
+});
+test('legacy accounts without a UUID use their username', () => {
+    assert.equal(identity('{"username":"Daniel"}')().playerId, 'Daniel');
+});
+test('guests keep the same identity even with corrupt or null saved login', () => {
+    for (const stored of ['{invalid', 'null', null]) {
+        assert.equal(identity(stored, 'guest-existing')().playerId, 'guest-existing');
+        const getIdentity = identity(stored);
+        assert.equal(getIdentity().playerId, 'guest-new-id');
+        assert.equal(getIdentity().playerId, 'guest-new-id');
+    }
+});
+
+function provider(api) {
+    const slots = [];
+    let index = 0;
+    let effects = [];
+    let value;
+    const react = {
+        createContext: () => ({ Provider: 'provider' }),
+        createElement: (_, props) => { value = props.value; },
+        useState: initial => {
+            const i = index++;
+            if (!(i in slots)) slots[i] = initial;
+            return [slots[i], next => { slots[i] = typeof next === 'function' ? next(slots[i]) : next; }];
+        },
+        useRef: initial => {
+            const i = index++;
+            return slots[i] ||= { current: initial };
+        },
+        useCallback: callback => callback,
+        useEffect: effect => effects.push(effect),
+    };
+    const module = load('src/context/ChessContext.tsx', {
+        react,
+        '../api/chessApi': { setPlayerColor: async () => true, ...api },
+        '../api/statsApi': {},
+        '../utils/playerIdentity': { getPlayerIdentity: () => ({ playerId: 'uuid' }) },
+    }, { window: { setInterval: () => 1, clearInterval() {} }, sessionStorage: { getItem: () => null }, localStorage: { getItem: () => null } });
+    return {
+        render() { index = 0; effects = []; module.ChessProvider({ children: null }); return value; },
+        sync() { return effects[0](); },
+    };
+}
+
+test('a failed reset preserves the board and active game', async () => {
+    const p = provider({ resetBoard: async () => null });
+    let state = p.render();
+    state.setFen('existing position');
+    state.setGameSettings('ai', 'white');
+    state = p.render();
+    await state.resetGame();
+    state = p.render();
+    assert.equal(state.fen, 'existing position');
+    assert.equal(state.gameStarted, true);
+    assert.equal(state.isLoading, false);
+});
+
+test('simultaneous moves produce only one request', async () => {
+    let resolve;
+    let requests = 0;
+    const p = provider({ makeMove: () => { requests++; return new Promise(done => { resolve = done; }); } });
+    p.render().setGameSettings('ai', 'white');
+    const state = p.render();
+    const first = state.makePlayerMove('e2', 'e4');
+    assert.equal(await state.makePlayerMove('d2', 'd4'), false);
+    resolve({ board: 'new position' });
+    assert.equal(await first, true);
+    assert.equal(requests, 1);
+});
+
+test('PvP synchronization does not reopen a dismissed result', async () => {
+    const p = provider({ getBoard: async () => ({ board: 'final', is_checkmate: true, turn: 'black' }) });
+    p.render().setGameSettings('pvp', 'white', undefined, { matchId: 1 });
+    p.render();
+    const stop = p.sync();
+    await new Promise(setImmediate);
+    assert.equal(p.render().gameResult, 'win');
+    p.render().dismissGameResult();
+    stop();
+    p.render();
+    p.sync();
+    await new Promise(setImmediate);
+    const state = p.render();
+    assert.equal(state.gameResult, null);
+    assert.equal(state.isGameOver, true);
+    assert.equal(await state.makePlayerMove('e2', 'e4'), false);
+});
+
+test('PvP sends the matchmaking identity with the move', async () => {
+    let sent;
+    const p = provider({ makeMove: async (move, context) => {
+        sent = { move, ...context };
+        return { board: 'updated' };
+    } });
+    p.render().setGameSettings('pvp', 'white', undefined, { matchId: 42 });
+    assert.equal(await p.render().makePlayerMove('e2', 'e4'), true);
+    assert.equal(sent.playerId, 'uuid');
+    assert.equal(sent.matchId, 42);
+    assert.equal(sent.move, 'e2e4');
+});

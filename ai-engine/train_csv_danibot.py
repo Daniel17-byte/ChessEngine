@@ -20,6 +20,10 @@ from __future__ import annotations
 
 import argparse
 import csv
+from dataset_split import game_is_validation
+import hashlib
+import os
+import tempfile
 import json
 import math
 import queue
@@ -62,6 +66,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Train DaniBot from a streamed FEN/Move CSV dataset."
     )
+    parser.add_argument("--json-metrics", action="store_true", help="Emit structured progress for the admin UI")
     parser.add_argument("--csv", type=Path, default=detect_default_csv(), help="Input FEN/Move CSV path")
     parser.add_argument("--mapping", type=Path, default=PROJECT_ROOT / "move_mapping.json", help="move_mapping.json path")
     parser.add_argument("--model-path", type=Path, default=PROJECT_ROOT / "danibot.pth", help="Output DaniBot model path")
@@ -266,14 +271,6 @@ def fen_ply(fen: str) -> int:
     return 2 * (fullmove - 1) + (0 if parts[1] == "w" else 1)
 
 
-def game_is_validation(game_id: int, seed: int, val_fraction: float) -> bool:
-    if val_fraction <= 0.0:
-        return False
-    # Deterministic per-game hash so the split is stable across epochs and runs.
-    h = (game_id * 2654435761 + seed * 40503) & 0xFFFFFFFF
-    return (h / 0x100000000) < val_fraction
-
-
 def build_chunk_tensors(
     boards: list[chess.Board],
     labels: list[int],
@@ -323,9 +320,8 @@ def iterate_csv_chunks(
 ):
     """Stream one split ("train" or "val") of the CSV as encoded chunks.
 
-    Games are delimited by rows whose FEN is the starting position, and each game
-    is assigned to exactly one split, so no position from a validation game is
-    ever trained on.
+    GameId is preferred and remains stable when rows are reordered. Legacy CSVs
+    use a best-effort ply boundary heuristic; regenerate them for reliable splits.
     """
     stats = {
         "csv_rows_seen": 0,
@@ -334,6 +330,7 @@ def iterate_csv_chunks(
         "invalid_move": 0,
         "unmapped_move": 0,
         "games_seen": 0,
+        "invalid_result": 0,
     }
 
     with csv_path.open("r", newline="", encoding=encoding, errors="replace") as f:
@@ -343,6 +340,10 @@ def iterate_csv_chunks(
         boards: list[chess.Board] = []
         labels: list[int] = []
         values: list[float] = []
+        explicit_ids = "GameId" in reader.fieldnames
+        prepared_split = "Split" in reader.fieldnames
+        if prepared_split and not explicit_ids:
+            raise ValueError("Prepared splits require GameId")
         game_id = -1
         prev_ply = -1
         skip_game = False
@@ -356,13 +357,27 @@ def iterate_csv_chunks(
                 stats["invalid_move"] += 1
                 continue
 
-            ply = fen_ply(fen)
-            if ply <= prev_ply:
-                game_id += 1
-                stats["games_seen"] += 1
-                in_val = game_is_validation(game_id, seed, val_fraction)
-                skip_game = in_val if split == "train" else not in_val
-            prev_ply = ply
+            if explicit_ids:
+                explicit_id = (row.get("GameId") or "").strip()
+                if not explicit_id:
+                    raise ValueError("GameId is empty; regenerate the dataset before training")
+                if prepared_split:
+                    assigned = (row.get("Split") or "").strip()
+                    if assigned not in {'train', 'validation', 'test'}:
+                        raise ValueError("Invalid prepared Split; expected train, validation or test")
+                    # Test rows never participate in training or epoch validation.
+                    skip_game = assigned != ('train' if split == 'train' else 'validation')
+                else:
+                    in_val = game_is_validation(explicit_id, seed, val_fraction)
+                    skip_game = in_val if split == "train" else not in_val
+            else:
+                ply = fen_ply(fen)
+                if game_id < 0 or ply <= prev_ply:
+                    game_id += 1
+                    stats["games_seen"] += 1
+                    in_val = game_is_validation(game_id, seed, val_fraction)
+                    skip_game = in_val if split == "train" else not in_val
+                prev_ply = ply
 
             if skip_game:
                 continue
@@ -384,6 +399,11 @@ def iterate_csv_chunks(
                 stats["unmapped_move"] += 1
                 continue
 
+            result = (row.get("Result") or "").strip()
+            if use_result and result not in RESULT_VALUES:
+                stats["invalid_result"] += 1
+                continue
+
             stats["valid_rows_seen"] += 1
 
             if stats["valid_rows_seen"] <= skip_valid_rows:
@@ -394,7 +414,7 @@ def iterate_csv_chunks(
 
             if use_result:
                 result = (row.get("Result") or "").strip()
-                value = RESULT_VALUES.get(result, 0.0)
+                value = RESULT_VALUES[result]
                 # Value target is from the perspective of the side to move.
                 if board.turn == chess.BLACK:
                     value = -value
@@ -546,6 +566,49 @@ def evaluate(model, device, args, move2idx, n_moves, criterion, batch_size, use_
     }
 
 
+def atomic_torch_save(value, path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as output:
+            torch.save(value, output)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def file_digest(path: Path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def resume_contract(args):
+    # Exclude output/logging knobs; include everything that changes sample order or updates.
+    keys = ("seed", "chunk_size", "shuffle_buffer", "val_fraction", "max_rows",
+            "batch_size", "move_format", "encoding", "legal_mask", "label_smoothing",
+            "value_weight", "lr", "min_lr", "warmup_steps", "total_steps", "weight_decay", "amp",
+            "grad_clip", "compile_model")
+    return {**{key: getattr(args, key) for key in keys},
+            "csv_sha256": file_digest(args.csv), "mapping_sha256": file_digest(args.mapping)}
+
+
+def resume_chunks(chunks, consumed_rows):
+    """Replay deterministic chunk ordering, skipping only fully committed chunks."""
+    for payload, stats in chunks:
+        size = payload[0].size(0)
+        if consumed_rows:
+            if consumed_rows < size:
+                raise ValueError("Checkpoint is not on a chunk boundary")
+            consumed_rows -= size
+            continue
+        yield payload, stats
+    if consumed_rows:
+        raise ValueError("Checkpoint offset exceeds the dataset")
+
+
 def save_training_state(
     checkpoint_path: Path,
     model_path: Path,
@@ -557,6 +620,7 @@ def save_training_state(
     global_step: int,
     best_val_loss: float,
     args,
+    scaler=None,
 ) -> None:
     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
     model_path.parent.mkdir(parents=True, exist_ok=True)
@@ -577,9 +641,15 @@ def save_training_state(
         "best_val_loss": best_val_loss,
         "args": safe_args,
         "saved_at": time.time(),
+        "format_version": 2,
+        "contract": args.resume_contract,
+        "torch_rng": torch.get_rng_state(),
+        "cuda_rng": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+        "mps_rng": torch.mps.get_rng_state() if torch.backends.mps.is_available() else None,
+        "scaler": scaler.state_dict() if scaler is not None else None,
     }
-    torch.save(state, checkpoint_path)
-    torch.save(raw_model.state_dict(), model_path)
+    atomic_torch_save(state, checkpoint_path)
+    atomic_torch_save(raw_model.state_dict(), model_path)
 
 
 def load_training_state(
@@ -587,10 +657,18 @@ def load_training_state(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
     device: torch.device,
+    expected_contract=None,
 ):
     state = torch.load(checkpoint_path, map_location=device, weights_only=False)
+    if state.get("format_version") != 2 or state.get("contract") != expected_contract:
+        raise ValueError("Incompatible checkpoint or dataset/configuration changed. Use --no-resume for a new run with separate output paths.")
     model.load_state_dict(state["model_state"])
     optimizer.load_state_dict(state["optimizer_state"])
+    torch.set_rng_state(state["torch_rng"].cpu())
+    if state.get("cuda_rng") is not None and device.type == "cuda":
+        torch.cuda.set_rng_state_all([rng.cpu() for rng in state["cuda_rng"]])
+    if state.get("mps_rng") is not None and device.type == "mps":
+        torch.mps.set_rng_state(state["mps_rng"].cpu())
     return state
 
 
@@ -616,7 +694,7 @@ def main(argv=None) -> None:
         raise SystemExit(1)
 
     torch.manual_seed(args.seed)
-    rng = random.Random(args.seed)
+
 
     move_list, move2idx = load_move_mapping(args.mapping)
     n_moves = len(move_list)
@@ -624,6 +702,8 @@ def main(argv=None) -> None:
     batch_size = choose_batch_size(device, args.batch_size)
     amp_enabled = choose_amp(device, args.amp)
     use_result = csv_has_result_column(args.csv, args.encoding)
+    with args.csv.open(newline='', encoding=args.encoding) as source:
+        prepared_split = 'Split' in (csv.DictReader(source).fieldnames or [])
 
     if not use_result and args.value_weight > 0:
         print(
@@ -651,8 +731,14 @@ def main(argv=None) -> None:
         f"shuffle_buffer: {args.shuffle_buffer} chunks | prefetch: {args.prefetch} | "
         f"lr: {args.lr}→{args.min_lr} over ~{args.total_steps} steps (warmup {args.warmup_steps})"
     )
+    if prepared_split:
+        print('Prepared Split column controls membership; test rows are excluded. '
+              'val_fraction only enables/disables epoch validation for this CSV.')
     sys.stdout.flush()
 
+    args.batch_size = batch_size
+    args.amp = amp_enabled
+    args.resume_contract = resume_contract(args)
     model = ChessNet(n_moves).to(device)
     optimizer = torch.optim.AdamW(
         model.parameters(),
@@ -668,8 +754,9 @@ def main(argv=None) -> None:
     best_val_loss = float("inf")
     best_model_path = args.model_path.with_name(args.model_path.stem + "_best" + args.model_path.suffix)
 
+    state = None
     if args.resume and args.checkpoint_path.exists():
-        state = load_training_state(args.checkpoint_path, model, optimizer, device)
+        state = load_training_state(args.checkpoint_path, model, optimizer, device, args.resume_contract)
         start_epoch = int(state.get("next_epoch", 0))
         resume_rows = int(state.get("rows_processed_in_epoch", 0))
         total_rows_processed = int(state.get("total_rows_processed", 0))
@@ -694,6 +781,8 @@ def main(argv=None) -> None:
             print(f"⚠️ torch.compile failed, continuing without it: {exc}")
 
     autocast_ctx, scaler = make_autocast(device, amp_enabled)
+    if state is not None and state.get("scaler") is not None:
+        scaler.load_state_dict(state["scaler"])
 
     for epoch in range(start_epoch, args.epochs):
         epoch_start = time.perf_counter()
@@ -721,14 +810,15 @@ def main(argv=None) -> None:
             move_format=args.move_format,
             encoding=args.encoding,
             max_rows=args.max_rows,
-            skip_valid_rows=skip_rows,
+            skip_valid_rows=0,
             split="train",
             val_fraction=args.val_fraction,
             seed=args.seed,
             use_result=use_result,
             legal_mask=args.legal_mask,
         )
-        chunks = shuffled_chunks(prefetch(chunks, args.prefetch), args.shuffle_buffer, rng)
+        chunks = shuffled_chunks(prefetch(chunks, args.prefetch), args.shuffle_buffer, random.Random(args.seed + epoch))
+        chunks = resume_chunks(chunks, skip_rows)
 
         model.train()
         for (x_chunk, y_chunk, v_chunk, mask_chunk), stats_snapshot in chunks:
@@ -824,6 +914,10 @@ def main(argv=None) -> None:
                     f"Value: {chunk_value_sum / max(num_samples, 1):.4f} | "
                     f"Avg Loss: {avg_loss:.4f} | Acc: {acc:.1f}% | Rows: {epoch_rows}"
                 )
+                if args.json_metrics:
+                    print(json.dumps({"event": "training_metrics", "phase": "training", "epoch": epoch + 1,
+                                      "rows": rows_processed_this_epoch, "loss": avg_loss, "top1": acc,
+                                      "positions_per_second": pos_per_sec}), flush=True)
                 sys.stdout.flush()
 
             if args.checkpoint_every_chunks > 0 and (chunk_idx % args.checkpoint_every_chunks == 0):
@@ -838,27 +932,31 @@ def main(argv=None) -> None:
                     global_step=global_step,
                     best_val_loss=best_val_loss,
                     args=args,
+                    scaler=scaler,
                 )
                 print(f"💾 Checkpoint saved at chunk {chunk_idx}")
                 sys.stdout.flush()
 
         epoch_time = time.perf_counter() - epoch_start
 
-        if epoch_rows == 0:
-            print("No trainable rows were found in the CSV.")
-            break
+        if epoch_rows == 0 and skip_rows == 0:
+            raise ValueError("No trainable rows were found in the CSV")
 
-        avg_loss = epoch_loss_sum / epoch_rows
-        avg_policy = epoch_policy_sum / epoch_rows
-        avg_value = epoch_value_sum / epoch_rows
-        acc = 100.0 * epoch_correct / epoch_rows
+        acc = 0.0
+        if epoch_rows:
+            avg_loss = epoch_loss_sum / epoch_rows
+            avg_policy = epoch_policy_sum / epoch_rows
+            avg_value = epoch_value_sum / epoch_rows
+            acc = 100.0 * epoch_correct / epoch_rows
 
-        print(
-            f"Epoch {epoch + 1}/{args.epochs} | Avg Loss: {avg_loss:.4f} | "
-            f"Policy: {avg_policy:.4f} | Value: {avg_value:.4f} | "
-            f"Acc: {acc:.1f}% | Rows: {epoch_rows} | "
-            f"Time: {epoch_time:.1f}s ({epoch_rows / max(epoch_time, 1e-9):.0f} pos/s)"
-        )
+            print(
+                f"Epoch {epoch + 1}/{args.epochs} | Avg Loss: {avg_loss:.4f} | "
+                f"Policy: {avg_policy:.4f} | Value: {avg_value:.4f} | "
+                f"Acc: {acc:.1f}% | Rows: {epoch_rows} | "
+                f"Time: {epoch_time:.1f}s ({epoch_rows / max(epoch_time, 1e-9):.0f} pos/s)"
+            )
+        else:
+            print("All training chunks already committed; finishing validation and epoch checkpoint.")
         stats_snapshot = best_stats
         if stats_snapshot is not None:
             print(
@@ -881,13 +979,16 @@ def main(argv=None) -> None:
                 f"Top-5: {metrics['top5']:.1f}% | Rows: {metrics['rows']} | "
                 f"Time: {time.perf_counter() - val_start:.1f}s"
             )
+            if args.json_metrics:
+                print(json.dumps({"event": "training_metrics", "phase": "validation", "epoch": epoch + 1,
+                                  "validation": metrics}), flush=True)
             gap = acc - metrics["top1"]
-            if gap > 5.0:
+            if epoch_rows and gap > 5.0:
                 print(f"⚠️ Train/val top-1 gap is {gap:.1f}pp — the model is starting to memorize.")
             if metrics["rows"] > 0 and metrics["loss"] < best_val_loss:
                 best_val_loss = metrics["loss"]
                 raw_model = model._orig_mod if hasattr(model, "_orig_mod") else model
-                torch.save(raw_model.state_dict(), best_model_path)
+                atomic_torch_save(raw_model.state_dict(), best_model_path)
                 print(f"🏆 New best validation loss — saved {best_model_path.name}")
             sys.stdout.flush()
 
@@ -902,6 +1003,7 @@ def main(argv=None) -> None:
             global_step=global_step,
             best_val_loss=best_val_loss,
             args=args,
+            scaler=scaler,
         )
         print(f"💾 Epoch checkpoint + model saved → {args.model_path}")
         sys.stdout.flush()

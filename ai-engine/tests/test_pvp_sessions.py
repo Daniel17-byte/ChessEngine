@@ -97,3 +97,43 @@ def test_cleanup_removes_stale_sessions():
     assert "stale" not in app_module.game_sessions
     assert "fresh" in app_module.game_sessions
 
+
+
+@pytest.mark.parametrize("move", [123, [], {}, "xxxx", "e9e4", "e2e4qq"])
+def test_malformed_moves_are_client_errors(client, move):
+    client.post("/api/game/start_new_game", json={"gameType": "pvp", "matchId": "invalid", "playerId": "w"})
+    before = client.get("/api/game/get_board?matchId=invalid").get_json()["board"]
+    response = client.post("/api/game/make_move", json={"matchId": "invalid", "playerId": "w", "move": move})
+    assert response.status_code == 400
+    assert client.get("/api/game/get_board?matchId=invalid").get_json()["board"] == before
+
+
+def test_pvp_seats_cannot_be_taken_or_swapped(client):
+    base = {"gameType": "pvp", "matchId": "seats", "playerColor": "white", "playerId": "owner"}
+    assert client.post("/api/game/start_new_game", json=base).status_code == 200
+    assert client.post("/api/game/start_new_game", json=base).status_code == 200
+    assert client.post("/api/game/start_new_game", json={**base, "playerId": "intruder"}).status_code == 409
+    assert client.post("/api/game/start_new_game", json={**base, "playerColor": "black"}).status_code == 409
+    assert client.post("/api/game/set_player_color", json={"matchId": "seats", "playerId": "intruder", "color": "white"}).status_code == 409
+    assert client.post("/api/game/start_new_game", json={**base, "playerId": "opponent", "playerColor": "black"}).status_code == 200
+
+
+def test_fools_mate_and_reconnect_preserve_completed_board(client):
+    for player, color in [("w", "white"), ("b", "black")]:
+        client.post("/api/game/start_new_game", json={"gameType": "pvp", "matchId": "mate", "playerId": player, "playerColor": color})
+    for player, move in [("w", "f2f3"), ("b", "e7e5"), ("w", "g2g4"), ("b", "d8h4")]:
+        response = client.post("/api/game/make_move", json={"matchId": "mate", "playerId": player, "move": move})
+        assert response.status_code == 200
+    final = response.get_json()
+    assert final["is_checkmate"]
+    reconnect = client.post("/api/game/start_new_game", json={"gameType": "pvp", "matchId": "mate", "playerId": "w", "playerColor": "white"})
+    assert reconnect.get_json()["board"] == final["board"]
+    assert client.post("/api/game/make_move", json={"matchId": "mate", "playerId": "w", "move": "a2a3"}).status_code == 400
+
+
+def test_cpu_inference_override(monkeypatch):
+    monkeypatch.setenv("CHESS_INFERENCE_DEVICE", "cpu")
+    ai = app_module.ChessAI(default_strategy="model", load_model_from_disk=False)
+    assert ai.device.type == "cpu"
+    board = app_module.chess.Board()
+    assert ai.select_move(board) in board.legal_moves

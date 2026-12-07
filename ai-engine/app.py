@@ -1,6 +1,12 @@
-from flask import Flask, request, jsonify
+from admin_auth import install_admin_auth, admin_authorized
+from model_registry import ModelRegistry
+from job_supervisor import lock_file, locked, status as managed_status
+from training_process import TrainingProcess
+from training_runs import RunStore, datasets, now
+from pathlib import Path
+from flask import Flask, request, jsonify, session
 from flask_cors import CORS
-from flask_socketio import SocketIO, emit
+from flask_socketio import SocketIO, emit, join_room
 from Game import Game
 import chess
 from ChessAI import ChessAI
@@ -11,11 +17,32 @@ import subprocess
 import sys
 import os
 import re
+import shutil
 import time
 
+ENGINE_ROOT = Path(__file__).resolve().parent
+run_store = RunStore(ENGINE_ROOT / "training_runs")
+model_registry = ModelRegistry(ENGINE_ROOT)
+training_process = TrainingProcess()
+benchmark_process = TrainingProcess()
+benchmark_store = RunStore(ENGINE_ROOT / "benchmark_runs")
+benchmark_state = {"running": False, "id": None}
+training_start_lock = threading.Lock()
+RESOURCE_LOCK = ENGINE_ROOT / "job_runtime" / "engine.lock"
+
 app = Flask(__name__)
+install_admin_auth(app)
 CORS(app, resources={r"/*": {"origins": "*"}}, supports_credentials=True)
-socketio = SocketIO(app, cors_allowed_origins="*", async_mode="threading")
+socketio = SocketIO(app, cors_allowed_origins=os.environ.get("CHESS_ADMIN_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(","), async_mode="threading")
+
+def disconnect_admin_session(admin_id):
+    participants = list(socketio.server.manager.get_participants('/', 'admin:' + admin_id))
+    for sid, _ in participants:
+        socketio.server.disconnect(sid, namespace='/')
+
+
+app.config['ADMIN_DISCONNECT'] = disconnect_admin_session
+
 
 DEFAULT_SESSION_ID = "default"
 SESSION_TTL_SECONDS = int(os.getenv("GAME_SESSION_TTL_SECONDS", "1800"))
@@ -117,6 +144,8 @@ def emit_training_status():
     socketio.emit("training_status", training_state)
 
 # ELO estimation state
+elo_stop_requested = threading.Event()
+ELO_MAX_PLIES = 150
 elo_state = {
     "is_running": False,
     "current_level": 0,
@@ -147,6 +176,8 @@ def set_player_color():
     player_color = chess.WHITE if color == 'white' else chess.BLACK
 
     session = get_session(match_id, create_if_missing=True)
+    if session['game_type'] == 'pvp':
+        return jsonify({'error': 'Join PvP using start_new_game'}), 409
     session['default_player_color'] = player_color
     if player_id:
         session['player_colors'][str(player_id)] = player_color
@@ -196,9 +227,14 @@ def make_move():
         return jsonify({'error': 'Player is not registered for this match', 'matchId': match_id}), 403
 
     # Validate move format
-    if not move or len(move) < 4:
+    if not isinstance(move, str) or len(move) not in (4, 5):
         print("❌ No move provided or invalid format.")
         return jsonify({'error': 'No move provided'}), 400
+
+    try:
+        chess_move = chess.Move.from_uci(move)
+    except ValueError:
+        return jsonify({'error': 'Invalid UCI move', 'board': game.get_board_fen()}), 400
 
     # Check if it's player's turn for this session/player
     if game.board.turn != player_color:
@@ -315,6 +351,11 @@ def start_new_game():
     player_id = data.get('playerId')
     match_id = resolve_match_id(data)
 
+    if game_type not in ('ai', 'pvp'):
+        return jsonify({'error': 'Invalid game type'}), 400
+    if game_type == 'pvp' and not player_id:
+        return jsonify({'error': 'playerId is required for PvP games'}), 400
+
     # Validate player color from request
     if color not in ['white', 'black']:
         return jsonify({'error': 'Invalid player color'}), 400
@@ -332,6 +373,11 @@ def start_new_game():
         existing = game_sessions.get(match_id)
         if game_type == 'pvp' and existing and existing.get('game_type') == 'pvp':
             session = existing
+            registered = session['player_colors']
+            if str(player_id) in registered and registered[str(player_id)] != player_color:
+                return jsonify({'error': 'Player color cannot change during a match'}), 409
+            if any(owner != str(player_id) and seat == player_color for owner, seat in registered.items()):
+                return jsonify({'error': 'Player color is already occupied'}), 409
         else:
             session = create_session(game_type=game_type, player_color=player_color, ai_strategy=ai_strategy)
             game_sessions[match_id] = session
@@ -360,26 +406,148 @@ def start_new_game():
         'turn': 'white' if game.board.turn == chess.WHITE else 'black'
     })
 
+def recovered_metric_events(directory):
+    """Read only complete events from a bounded tail of the durable log."""
+    try:
+        with (directory / 'process.log').open('rb') as log:
+            size = log.seek(0, 2)
+            offset = max(0, size - 1024 * 1024)
+            log.seek(offset)
+            if offset:
+                log.readline()  # The tail may start inside an event.
+            data = log.read()
+    except OSError:
+        return []
+    events = []
+    for line in data.splitlines(keepends=True):
+        if not line.endswith(b'\n'):
+            continue  # Writer may still be appending this event.
+        try:
+            event = json.loads(line)
+            if (not isinstance(event, dict) or event.get('event') != 'training_metrics'
+                    or event.get('phase') not in ('training', 'validation')
+                    or type(event.get('epoch')) is not int or event['epoch'] < 1
+                    or ('rows' in event and type(event['rows']) is not int)):
+                continue
+            json.dumps(event, allow_nan=False)
+            events.append(event)
+        except (ValueError, UnicodeError):
+            continue
+    return events
+
+
+def recovered_runs(store, local_id):
+    records = store.history()
+    for record in records:
+        if record['status'] != 'running' or record['id'] == local_id:
+            continue
+        receipt = managed_status(store.root / record['id'])
+        if receipt is None:
+            record.update(status='unknown', message='Legacy worker cannot be recovered automatically')
+            continue
+        state = receipt['state']
+        record['status'] = 'running' if state in ('starting', 'running') else state
+        record['message'] = f"Recovered job: {record['status']}"
+        if record['strategy'] == 'csv':
+            record['metrics'] = store.recover_metrics(record['id'], recovered_metric_events(store.root / record['id']))
+        if record['status'] != 'running':
+            metrics = record.get('metrics', {})
+            try:
+                report = json.loads((store.root / record['id'] / 'report.json').read_text())
+                metrics = report.get('summary', metrics)
+            except (OSError, ValueError):
+                pass
+            store.update(record['id'], status=record['status'], message=record['message'],
+                         metrics=metrics, finished_at=now())
+            record['metrics'] = metrics
+    return records
+
+
+def stop_recovered(store, local_id):
+    count = 0
+    for record in recovered_runs(store, local_id):
+        if record['status'] == 'running' and record['id'] != local_id:
+            (store.root / record['id'] / 'stop.request').touch()
+            count += 1
+    return count
+
+
 @app.route('/api/admin/training/status', methods=['GET'])
 def get_training_status():
     """Get current training status"""
+    if not training_state['is_training']:
+        records = recovered_runs(run_store, training_state.get('run_id'))
+        active = next((record for record in records if record['status'] == 'running'), None)
+        if active:
+            metrics = active.get('metrics', {})
+            epoch = metrics.get('epoch', 0)
+            completed_epochs = epoch if metrics.get('phase') == 'validation' else max(0, epoch - 1)
+            return jsonify({**training_state, 'is_training': True, 'run_id': active['id'],
+                            'strategy': active['strategy'], 'max_epochs': active['config']['epochs'],
+                            'epochs': completed_epochs, 'metrics': metrics,
+                            'start_time': active['started_at'],
+                            'loss_value': metrics.get('loss', 0), 'accuracy': metrics.get('top1', 0),
+                            'games_played': 0, 'wins_white': 0, 'wins_black': 0, 'draws': 0,
+                            'current_status': f"Recovered job: {metrics.get('phase', 'running')} | epoch {epoch}/{active['config']['epochs']}"})
     return jsonify(training_state)
 
 @app.route('/api/admin/training/start', methods=['POST'])
 def start_training():
+    with training_start_lock:
+        return _start_training()
+
+def _start_training(resume_record=None):
     """Start model training with specified strategy and parameters"""
     global training_state
 
-    if training_state["is_training"]:
-        return jsonify({'error': 'Training already in progress'}), 400
+    if training_state["is_training"] or benchmark_state["running"] or locked(RESOURCE_LOCK):
+        return jsonify({'error': 'Training or benchmark already in progress'}), 409
 
-    data = request.get_json()
+    data = ({**resume_record["config"], "strategy": "csv"} if resume_record else request.get_json(silent=True))
+    if not isinstance(data, dict):
+        return jsonify({"error": "Expected a JSON object"}), 400
     strategy = data.get('strategy', 'mirror_match')
     epochs = data.get('epochs', 100)
     max_moves = data.get('max_moves', 80)
     white_strategy = data.get('white_strategy', 'model')
     black_strategy = data.get('black_strategy', 'model')
-    fen_type = data.get('fen_type', 'endgames')
+    fen_type = data.get('fen_type', 'from_scratch')
+
+    if not isinstance(strategy, str) or strategy not in {'mirror_match', 'stockfish_trainer', 'archive_alpha', 'csv'}:
+        return jsonify({'error': 'Unknown training strategy'}), 400
+    if type(epochs) is not int or not 1 <= epochs <= 10000:
+        return jsonify({'error': 'epochs must be an integer between 1 and 10000'}), 400
+    if type(max_moves) is not int or not 1 <= max_moves <= 1000:
+        return jsonify({'error': 'max_moves must be an integer between 1 and 1000'}), 400
+    if strategy == 'mirror_match' and (white_strategy != 'model' or black_strategy != 'model' or fen_type != 'from_scratch'):
+        return jsonify({'error': 'MCTS self-play supports model vs model from the standard starting position'}), 400
+    csv_config = None
+    if strategy == 'csv':
+        name = data.get('dataset')
+        if not isinstance(name, str) or name not in {item['name'] for item in datasets(ENGINE_ROOT)}:
+            return jsonify({'error': 'Select an available CSV dataset'}), 400
+        batch_size = data.get('batch_size', 64)
+        max_rows = data.get('max_rows')
+        if type(batch_size) is not int or not 1 <= batch_size <= 2048:
+            return jsonify({'error': 'batch_size must be between 1 and 2048'}), 400
+        if max_rows is not None and (type(max_rows) is not int or not 1 <= max_rows <= 10000000):
+            return jsonify({'error': 'max_rows must be between 1 and 10000000'}), 400
+        csv_config = {'dataset': name, 'batch_size': batch_size, 'max_rows': max_rows}
+    config = {'epochs': epochs, 'max_moves': max_moves, 'white_strategy': white_strategy,
+              'black_strategy': black_strategy, 'fen_type': fen_type, **(csv_config or {})}
+    try:
+        if resume_record:
+            record = run_store.update(resume_record['id'], status='running', finished_at=None,
+                                      message='Resuming checkpoint', resumed_at=now(),
+                                      attempts=resume_record.get('attempts', 1) + 1)
+            csv_config['resume'] = True
+        else:
+            record = run_store.create(strategy, config)
+    except OSError:
+        return jsonify({'error': 'Cannot persist training run; no process started'}), 500
+    training_state['run_id'] = record['id']
+    training_state['metrics'] = record.get('metrics', {}).copy()
+    training_process.prepare(run_store.root / record["id"], RESOURCE_LOCK)
 
     training_state["is_training"] = True
     training_state["strategy"] = strategy
@@ -397,10 +565,16 @@ def start_training():
     # Start training in background thread
     thread = threading.Thread(
         target=run_training,
-        args=(strategy, epochs, max_moves, white_strategy, black_strategy, fen_type)
+        args=(strategy, epochs, max_moves, white_strategy, black_strategy, fen_type, csv_config)
     )
     thread.daemon = True
-    thread.start()
+    try:
+        thread.start()
+    except Exception as exc:
+        training_state['is_training'] = False
+        training_state['current_status'] = f'Could not start worker: {exc}'
+        run_store.update(record['id'], status='failed', finished_at=now(), message=training_state['current_status'])
+        return jsonify({'error': training_state['current_status']}), 500
 
     return jsonify({
         'message': 'Training started',
@@ -417,8 +591,11 @@ def start_training():
 def stop_training():
     """Stop training"""
     global training_state
-    training_state["is_training"] = False
-    training_state["current_status"] = "Training stopped by user"
+    if not training_state["is_training"]:
+        count = stop_recovered(run_store, training_state.get("run_id"))
+        return jsonify({"message": f"Stop requested for {count} recovered jobs", "status": training_state})
+    training_state["current_status"] = "Stopping training..."
+    training_process.stop()
     emit_training_status()
     return jsonify({'message': 'Training stopped', 'status': training_state})
 
@@ -437,6 +614,7 @@ def get_strategies():
     """Get available training strategies"""
     return jsonify({
         'strategies': [
+            {'id': 'csv', 'name': 'CSV supervised training', 'description': 'Train a new candidate from FEN/Move/Result data', 'recommended_epochs': 3},
             {
                 'id': 'mirror_match',
                 'name': 'Mirror Match',
@@ -458,23 +636,245 @@ def get_strategies():
         ]
     })
 
-def run_training(strategy, epochs, max_moves, white_strategy, black_strategy, fen_type):
+def run_training(strategy, epochs, max_moves, white_strategy, black_strategy, fen_type, csv_config=None):
     """Run training in background"""
     global training_state
+    outcome = "completed"
     try:
-        if strategy == 'mirror_match':
+        if strategy == "csv":
+            run_csv_training(epochs, csv_config)
+        elif strategy == 'mirror_match':
             run_mirror_match_training(epochs, max_moves, white_strategy, black_strategy, fen_type)
         elif strategy == 'stockfish_trainer':
             run_stockfish_training(epochs)
         elif strategy == 'archive_alpha':
             run_archive_alpha_training(epochs)
+        if not training_process.stop_requested.is_set():
+            training_state["epochs"] = epochs
         # Only set completed if no exception occurred
-        training_state["current_status"] = "Training completed"
+        training_state["current_status"] = "Training stopped by user" if training_process.stop_requested.is_set() else "Training completed"
     except Exception as e:
-        training_state["current_status"] = f"Error: {str(e)}"
+        outcome = "failed"
+        training_state["current_status"] = "Training stopped by user" if training_process.stop_requested.is_set() else f"Error: {str(e)}"
     finally:
+        training_process.finish()
+        if training_state.get('run_id'):
+            try:
+                run_store.update(training_state['run_id'],
+                    status='stopped' if training_process.stop_requested.is_set() else outcome,
+                    finished_at=now(), message=training_state['current_status'],
+                    metrics=training_state.get('metrics', {}))
+            except OSError as exc:
+                training_state['current_status'] += f"; history save failed: {exc}"
         training_state["is_training"] = False
         emit_training_status()
+
+@app.route('/api/admin/benchmarks', methods=['GET'])
+def get_benchmarks():
+    records = recovered_runs(benchmark_store, benchmark_state['id'])
+    return jsonify({'running': benchmark_state['running'] or any(r['status'] == 'running' for r in records), 'runs': records})
+
+
+@app.route('/api/admin/benchmarks/<run_id>/report', methods=['GET'])
+def get_benchmark_report(run_id):
+    try:
+        benchmark_store.read(run_id)
+        return jsonify(json.loads((benchmark_store.root / run_id / 'report.json').read_text()))
+    except (OSError, ValueError):
+        return jsonify({'error': 'Report is not available yet'}), 404
+
+
+@app.route('/api/admin/benchmarks/start', methods=['POST'])
+def start_benchmark():
+    with training_start_lock:
+        if training_state['is_training'] or benchmark_state['running'] or locked(RESOURCE_LOCK):
+            return jsonify({'error': 'Training or benchmark already in progress'}), 409
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({'error': 'Expected a JSON object'}), 400
+        pairs, max_plies = data.get('pairs', 4), data.get('max_plies', 200)
+        variant = data.get('variant', 'best')
+        mode = data.get('mode', 'policy')
+        simulations = data.get('simulations', 64)
+        if mode not in ('policy', 'mcts') or type(simulations) is not int or not 1 <= simulations <= 256:
+            return jsonify({'error': 'Invalid search mode or simulation budget'}), 400
+        if type(pairs) is not int or not 1 <= pairs <= 12 or type(max_plies) is not int or not 1 <= max_plies <= 400 or variant not in ('best', 'final'):
+            return jsonify({'error': 'Invalid benchmark settings'}), 400
+        try:
+            run = run_store.read(data.get('run_id'))
+            if run['strategy'] != 'csv' or run['status'] != 'completed':
+                return jsonify({'error': 'Choose a completed CSV run'}), 409
+            model_registry.verify_training_mapping(run_store.root / run['id'] / 'resume.pt')
+            source = run_store.root / run['id'] / ('model_best.pth' if variant == 'best' else 'model.pth')
+            candidate = model_registry.snapshot(source, run['id'], variant)
+            baseline = model_registry.snapshot(model_registry.active_path(), None, 'benchmark-baseline')
+            record = benchmark_store.create('paired-search-v2', {
+                'run_id': run['id'], 'variant': variant, 'pairs': pairs, 'max_plies': max_plies, 'mode': mode, 'simulations': simulations,
+                'candidate': candidate, 'baseline': baseline})
+        except (OSError, ValueError, RuntimeError, KeyError) as exc:
+            return jsonify({'error': f'Cannot prepare benchmark: {exc}'}), 400
+        benchmark_process.prepare(benchmark_store.root / record["id"], RESOURCE_LOCK)
+        benchmark_state.update(running=True, id=record['id'])
+        try:
+            threading.Thread(target=run_benchmark, args=(record,), daemon=True).start()
+        except Exception as exc:
+            benchmark_state['running'] = False
+            benchmark_store.update(record['id'], status='failed', message=str(exc), finished_at=now())
+            return jsonify({'error': 'Could not start benchmark worker'}), 500
+        return jsonify({'id': record['id']}), 202
+
+
+@app.route('/api/admin/benchmarks/stop', methods=['POST'])
+def stop_benchmark():
+    stop_recovered(benchmark_store, benchmark_state["id"])
+    benchmark_process.stop()
+    return jsonify({'message': 'Stop requested'})
+
+
+def run_benchmark(record):
+    directory = benchmark_store.root / record['id']
+    config = record['config']
+    status, message = 'completed', 'Benchmark completed'
+    try:
+        command = [sys.executable, '-u', str(ENGINE_ROOT / 'compare_models.py'),
+                   '--candidate', str(model_registry.snapshot_path(config['candidate'])),
+                   '--baseline', str(model_registry.snapshot_path(config['baseline'])),
+                   '--mapping', str(model_registry.mapping), '--output', str(directory / 'report.json'),
+                   '--pairs', str(config['pairs']), '--max-plies', str(config['max_plies']),
+                   '--mode', config.get('mode', 'policy'), '--simulations', str(config.get('simulations', 64))]
+        with (directory / 'output.log').open('w') as output:
+            process = benchmark_process.launch(command, cwd=ENGINE_ROOT, stdout=output, stderr=subprocess.STDOUT)
+            process.wait()
+            benchmark_process.check_exit(process)
+    except Exception as exc:
+        status, message = 'failed', str(exc)
+    finally:
+        benchmark_process.finish()
+        if benchmark_process.stop_requested.is_set():
+            status, message = 'stopped', 'Benchmark stopped; report may contain incomplete color pairs'
+        try:
+            report = json.loads((directory / 'report.json').read_text())
+            metrics = report.get('summary', {})
+        except (OSError, ValueError):
+            metrics = {}
+        try:
+            benchmark_store.update(record['id'], status=status, message=message, metrics=metrics, finished_at=now())
+        finally:
+            benchmark_state['running'] = False
+
+
+@app.route('/api/admin/models', methods=['GET'])
+def get_models():
+    try:
+        return jsonify(model_registry.state())
+    except (OSError, ValueError):
+        return jsonify({'error': 'Model registry could not be read'}), 500
+
+
+@app.route('/api/admin/models/promote', methods=['POST'])
+def promote_model():
+    with training_start_lock:
+        if training_state['is_training'] or benchmark_state['running'] or locked(RESOURCE_LOCK):
+            return jsonify({'error': 'Wait for training to finish before changing the active model'}), 409
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or data.get('variant') not in ('best', 'final'):
+            return jsonify({'error': 'Choose best or final model weights'}), 400
+        try:
+            record = run_store.read(data.get('run_id'))
+            if record['strategy'] != 'csv' or record['status'] != 'completed':
+                return jsonify({'error': 'Only completed CSV runs can be promoted'}), 409
+            filename = 'model_best.pth' if data['variant'] == 'best' else 'model.pth'
+            source = run_store.root / record['id'] / filename
+            if not source.is_file():
+                return jsonify({'error': 'Selected model weights do not exist'}), 409
+            model_registry.verify_training_mapping(run_store.root / record['id'] / 'resume.pt')
+            return jsonify(model_registry.promote(source, record['id'], data['variant']))
+        except (OSError, ValueError, RuntimeError, KeyError) as exc:
+            return jsonify({'error': f'Model promotion failed: {exc}'}), 400
+
+
+@app.route('/api/admin/models/rollback', methods=['POST'])
+def rollback_model():
+    with training_start_lock:
+        if training_state['is_training'] or benchmark_state['running'] or locked(RESOURCE_LOCK):
+            return jsonify({'error': 'Wait for training to finish before rollback'}), 409
+        try:
+            return jsonify(model_registry.rollback())
+        except (OSError, ValueError, RuntimeError, KeyError) as exc:
+            return jsonify({'error': f'Rollback failed: {exc}'}), 400
+
+
+@app.route('/api/admin/training/runs/<run_id>/resume', methods=['POST'])
+def resume_training(run_id):
+    with training_start_lock:
+        try:
+            record = run_store.read(run_id)
+        except (ValueError, OSError):
+            return jsonify({'error': 'Training run not found'}), 404
+        if record['strategy'] != 'csv' or record['status'] not in {'stopped', 'failed', 'interrupted'}:
+            return jsonify({'error': 'Only stopped or failed CSV runs can be resumed'}), 409
+        if not (run_store.root / run_id / 'resume.pt').is_file():
+            return jsonify({'error': 'No committed checkpoint is available for this run'}), 409
+        return _start_training(record)
+
+
+@app.route('/api/admin/training/runs/<run_id>/metrics', methods=['GET'])
+def get_run_metrics(run_id):
+    try:
+        return jsonify({'series': run_store.read(run_id).get('series', [])})
+    except (ValueError, OSError):
+        return jsonify({'error': 'Training run not found'}), 404
+
+
+@app.route('/api/admin/training/datasets', methods=['GET'])
+def get_training_datasets():
+    return jsonify({'datasets': datasets(ENGINE_ROOT)})
+
+
+@app.route('/api/admin/training/runs', methods=['GET'])
+def get_training_runs():
+    return jsonify({'runs': recovered_runs(run_store, training_state.get('run_id'))})
+
+
+def run_csv_training(epochs, config):
+    directory = run_store.root / training_state['run_id']
+    command = [sys.executable, '-u', str(ENGINE_ROOT / 'train_csv_danibot.py'),
+               '--csv', str(ENGINE_ROOT / config['dataset']), '--epochs', str(epochs),
+               '--batch-size', str(config['batch_size']), '--model-path', str(directory / 'model.pth'),
+               '--checkpoint-path', str(directory / 'resume.pt'), '--resume' if config.get('resume') else '--no-resume',
+               '--progress-every-chunks', '1', '--checkpoint-every-chunks', '1', '--json-metrics']
+    if config['max_rows'] is not None:
+        command += ['--max-rows', str(config['max_rows'])]
+    process = training_process.launch(command, cwd=ENGINE_ROOT, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, text=True, bufsize=1)
+    recent_output = []
+    with (directory / 'output.log').open('a' if config.get('resume') else 'w') as log:
+        for line in process.stdout:
+            log.write(line)
+            log.flush()
+            recent_output = (recent_output + [line.strip()])[-5:]
+            if training_process.stop_requested.is_set():
+                break
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict) or event.get('event') != 'training_metrics':
+                continue
+            training_state['metrics'].update(event)
+            training_state['epochs'] = event['epoch'] if event['phase'] == 'validation' else event['epoch'] - 1
+            training_state['loss_value'] = event.get('loss', training_state['loss_value'])
+            training_state['accuracy'] = event.get('top1', training_state['accuracy'])
+            training_state['current_status'] = f"CSV: {event['phase']} | epoch {event['epoch']}/{epochs}"
+            run_store.record_metrics(training_state['run_id'], training_state['metrics'].copy(), event)
+            emit_training_status()
+    process.wait()
+    try:
+        training_process.check_exit(process)
+    except RuntimeError as exc:
+        detail = next((line for line in reversed(recent_output) if line), '')
+        raise RuntimeError(f'{exc}: {detail[:500]}') from exc
+
 
 def run_mirror_match_training(epochs, max_moves, white_strategy, black_strategy, fen_type):
     """Run MirrorMatch.py with specified parameters"""
@@ -485,8 +885,7 @@ def run_mirror_match_training(epochs, max_moves, white_strategy, black_strategy,
         script_path = "MirrorMatch.py"
 
         if not os.path.exists(script_path):
-            training_state["current_status"] = f"Error: {script_path} not found"
-            return
+            raise FileNotFoundError(f"{script_path} not found")
 
         # Build command with parameters
         cmd = [
@@ -495,17 +894,14 @@ def run_mirror_match_training(epochs, max_moves, white_strategy, black_strategy,
             "--epochs", str(epochs),
             "--games-per-epoch", "50",
             "--batch-size", "64",
-            "--policy-top-n", "3",
-            "--policy-sample-k", "2",
-            "--exploration-epsilon", "0.20",
+            "--max-plies", str(max_moves),
             "--random-opening-plies", "6",
-            "--draw-sample-ratio", "0.15",
         ]
 
         print(f"Running: {' '.join(cmd)}")
 
         # Run the script and capture output in real-time
-        process = subprocess.Popen(
+        process = training_process.launch(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -515,7 +911,7 @@ def run_mirror_match_training(epochs, max_moves, white_strategy, black_strategy,
 
         # Parse output from MirrorMatch.py in real-time
         for line in process.stdout:
-            if not training_state["is_training"]:
+            if training_process.stop_requested.is_set():
                 process.terminate()
                 break
 
@@ -603,6 +999,10 @@ def run_mirror_match_training(epochs, max_moves, white_strategy, black_strategy,
             process.kill()
             process.wait()
 
+        training_process.check_exit(process)
+        if training_process.stop_requested.is_set():
+            return
+
         # Check if script saved the model
         if os.path.exists("danibot.pth"):
             training_state["current_status"] = "✅ Mirror Match training completed! Model saved."
@@ -625,11 +1025,10 @@ def run_stockfish_training(epochs):
         script_path = "stockfish_trainer.py"
 
         if not os.path.exists(script_path):
-            training_state["current_status"] = f"Error: {script_path} not found"
-            return
+            raise FileNotFoundError(f"{script_path} not found")
 
         # Run stockfish trainer with epochs from UI
-        process = subprocess.Popen(
+        process = training_process.launch(
             [sys.executable, script_path, "--epochs", str(epochs)],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -641,7 +1040,7 @@ def run_stockfish_training(epochs):
 
         # Parse output from stockfish_trainer.py
         for line in process.stdout:
-            if not training_state["is_training"]:
+            if training_process.stop_requested.is_set():
                 process.terminate()
                 break
 
@@ -713,6 +1112,9 @@ def run_stockfish_training(epochs):
             process.kill()
             process.wait()
 
+        training_process.check_exit(process)
+        if training_process.stop_requested.is_set():
+            return
         if os.path.exists("danibot.pth"):
             training_state["current_status"] = "✅ Stockfish training completed! Model saved."
         else:
@@ -734,11 +1136,10 @@ def run_archive_alpha_training(epochs):
         script_path = "ArchiveAlpha.py"
 
         if not os.path.exists(script_path):
-            training_state["current_status"] = f"Error: {script_path} not found"
-            return
+            raise FileNotFoundError(f"{script_path} not found")
 
         # Run Archive Alpha script
-        process = subprocess.Popen(
+        process = training_process.launch(
             [sys.executable, script_path, "--epochs", str(epochs), "--training-only"],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -750,7 +1151,7 @@ def run_archive_alpha_training(epochs):
 
         # Parse output from ArchiveAlpha.py
         for line in process.stdout:
-            if not training_state["is_training"]:
+            if training_process.stop_requested.is_set():
                 process.terminate()
                 break
 
@@ -826,6 +1227,9 @@ def run_archive_alpha_training(epochs):
             process.kill()
             process.wait()
 
+        training_process.check_exit(process)
+        if training_process.stop_requested.is_set():
+            return
         if os.path.exists("danibot.pth"):
             training_state["current_status"] = "✅ Archive Alpha training completed! Model saved."
         else:
@@ -839,47 +1243,55 @@ def run_archive_alpha_training(epochs):
 
 @app.route('/api/admin/elo/start', methods=['POST'])
 def start_elo_estimation():
-    """Start ELO estimation in background"""
-    global elo_state
-
-    if elo_state["is_running"]:
-        return jsonify({'error': 'ELO estimation already in progress'}), 400
-
-    data = request.get_json() or {}
+    """Reserve the engine until the evaluation worker has fully shut down."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Expected a JSON object'}), 400
     games_per_level = data.get('games_per_level', 20)
     max_level = data.get('max_level', 10)
+    if type(games_per_level) is not int or not 1 <= games_per_level <= 100:
+        return jsonify({'error': 'games_per_level must be an integer from 1 to 100'}), 400
+    if type(max_level) is not int or not 0 <= max_level <= 20:
+        return jsonify({'error': 'max_level must be an integer from 0 to 20'}), 400
 
-    elo_state["is_running"] = True
-    elo_state["games_per_level"] = games_per_level
-    elo_state["max_level"] = max_level
-    elo_state["current_level"] = 0
-    elo_state["current_game"] = 0
-    elo_state["results"] = {}
-    elo_state["estimated_elo"] = None
-    elo_state["status"] = "Starting ELO estimation..."
-    emit_elo_status()
-
-    thread = threading.Thread(target=run_elo_estimation, args=(games_per_level, max_level))
-    thread.daemon = True
-    thread.start()
-
+    with training_start_lock:
+        if elo_state['is_running'] or training_state['is_training'] or benchmark_state['running']:
+            return jsonify({'error': 'Training, benchmark or ELO estimation already in progress'}), 409
+        try:
+            resource = lock_file(RESOURCE_LOCK)
+        except RuntimeError:
+            return jsonify({'error': 'Another managed job is using the engine'}), 409
+        elo_stop_requested.clear()
+        elo_state.update(is_running=True, games_per_level=games_per_level,
+                         max_level=max_level, current_level=0, current_game=0,
+                         results={}, estimated_elo=None, status='Starting ELO estimation...')
+        try:
+            thread = threading.Thread(target=run_elo_estimation,
+                                      args=(games_per_level, max_level, resource), daemon=True)
+            thread.start()
+        except Exception:
+            elo_state.update(is_running=False, status='Could not start ELO worker')
+            resource.close()
+            return jsonify({'error': 'Could not start ELO worker'}), 500
+        emit_elo_status()
     return jsonify({'message': f'ELO estimation started: {games_per_level} games/level, levels 0-{max_level}'})
+
 
 @app.route('/api/admin/elo/stop', methods=['POST'])
 def stop_elo_estimation():
-    """Stop ELO estimation"""
-    global elo_state
-    elo_state["is_running"] = False
-    elo_state["status"] = "Stopped by user"
-    emit_elo_status()
-    return jsonify({'message': 'ELO estimation stopped'})
+    with training_start_lock:
+        if elo_state['is_running']:
+            elo_stop_requested.set()
+            elo_state['status'] = 'Stopping ELO estimation...'
+            emit_elo_status()
+    return jsonify({'message': 'ELO stop requested'})
 
 @app.route('/api/admin/elo/status', methods=['GET'])
 def get_elo_status():
     """Get current ELO estimation status"""
     return jsonify(elo_state)
 
-def run_elo_estimation(games_per_level, max_level):
+def run_elo_estimation(games_per_level, max_level, resource):
     """Run ELO estimation in background thread"""
     global elo_state
     import chess.engine as ce
@@ -891,45 +1303,44 @@ def run_elo_estimation(games_per_level, max_level):
         15: 2200, 16: 2400, 17: 2600, 18: 2800, 19: 3000, 20: 3200,
     }
 
-    engine_path = "/opt/homebrew/bin/stockfish"
-
+    engine = None
+    danibot = None
     try:
-        danibot = ChessAI(is_white=True, default_strategy='model')
-        danibot.epsilon = 0.0  # No random moves during evaluation
-
-        if not os.path.exists(engine_path):
-            elo_state["status"] = "❌ Stockfish not found"
-            elo_state["is_running"] = False
-            emit_elo_status()
+        if elo_stop_requested.is_set():
             return
+        engine_path = os.getenv('STOCKFISH_PATH') or shutil.which('stockfish')
+        if not engine_path:
+            engine_path = next((path for path in ('/opt/homebrew/bin/stockfish', '/usr/local/bin/stockfish', '/usr/games/stockfish')
+                                if os.path.isfile(path) and os.access(path, os.X_OK)), None)
+        if not engine_path:
+            raise RuntimeError('Stockfish not found. Set STOCKFISH_PATH or install it on PATH.')
+        danibot = ChessAI(is_white=True, default_strategy='model')
+        danibot.epsilon = 0.0
 
         engine = ce.SimpleEngine.popen_uci(engine_path)
 
         for level in range(0, max_level + 1):
-            if not elo_state["is_running"]:
-                break
+            if elo_stop_requested.is_set():
+                return
 
             elo_state["current_level"] = level
             elo_approx = SKILL_TO_ELO.get(level, "?")
             elo_state["status"] = f"Testing vs Stockfish Level {level} (ELO ~{elo_approx})..."
             emit_elo_status()
 
-            try:
-                engine.configure({"Skill Level": level})
-            except Exception:
-                pass
+            engine.configure({"Skill Level": level})
 
-            wins, draws, losses = 0, 0, 0
+            wins, draws, losses, capped = 0, 0, 0, 0
 
             for g in range(games_per_level):
-                if not elo_state["is_running"]:
-                    break
+                if elo_stop_requested.is_set():
+                    return
 
                 elo_state["current_game"] = g + 1
                 elo_state["status"] = (
                     f"Level {level} (ELO ~{elo_approx}) | "
                     f"Game {g+1}/{games_per_level} | "
-                    f"Score: {wins}W/{draws}D/{losses}L"
+                    f"Score: {wins}W/{draws}D/{losses}L | Unfinished: {capped}"
                 )
                 if (g + 1) % 2 == 0:
                     emit_elo_status()
@@ -938,21 +1349,24 @@ def run_elo_estimation(games_per_level, max_level):
                 danibot_is_white = (g % 2 == 0)
                 move_count = 0
 
-                while not board.is_game_over() and move_count < 150:
+                while not board.is_game_over() and move_count < ELO_MAX_PLIES:
+                    if elo_stop_requested.is_set():
+                        return
                     move_count += 1
                     if (board.turn == chess.WHITE) == danibot_is_white:
                         move = danibot.get_best_move_from_model(board)
-                        if move is None or move not in board.legal_moves:
-                            legal = list(board.legal_moves)
-                            move = legal[0] if legal else None
                     else:
                         result = engine.play(board, ce.Limit(time=0.01))
                         move = result.move
 
-                    if move is None:
-                        break
+                    if elo_stop_requested.is_set():
+                        return
+                    if move is None or move not in board.legal_moves:
+                        raise RuntimeError('Evaluation engine returned no legal move')
                     board.push(move)
 
+                if elo_stop_requested.is_set():
+                    return
                 result = board.result()
                 if result == "1-0":
                     if danibot_is_white:
@@ -964,39 +1378,43 @@ def run_elo_estimation(games_per_level, max_level):
                         losses += 1
                     else:
                         wins += 1
-                else:
+                elif result == "1/2-1/2":
                     draws += 1
+                else:
+                    capped += 1
 
-            total = wins + draws + losses
-            wr = (wins + 0.5 * draws) / max(total, 1)
+                total = wins + draws + losses
+                wr = (wins + 0.5 * draws) / total if total else None
+                elo_state["results"][str(level)] = {
+                    "wins": wins, "draws": draws, "losses": losses,
+                    "capped": capped, "scored_games": total,
+                    "win_rate": round(wr, 3) if wr is not None else None,
+                    "elo": SKILL_TO_ELO.get(level, 0)
+                }
+                emit_elo_status()
 
-            elo_state["results"][str(level)] = {
-                "wins": wins, "draws": draws, "losses": losses,
-                "win_rate": round(wr, 3),
-                "elo": SKILL_TO_ELO.get(level, 0)
-            }
-            emit_elo_status()
-
-            print(f"⚡ ELO Test: Level {level} ({elo_approx}) → {wins}W/{draws}D/{losses}L (WR: {wr*100:.1f}%)")
-
-            # Stop early if getting crushed
-            if wr < 0.15 and level >= 2:
+            # An unscored level provides no evidence for early termination.
+            if wr is not None and wr < 0.15 and level >= 2:
                 elo_state["status"] = f"Stopped at level {level} — Danibot outmatched"
                 break
 
-        engine.quit()
-        if hasattr(danibot, 'engine') and danibot.engine:
-            danibot.engine.quit()
+        if elo_stop_requested.is_set():
+            return
 
         # Calculate estimated ELO
-        best_level = 0
+        best_level = None
         best_diff = float('inf')
         for lvl_str, data in elo_state["results"].items():
+            if data['win_rate'] is None:
+                continue
             diff = abs(data["win_rate"] - 0.5)
             if diff < best_diff:
                 best_diff = diff
                 best_level = int(lvl_str)
 
+        if best_level is None:
+            elo_state.update(estimated_elo=None, status='No completed games; ELO estimate unavailable')
+            return
         base_elo = SKILL_TO_ELO.get(best_level, 800)
         wr_at_best = elo_state["results"].get(str(best_level), {}).get("win_rate", 0.5)
 
@@ -1010,21 +1428,44 @@ def run_elo_estimation(games_per_level, max_level):
             estimated = base_elo
 
         elo_state["estimated_elo"] = round(estimated)
-        elo_state["status"] = f"✅ Estimated ELO: {elo_state['estimated_elo']}"
+        elo_state["status"] = f"Heuristic ELO estimate: {elo_state['estimated_elo']} (completed games only)"
 
     except Exception as e:
         elo_state["status"] = f"❌ Error: {str(e)}"
         print(f"❌ ELO estimation error: {e}")
     finally:
-        elo_state["is_running"] = False
+        # Always close both UCI engines, including initialization/play failures.
+        for instance in (engine, getattr(danibot, 'engine', None)):
+            if instance is not None:
+                try:
+                    instance.quit()
+                except Exception:
+                    try: instance.close()
+                    except Exception: pass
+        with training_start_lock:
+            if elo_stop_requested.is_set():
+                elo_state.update(status='Stopped by user', estimated_elo=None)
+            elo_state['is_running'] = False
+            resource.close()
         emit_elo_status()
 
 
 @socketio.on('connect')
-def handle_connect():
+def handle_connect(auth=None):
     """Send current training status when a client connects"""
-    emit('training_status', training_state)
+    if not admin_authorized():
+        return False
+    if session.get('admin_id'):
+        join_room('admin:' + session['admin_id'])
+        sid = request.sid
+        remaining = max(0, 8 * 3600 - (time.time() - session['admin_issued']))
+        def expire():
+            socketio.sleep(remaining)
+            socketio.server.disconnect(sid, namespace='/')
+        socketio.start_background_task(expire)
+    emit('training_status', get_training_status().get_json())
     emit('elo_status', elo_state)
 
 if __name__ == '__main__':
-    socketio.run(app, debug=True, port=5050, host='0.0.0.0', allow_unsafe_werkzeug=True)
+    from serve import main
+    main()

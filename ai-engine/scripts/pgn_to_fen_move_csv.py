@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import sys
 from pathlib import Path
 from typing import Optional
@@ -121,7 +122,7 @@ def export_fen_moves(
         "w", newline="", encoding=encoding
     ) as csv_file:
         writer = csv.writer(csv_file)
-        writer.writerow(["FEN", "Move", "Result"] if with_result else ["FEN", "Move"])
+        writer.writerow(["FEN", "Move", "Result", "GameId"] if with_result else ["FEN", "Move", "GameId"])
 
         while True:
             if max_games is not None and scanned_games >= max_games:
@@ -137,14 +138,21 @@ def export_fen_moves(
                 skipped_games += 1
                 continue
 
+            if game.errors:
+                skipped_games += 1
+                continue
+
             board = game.board()
+            # Same game keeps its identity across exports and source files.
+            signature = board.fen() + "|" + " ".join(m.uci() for m in game.mainline_moves())
+            game_id = hashlib.sha256(signature.encode()).hexdigest()
             game_rows: list[tuple[str, ...]] = []
 
             try:
                 for move in game.mainline_moves():
                     fen = board.fen()
                     move_text = move_to_text(board, move, move_format)
-                    game_rows.append((fen, move_text, result) if with_result else (fen, move_text))
+                    game_rows.append((fen, move_text, result, game_id) if with_result else (fen, move_text, game_id))
                     board.push(move)
             except Exception as exc:
                 skipped_games += 1

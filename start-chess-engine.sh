@@ -39,7 +39,7 @@ if command -v tmux &> /dev/null; then
 
     # Window 1: Flask AI Engine
     tmux new-window -t chess -n "AI-Engine"
-    tmux send-keys -t chess:AI-Engine "cd $CHESS_DIR/ai-engine && python3 app.py" Enter
+    tmux send-keys -t chess:AI-Engine "cd $CHESS_DIR/ai-engine && ./venv/bin/python serve.py" Enter
     tmux send-keys -t chess:AI-Engine "# Flask running on http://127.0.0.1:5050" Enter
 
     # Window 2: Next.js Frontend
@@ -60,7 +60,7 @@ else
     echo ""
     echo "Terminal 1 - Flask AI Engine:"
     echo "  cd $CHESS_DIR/ai-engine"
-    echo "  python3 app.py"
+    echo "  ./venv/bin/python serve.py"
     echo ""
     echo "Terminal 2 - Next.js Frontend:"
     echo "  cd $CHESS_DIR/chess-web-ui"

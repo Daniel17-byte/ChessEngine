@@ -9,6 +9,14 @@ volumes:
   db_game_data:
   rabbitmq_data:
   maven_cache:
+  ai_training_runs:
+  ai_benchmark_runs:
+  ai_model_registry:
+  ai_job_runtime:
+
+secrets:
+  chess_admin_token:
+    file: ./ai-engine/.admin-token
 
 services:
   rabbitmq:
@@ -106,8 +114,19 @@ services:
       context: ./ai-engine
       dockerfile: Dockerfile
     container_name: ai-engine
+    secrets:
+      - chess_admin_token
+    environment:
+      CHESS_ADMIN_TOKEN_FILE: /run/secrets/chess_admin_token
+      CHESS_ADMIN_ORIGINS: ${CHESS_ADMIN_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      CHESS_SECURE_COOKIES: ${CHESS_SECURE_COOKIES:-0}
+    volumes:
+      - ai_training_runs:/app/training_runs
+      - ai_benchmark_runs:/app/benchmark_runs
+      - ai_model_registry:/app/model_registry
+      - ai_job_runtime:/app/job_runtime
     ports:
-      - "5001:5000"
+      - "127.0.0.1:5050:5050"
     networks:
       - my-network
 
@@ -139,7 +158,7 @@ services:
       STATS_SERVICE_BASE_URL: http://stats-be:8082
       MATCHMAKING_SERVICE_BASE_URL: http://matchmaking-be:8083
       PAYMENT_SERVICE_BASE_URL: http://payment-be:8085
-      AI_ENGINE_SERVICE_BASE_URL: http://ai-engine:5000
+      AI_ENGINE_SERVICE_BASE_URL: http://ai-engine:5050
       SPRING_RABBITMQ_HOST: rabbitmq
     volumes:
       - maven_cache:/root/.m2

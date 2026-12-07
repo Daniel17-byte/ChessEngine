@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { useChess, GameType, PlayerColor, AiOpponent } from "../context/ChessContext";
+import { getPlayerIdentity } from "../utils/playerIdentity";
 import { startNewGame } from "../api/chessApi";
 import { getMatchById, getQueueStatus, joinQueue, leaveQueue, QueueStatusResponse } from "../api/matchmakingApi";
 import styles from "./NewGameDialog.module.css";
@@ -28,31 +29,6 @@ const NewGameDialog: React.FC<NewGameDialogProps> = ({ isOpen, onClose }) => {
             window.clearInterval(queuePollRef.current);
             queuePollRef.current = null;
         }
-    };
-
-    const getPlayerIdentity = (): { playerId: string; playerName: string } => {
-        try {
-            const storedUser = sessionStorage.getItem("user");
-            if (storedUser) {
-                const user = JSON.parse(storedUser);
-                const playerId = String(user.uuid || user.username || "").trim();
-                const playerName = String(user.username || playerId || "Player").trim();
-                if (playerId) {
-                    return { playerId, playerName };
-                }
-            }
-        } catch {
-            // no-op
-        }
-
-        const guestStorageKey = "guest_matchmaking_player_id";
-        const existingGuestId = localStorage.getItem(guestStorageKey);
-        const guestId = existingGuestId || `guest-${crypto.randomUUID()}`;
-        if (!existingGuestId) {
-            localStorage.setItem(guestStorageKey, guestId);
-        }
-
-        return { playerId: guestId, playerName: guestId };
     };
 
     const handleMatchedGameStart = async (matchId: number) => {
@@ -148,6 +124,7 @@ const NewGameDialog: React.FC<NewGameDialogProps> = ({ isOpen, onClose }) => {
             );
 
             if (!responseData.success) {
+                setQueueError("Could not start the game. Check the connection and try again.");
                 console.error("Failed to start game on backend");
                 return;
             }

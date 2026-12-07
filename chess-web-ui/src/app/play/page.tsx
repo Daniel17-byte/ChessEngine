@@ -36,9 +36,8 @@ function PlayContent() {
             display: "flex",
             flexDirection: "column",
             alignItems: "center",
-            height: "calc(100vh - 64px)",
+            minHeight: "calc(100dvh - 64px)",
             padding: "12px 16px",
-            overflow: "hidden",
             boxSizing: "border-box",
         }}>
             {/* Top bar: only visible when game is started */}
@@ -100,14 +99,13 @@ function PlayContent() {
                 onClick={handleBoardClick}
             >
                 {!gameStarted ? (
-                    <div style={{
-                        textAlign: "center",
-                        cursor: "pointer",
+                    <button type="button" onClick={() => setShowNewGameDialog(true)} style={{
+                        textAlign: "center", cursor: "pointer", border: 0, background: "transparent", padding: 24,
                     }}>
                         <div style={{ fontSize: 80, marginBottom: 20 }}>♟️</div>
                         <h2 style={{ margin: "0 0 10px", color: "#333", fontSize: 26 }}>Ready to Play?</h2>
-                        <p style={{ color: "#999", margin: 0, fontSize: 15 }}>Click anywhere to start a new game</p>
-                    </div>
+                        <p style={{ color: "#999", margin: 0, fontSize: 15 }}>Start a new game</p>
+                    </button>
                 ) : (
                     <ChessBoard />
                 )}

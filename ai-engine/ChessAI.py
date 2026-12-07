@@ -1,3 +1,5 @@
+from model_registry import ModelRegistry
+from pathlib import Path
 import chess
 import chess.engine
 import random
@@ -63,8 +65,13 @@ class ChessAI:
     def __init__(self, is_white=True, default_strategy: Optional[str] = None, load_model_from_disk: bool = True):
         self.is_white = is_white
         self.board = chess.Board()
-        # Select device: prefer MPS on Mac, then CUDA, then CPU
-        if torch.backends.mps.is_available():
+        # Allow CPU inference when an accelerator is unavailable in the server environment.
+        requested_device = os.environ.get('CHESS_INFERENCE_DEVICE', 'auto').lower()
+        if requested_device not in ('auto', 'cpu', 'mps', 'cuda'):
+            raise ValueError('CHESS_INFERENCE_DEVICE must be auto, cpu, mps or cuda')
+        if requested_device != 'auto':
+            self.device = torch.device(requested_device)
+        elif torch.backends.mps.is_available():
             self.device = torch.device('mps')
         elif torch.cuda.is_available():
             self.device = torch.device('cuda')
@@ -73,7 +80,8 @@ class ChessAI:
 
         self.model = ChessNet(len(move_list))
         self.model.to(self.device)
-        model_path = "danibot.pth"
+        registry = ModelRegistry(Path(__file__).resolve().parent)
+        model_path = registry.active_path() if load_model_from_disk else registry.root / "danibot.pth"
         if load_model_from_disk and os.path.exists(model_path):
             try:
                 state_dict = torch.load(model_path, map_location=self.device)
@@ -82,9 +90,9 @@ class ChessAI:
             except (RuntimeError, KeyError) as e:
                 print(f"⚠️ Could not load model from {model_path}: {e}")
                 print("Architecture mismatch — training from scratch.")
-                # Remove old incompatible checkpoint
-                os.rename(model_path, model_path + ".old")
-                print(f"Old model backed up to {model_path}.old")
+                if registry.manifest.exists():
+                    raise RuntimeError("The active registered model could not be loaded") from e
+                # Keep existing files intact; loading a game must not rename model artifacts.
         elif load_model_from_disk:
             print(f"Model not found ({model_path}) - training from scratch.")
 

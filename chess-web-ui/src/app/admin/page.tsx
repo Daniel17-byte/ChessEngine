@@ -1,132 +1,164 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { getTrainingStatus, startTraining, stopTraining, getStrategies, connectTrainingSocket, startEloEstimation, stopEloEstimation, getEloStatus, connectEloSocket } from "../../api/adminApi";
-import type { TrainingStatus, TrainingStrategy, EloStatus } from "../../api/adminApi";
+import { resumeTraining, getTrainingDatasets, getTrainingRuns, getTrainingStatus, startTraining, stopTraining, getStrategies, connectTrainingSocket, startEloEstimation, stopEloEstimation, getEloStatus, connectEloSocket } from "../../api/adminApi";
+import type { TrainingDataset, TrainingRun, TrainingStatus, TrainingStrategy, EloStatus } from "../../api/adminApi";
 import { Layout } from "../../components/Layout";
-import { ProtectedRoute } from "../../components/ProtectedRoute";
+import ModelBenchmark from "../../components/ModelBenchmark";
+import ModelManagement from "../../components/ModelManagement";
+import TrainingComparison from "../../components/TrainingComparison";
+import { monitorStatus } from "../../utils/statusMonitor";
+import AdminAccess from "../../components/AdminAccess";
 import styles from "../../styles/Admin.module.css";
 
 export default function AdminPage() {
+    return <AdminAccess><AdminDashboard /></AdminAccess>;
+}
+
+function AdminDashboard() {
     const [strategies, setStrategies] = useState<TrainingStrategy[]>([]);
     const [selectedStrategy, setSelectedStrategy] = useState<string>("mirror_match");
     const [epochs, setEpochs] = useState<number>(100);
     const [maxMoves, setMaxMoves] = useState<number>(80);
     const [whiteStrategy, setWhiteStrategy] = useState<string>("model");
     const [blackStrategy, setBlackStrategy] = useState<string>("model");
-    const [fenType, setFenType] = useState<string>("endgames");
+    const [fenType, setFenType] = useState<string>("from_scratch");
     const [trainingStatus, setTrainingStatus] = useState<TrainingStatus | null>(null);
     const [isLoading, setIsLoading] = useState(true);
+    const [loadAttempt, setLoadAttempt] = useState(0);
     const [error, setError] = useState<string | null>(null);
     const [gameDetails, setGameDetails] = useState<any>(null);
+
+    const [datasets, setDatasets] = useState<TrainingDataset[]>([]);
+    const [dataset, setDataset] = useState("");
+    const [batchSize, setBatchSize] = useState(64);
+    const [quickRun, setQuickRun] = useState(true);
+    const [runs, setRuns] = useState<TrainingRun[]>([]);
+    const [historyError, setHistoryError] = useState<string | null>(null);
+    const [submitting, setSubmitting] = useState(false);
+    const [trainingAvailable, setTrainingAvailable] = useState(false);
+    const [eloAvailable, setEloAvailable] = useState(false);
+    const [eloSubmitting, setEloSubmitting] = useState(false);
+
+    useEffect(() => {
+        let stopped = false;
+        getTrainingDatasets().then(items => {
+            if (stopped) return;
+            setDatasets(items);
+            setDataset(items.find(item => item.has_result && item.has_game_id)?.name || items[0]?.name || "");
+        }).catch(() => { if (!stopped) setError("Could not load CSV datasets."); });
+        const refresh = async () => {
+            try {
+                const history = await getTrainingRuns();
+                if (!stopped) { setRuns(history); setHistoryError(null); }
+            } catch { if (!stopped) setHistoryError("Training history is unavailable. Retrying…"); }
+        };
+        void refresh();
+        const interval = window.setInterval(refresh, 5000);
+        return () => { stopped = true; window.clearInterval(interval); };
+    }, [loadAttempt]);
 
     // ELO estimation state
     const [eloStatus, setEloStatus] = useState<EloStatus | null>(null);
     const [eloGamesPerLevel, setEloGamesPerLevel] = useState<number>(20);
     const [eloMaxLevel, setEloMaxLevel] = useState<number>(10);
 
-    // ... existing code ...
-
-    // Fetch strategies on mount
+    // Retry configuration loading without a full page reload.
     useEffect(() => {
+        let stopped = false;
         const loadStrategies = async () => {
             setIsLoading(true);
             setError(null);
             try {
                 const data = await getStrategies();
+                if (stopped) return;
                 if (data && data.length > 0) {
                     setStrategies(data);
                     setSelectedStrategy(data[0].id);
                     setEpochs(data[0].recommended_epochs);
                 } else {
-                    setError("No training strategies available");
+                    setError("Training strategies could not be loaded. Check the services and retry.");
                 }
             } catch (err) {
+                if (stopped) return;
                 console.error("Failed to load strategies:", err);
-                setError("Failed to load training strategies. Make sure AI engine is running on port 5050.");
+                setError("Could not load training strategies. Check that the gateway and AI service are available, then reload this page.");
             } finally {
-                setIsLoading(false);
+                if (!stopped) setIsLoading(false);
             }
         };
-        loadStrategies();
-    }, []);
+        void loadStrategies();
+        return () => { stopped = true; };
+    }, [loadAttempt]);
 
-    // Real-time training status via WebSocket
-    useEffect(() => {
-        if (isLoading) return; // Wait for strategies to load first
+    // REST remains available when the direct WebSocket connection is interrupted.
+    useEffect(() => monitorStatus(getTrainingStatus, connectTrainingSocket, status => {
+        setTrainingStatus(status);
+        setGameDetails(parseGameDetails(status.current_status));
+    }, setTrainingAvailable), []);
 
-        // Fetch initial status via REST
-        const loadInitial = async () => {
-            try {
-                const status = await getTrainingStatus();
-                if (status) {
-                    setTrainingStatus(status);
-                    const details = parseGameDetails(status.current_status);
-                    setGameDetails(details);
-                }
-            } catch (err) {
-                console.error("Failed to fetch initial training status:", err);
-            }
-        };
-        loadInitial();
+    useEffect(() => monitorStatus(getEloStatus, connectEloSocket,
+        setEloStatus, setEloAvailable), []);
 
-        // Connect WebSocket for live updates
-        const disconnect = connectTrainingSocket((status) => {
-            setTrainingStatus(status);
-            const details = parseGameDetails(status.current_status);
-            setGameDetails(details);
-        });
-
-        return () => {
-            disconnect();
-        };
-    }, [isLoading]);
-
-    // ELO estimation WebSocket
-    useEffect(() => {
-        if (isLoading) return;
-
-        const loadElo = async () => {
+    const handleEloAction = async (action: "start" | "stop") => {
+        setEloSubmitting(true);
+        setError(null);
+        try {
+            const success = action === "start"
+                ? await startEloEstimation(eloGamesPerLevel, eloMaxLevel)
+                : await stopEloEstimation();
+            if (!success) setError("ELO request failed. Check the connection and try again.");
             const status = await getEloStatus();
+            setEloAvailable(status !== null);
             if (status) setEloStatus(status);
-        };
-        loadElo();
-
-        const disconnectElo = connectEloSocket((status) => {
-            setEloStatus(status);
-        });
-
-        return () => { disconnectElo(); };
-    }, [isLoading]);
-
-    const handleStartElo = async () => {
-        await startEloEstimation(eloGamesPerLevel, eloMaxLevel);
-    };
-
-    const handleStopElo = async () => {
-        await stopEloEstimation();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "ELO request failed");
+        } finally { setEloSubmitting(false); }
     };
 
     const handleStartTraining = async () => {
+        setError(null);
+        setSubmitting(true);
         const success = await startTraining(
             selectedStrategy,
             epochs,
             maxMoves,
             selectedStrategy === "mirror_match" ? whiteStrategy : "model",
             selectedStrategy === "mirror_match" ? blackStrategy : "model",
-            selectedStrategy === "mirror_match" ? fenType : "endgames"
+            selectedStrategy === "mirror_match" ? fenType : "from_scratch",
+            selectedStrategy === "csv" ? { dataset, batch_size: batchSize, max_rows: quickRun ? 512 : null } : undefined
         );
+        setSubmitting(false);
         if (success) {
             const status = await getTrainingStatus();
             setTrainingStatus(status);
+        } else {
+            setError("Training request failed. Check the connection and selected settings.");
         }
     };
 
+    const handleResumeTraining = async (id: string) => {
+        setSubmitting(true);
+        setError(null);
+        try {
+            await resumeTraining(id);
+            setTrainingStatus(await getTrainingStatus());
+            setRuns(await getTrainingRuns());
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Could not resume training");
+        } finally { setSubmitting(false); }
+    };
+
     const handleStopTraining = async () => {
+        setError(null);
+        setSubmitting(true);
         const success = await stopTraining();
+        setSubmitting(false);
         if (success) {
             const status = await getTrainingStatus();
             setTrainingStatus(status);
+        } else {
+            setError("Training request failed. Check the connection and selected settings.");
         }
     };
 
@@ -177,14 +209,25 @@ export default function AdminPage() {
     const progress = trainingStatus?.max_epochs ? (trainingStatus.epochs / trainingStatus.max_epochs) * 100 : 0;
 
     return (
-        <ProtectedRoute>
+        <>
             <Layout>
                 <div className={styles.container}>
                     <h1 className={styles.title}>⚙️ Admin Panel - Model Training</h1>
 
+                    {(!trainingAvailable || !eloAvailable) && (
+                        <div className={styles.errorBanner} role="status">
+                            {!trainingAvailable && <p>Training status unavailable. Displayed values may be outdated. Reconnecting automatically…</p>}
+                            {!eloAvailable && <p>ELO status unavailable. Reconnecting automatically…</p>}
+                        </div>
+                    )}
+
                     {error && (
                         <div className={styles.errorBanner}>
                             <strong>❌ Error:</strong> {error}
+                            <button type="button" className={styles.btn} disabled={isLoading}
+                                onClick={() => setLoadAttempt(attempt => attempt + 1)}>
+                                Retry loading configuration
+                            </button>
                         </div>
                     )}
 
@@ -229,6 +272,21 @@ export default function AdminPage() {
                                         </div>
                                     )}
 
+                                    {selectedStrategy === "csv" && (
+                                        <fieldset disabled={trainingStatus?.is_training || submitting} style={{ border: 0, padding: 0, minWidth: 0 }}>
+                                            <label className={styles.label} htmlFor="csv-dataset">CSV dataset</label>
+                                            <select id="csv-dataset" className={styles.select} value={dataset} onChange={e => setDataset(e.target.value)}>
+                                                {!datasets.length && <option value="">No compatible datasets found</option>}
+                                                {datasets.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}
+                                            </select>
+                                            {dataset && <p>{datasets.find(item => item.name === dataset)?.has_result ? "Value training enabled." : "No Result column: policy training only."} {datasets.find(item => item.name === dataset)?.has_prepared_split ? "Prepared train/validation split. Test rows are excluded." : datasets.find(item => item.name === dataset)?.has_game_id ? "Stable game split available." : "Legacy split: regenerate with GameId for reliable validation."}</p>}
+                                            <label className={styles.label} htmlFor="csv-batch">Batch size</label>
+                                            <input id="csv-batch" className={styles.input} type="number" min="1" max="2048" value={batchSize} onChange={e => setBatchSize(Number(e.target.value))} />
+                                            <label><input type="checkbox" checked={quickRun} onChange={e => setQuickRun(e.target.checked)} /> Quick check: up to 512 training rows per epoch</label>
+                                            <p>Creates a new candidate model. The model used for play stays unchanged.</p>
+                                        </fieldset>
+                                    )}
+
                                     {/* Epochs Input */}
                                     <div className={styles.formGroup}>
                                         <label className={styles.label}>Number of Epochs</label>
@@ -243,10 +301,10 @@ export default function AdminPage() {
                                         />
                                     </div>
 
-                                    {/* Max Moves Input - only for Mirror Match */}
+                                    {/* Maximum plies (half-moves) Input - only for Mirror Match */}
                                     {selectedStrategy === "mirror_match" && (
                                     <div className={styles.formGroup}>
-                                        <label className={styles.label}>Max Moves Per Game</label>
+                                        <label className={styles.label}>Maximum plies (half-moves) Per Game</label>
                                         <input
                                             type="number"
                                             min="10"
@@ -270,8 +328,8 @@ export default function AdminPage() {
                                                 className={styles.select}
                                             >
                                                 <option value="model">🧠 Danibot</option>
-                                                <option value="random">Random</option>
-                                                <option value="stockfish">Stockfish Engine</option>
+
+
                                             </select>
                                         </div>
                                     )}
@@ -287,8 +345,8 @@ export default function AdminPage() {
                                                 className={styles.select}
                                             >
                                                 <option value="model">🧠 Danibot</option>
-                                                <option value="random">Random</option>
-                                                <option value="stockfish">Stockfish Engine</option>
+
+
                                             </select>
                                         </div>
                                     )}
@@ -304,9 +362,9 @@ export default function AdminPage() {
                                                 className={styles.select}
                                             >
                                                 <option value="from_scratch">♟️ From Scratch (Standard Start)</option>
-                                                <option value="endgames">Endgame Positions</option>
-                                                <option value="normal_games">Normal Games</option>
-                                                <option value="mixed">Mixed Positions</option>
+
+
+
                                             </select>
                                         </div>
                                     )}
@@ -315,14 +373,14 @@ export default function AdminPage() {
                                     <div className={styles.buttonGroup}>
                                         <button
                                             onClick={handleStartTraining}
-                                            disabled={trainingStatus?.is_training || isLoading}
+                                            disabled={eloStatus?.is_running || !trainingAvailable || !strategies.length || trainingStatus?.is_training || isLoading || submitting || (selectedStrategy === "csv" && (!dataset || !Number.isInteger(batchSize) || batchSize < 1 || batchSize > 2048))}
                                             className={`${styles.btn} ${styles.startBtn}`}
                                         >
                                             ▶️ Start Training
                                         </button>
                                         <button
                                             onClick={handleStopTraining}
-                                            disabled={!trainingStatus?.is_training}
+                                            disabled={submitting || !trainingStatus?.is_training}
                                             className={`${styles.btn} ${styles.stopBtn}`}
                                         >
                                             ⏹️ Stop Training
@@ -398,7 +456,7 @@ export default function AdminPage() {
                                     </div>
 
                                     {/* Game Result Details */}
-                                    {trainingStatus.is_training && gameDetails && (
+                                    {trainingStatus.is_training && gameDetails?.winner && (
                                         <div className={styles.gameResultContainer}>
                                             <h3 className={styles.gameResultTitle}>🎯 Latest Game Result</h3>
                                             <div className={styles.gameResultContent}>
@@ -483,8 +541,9 @@ export default function AdminPage() {
 
                     {/* ELO Estimation Section */}
                     <div className={styles.section}>
-                        <h2 className={styles.sectionTitle}>🧠 Danibot ELO Estimation</h2>
+                        <h2 className={styles.sectionTitle}>🧠 Danibot ELO Estimate (Heuristic)</h2>
                         <div className={styles.card}>
+                            <p>Score uses completed games only: wins plus half the draws. Games reaching the move limit are unfinished and excluded. This estimate is heuristic, not a calibrated rating.</p>
                             <div className={styles.formRow} style={{ display: "flex", gap: "1rem", alignItems: "flex-end", flexWrap: "wrap" }}>
                                 <div className={styles.formGroup} style={{ flex: 1, minWidth: "120px" }}>
                                     <label className={styles.label}>Games per Level</label>
@@ -493,7 +552,7 @@ export default function AdminPage() {
                                         min="2"
                                         max="100"
                                         value={eloGamesPerLevel}
-                                        onChange={(e) => setEloGamesPerLevel(Math.max(2, parseInt(e.target.value) || 20))}
+                                        onChange={(e) => setEloGamesPerLevel(Math.min(100, Math.max(2, parseInt(e.target.value) || 20)))}
                                         disabled={eloStatus?.is_running}
                                         className={styles.input}
                                     />
@@ -505,18 +564,18 @@ export default function AdminPage() {
                                         min="1"
                                         max="20"
                                         value={eloMaxLevel}
-                                        onChange={(e) => setEloMaxLevel(Math.max(1, parseInt(e.target.value) || 10))}
+                                        onChange={(e) => setEloMaxLevel(Math.min(20, Math.max(1, parseInt(e.target.value) || 10)))}
                                         disabled={eloStatus?.is_running}
                                         className={styles.input}
                                     />
                                 </div>
                                 <div style={{ flex: 1, minWidth: "120px", display: "flex", alignItems: "flex-end" }}>
                                     {!eloStatus?.is_running ? (
-                                        <button onClick={handleStartElo} className={`${styles.btn} ${styles.startBtn}`} style={{ width: "100%", margin: 0 }}>
+                                        <button onClick={() => handleEloAction("start")} disabled={!eloAvailable || eloSubmitting || trainingStatus?.is_training} className={`${styles.btn} ${styles.startBtn}`} style={{ width: "100%", margin: 0 }}>
                                             🧪 Estimate ELO
                                         </button>
                                     ) : (
-                                        <button onClick={handleStopElo} className={`${styles.btn} ${styles.stopBtn}`} style={{ width: "100%", margin: 0 }}>
+                                        <button onClick={() => handleEloAction("stop")} disabled={eloSubmitting} className={`${styles.btn} ${styles.stopBtn}`} style={{ width: "100%", margin: 0 }}>
                                             ⏹ Stop Estimation
                                         </button>
                                     )}
@@ -542,7 +601,7 @@ export default function AdminPage() {
                                             fontSize: "1.2rem",
                                             fontWeight: "bold"
                                         }}>
-                                            🧠 Danibot ELO: {eloStatus.estimated_elo}
+                                            🧠 Heuristic ELO: {eloStatus.estimated_elo}
                                         </div>
                                     )}
 
@@ -557,16 +616,17 @@ export default function AdminPage() {
                                                         <th style={{ padding: "6px 8px", textAlign: "center" }}>W</th>
                                                         <th style={{ padding: "6px 8px", textAlign: "center" }}>D</th>
                                                         <th style={{ padding: "6px 8px", textAlign: "center" }}>L</th>
-                                                        <th style={{ padding: "6px 8px", textAlign: "left" }}>Win Rate</th>
+                                                        <th style={{ padding: "6px 8px", textAlign: "center" }}>Unfinished</th>
+                                                        <th style={{ padding: "6px 8px", textAlign: "left" }}>Score</th>
                                                     </tr>
                                                 </thead>
                                                 <tbody>
                                                     {Object.entries(eloStatus.results)
                                                         .sort(([a], [b]) => parseInt(a) - parseInt(b))
                                                         .map(([level, data]) => {
-                                                            const wr = data.win_rate * 100;
-                                                            const barWidth = Math.round(wr);
-                                                            const barColor = wr >= 50 ? "#4ade80" : wr >= 25 ? "#facc15" : "#f87171";
+                                                            const wr = data.win_rate === null ? null : data.win_rate * 100;
+                                                            const barWidth = Math.round(wr ?? 0);
+                                                            const barColor = (wr ?? 0) >= 50 ? "#4ade80" : (wr ?? 0) >= 25 ? "#facc15" : "#f87171";
                                                             return (
                                                                 <tr key={level} style={{ borderBottom: "1px solid #333" }}>
                                                                     <td style={{ padding: "6px 8px" }}>L{level}</td>
@@ -574,6 +634,7 @@ export default function AdminPage() {
                                                                     <td style={{ padding: "6px 8px", textAlign: "center", color: "#4ade80" }}>{data.wins}</td>
                                                                     <td style={{ padding: "6px 8px", textAlign: "center", color: "#94a3b8" }}>{data.draws}</td>
                                                                     <td style={{ padding: "6px 8px", textAlign: "center", color: "#f87171" }}>{data.losses}</td>
+                                                                    <td style={{ padding: "6px 8px", textAlign: "center" }}>{data.capped ?? 0}</td>
                                                                     <td style={{ padding: "6px 8px" }}>
                                                                         <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                                                                             <div style={{
@@ -585,7 +646,7 @@ export default function AdminPage() {
                                                                                     background: barColor, borderRadius: "5px"
                                                                                 }} />
                                                                             </div>
-                                                                            <span>{wr.toFixed(0)}%</span>
+                                                                            <span>{wr === null ? "No completed games" : `${wr.toFixed(0)}%`}</span>
                                                                         </div>
                                                                     </td>
                                                                 </tr>
@@ -599,6 +660,32 @@ export default function AdminPage() {
                             )}
                         </div>
                     </div>
+
+                    <section className={styles.infoSection} aria-label="Training history">
+                        <h2 className={styles.sectionTitle}>Training history</h2>
+                        {historyError && <p role="alert">{historyError}</p>}
+                        {!runs.length && !historyError && <p>No recorded runs yet.</p>}
+                        <div style={{ overflowX: "auto" }}>
+                            <table style={{ width: "100%", textAlign: "left", borderSpacing: "12px" }}>
+                                <thead><tr><th>Started</th><th>Strategy / dataset</th><th>Status</th><th>Validation</th><th>Details</th></tr></thead>
+                                <tbody>{runs.map(run => <tr key={run.id}>
+                                    <td>{new Date(run.started_at).toLocaleString()}</td>
+                                    <td>{run.strategy}<br />{run.config.dataset || "—"}</td>
+                                    <td>{run.status}</td>
+                                    <td>{run.metrics.validation ? `Loss ${run.metrics.validation.loss.toFixed(4)} · Top-1 ${run.metrics.validation.top1.toFixed(1)}%` : "—"}</td>
+                                    <td>{run.message || "In progress"}<br /><small>Run {run.id}</small>
+                                        {run.strategy === "csv" && ["stopped", "failed", "interrupted"].includes(run.status) && <div><button
+                                            disabled={eloStatus?.is_running || !trainingAvailable || submitting || trainingStatus?.is_training}
+                                            onClick={() => handleResumeTraining(run.id)} className={styles.btn}>Resume checkpoint</button></div>}
+                                    </td>
+                                </tr>)}</tbody>
+                            </table>
+                        </div>
+                    </section>
+
+                    <div className={styles.infoSection}><ModelBenchmark runs={runs} training={Boolean(trainingStatus?.is_training)} /></div>
+                    <div className={styles.infoSection}><ModelManagement runs={runs} training={Boolean(trainingStatus?.is_training)} /></div>
+                    <div className={styles.infoSection}><TrainingComparison runs={runs} /></div>
 
                     {/* Info Section */}
                     <div className={styles.infoSection}>
@@ -620,7 +707,6 @@ export default function AdminPage() {
                     </div>
                 </div>
             </Layout>
-        </ProtectedRoute>
+        </>
     );
 }
-

@@ -1,43 +1,49 @@
 {
-  "estimated_elo": 900,
+  "estimated_elo": 1095,
   "games_per_level": 10,
   "max_moves": 200,
   "results": {
     "0": {
-      "wins": 3,
-      "draws": 6,
-      "losses": 1,
-      "win_rate": 0.6
+      "wins": 6,
+      "draws": 1,
+      "losses": 3,
+      "win_rate": 0.65
     },
     "1": {
-      "wins": 3,
-      "draws": 4,
-      "losses": 3,
-      "win_rate": 0.5
+      "wins": 6,
+      "draws": 0,
+      "losses": 4,
+      "win_rate": 0.6
     },
     "2": {
-      "wins": 1,
-      "draws": 3,
+      "wins": 3,
+      "draws": 1,
       "losses": 6,
-      "win_rate": 0.25
+      "win_rate": 0.35
     },
     "3": {
-      "wins": 4,
+      "wins": 3,
       "draws": 0,
-      "losses": 6,
-      "win_rate": 0.4
+      "losses": 7,
+      "win_rate": 0.3
     },
     "4": {
-      "wins": 1,
-      "draws": 1,
-      "losses": 8,
-      "win_rate": 0.15
+      "wins": 3,
+      "draws": 3,
+      "losses": 4,
+      "win_rate": 0.45
     },
     "5": {
-      "wins": 0,
+      "wins": 2,
       "draws": 1,
-      "losses": 9,
-      "win_rate": 0.05
+      "losses": 7,
+      "win_rate": 0.25
+    },
+    "6": {
+      "wins": 0,
+      "draws": 0,
+      "losses": 10,
+      "win_rate": 0.0
     }
   }
 }

@@ -1,0 +1,116 @@
+2. Solutii alese:
+
+Pentru a raspunde cerintelor functionale si nefunctionale, am ales un set de solutii tehnice care sa mentina un echilibru intre modularitate, usurinta de dezvoltare, performanta suficienta pentru demonstratie si claritate arhitecturala pentru contextul academic al unei lucrari de licenta.
+
+1) Solutie de arhitectura: microservicii specializate
+
+Am adoptat o arhitectura pe microservicii, fiecare serviciu avand responsabilitati bine delimitate:
+
+- `users-be` pentru operatii de identitate si utilizatori;
+- `stats-be` pentru statistici si rezultate aggregate;
+- `matchmaking-be` pentru managementul cozii de jucatori si alocarea meciurilor;
+- `gateway-api` pentru centralizarea traficului REST din frontend;
+- `ai-engine` pentru logica extinsa de joc, administrare AI si sesiuni PvP;
+- `game-be` ca componenta separata in ecosistemul backend (inclusa in structura de microservicii).
+
+Aceasta separare a redus cuplarea intre module si a permis dezvoltarea incrementala, testarea pe componente si intervenii locale fara impact major asupra intregului sistem.
+
+2) Solutie de tehnologie backend
+
+- Pentru microserviciile principale am folosit Java + Spring Boot, datorita ecosistemului matur pentru REST API, configurare, integrare cu baze de date si testare.
+- Pentru motorul de sah si componenta de AI am folosit Python + Flask, intrucat integrarea bibliotecilor ML/AI este mai directa in Python, iar prototiparea algoritmilor este mai rapida.
+- Pentru comunicarea asincrona am folosit RabbitMQ, in special pentru evenimentele din zona de matchmaking.
+
+3) Solutie de integrare frontend-backend
+
+Frontend-ul (`chess-web-ui`) este realizat cu Next.js/React. Decizia a fost motivata de:
+
+- ergonomia pentru UI dinamic;
+- suportul TypeScript pentru siguranta la compilare;
+- structura clara pe componente si API clients;
+- integrare simpla cu endpoint-uri REST.
+
+La nivel de integrare, frontend-ul foloseste API-uri dedicate pentru autentificare, stats, matchmaking si joc. In etapa de consolidare arhitecturala, am orientat traficul REST prin `gateway-api`, astfel incat clientul sa fie decuplat de topologia interna a serviciilor.
+
+4) Solutie pentru matchmaking
+
+Matchmaking-ul a fost implementat pe model FIFO, cu structuri in memorie pentru:
+
+- coada de asteptare;
+- indexarea jucatorilor activi in coada;
+- maparea temporara jucator -> meci dupa alocare.
+
+Evenimentele sunt publicate in RabbitMQ atunci cand brokerul este disponibil. Pentru robustete operationala, am introdus fallback: daca RabbitMQ este indisponibil, fluxul principal de matchmaking continua local, fara blocarea utilizatorului si fara raspunsuri 500 cauzate strict de broker.
+
+5) Solutie pentru PvP concurent
+
+Problema critica a fost izolarea jocurilor intre utilizatori multipli. Solutia aleasa:
+
+- sesiuni de joc separate in `ai-engine` pe baza de `matchId`;
+- context de cerere extins cu `matchId` si `playerId` transmis pe endpoint-urile de joc;
+- validarea apartenentei jucatorului la sesiunea respectiva;
+- sincronizarea starii tablei in frontend prin polling periodic.
+
+Aceasta abordare permite doua browsere diferite sa joace meciuri distincte simultan, fara suprascriere de stare globala.
+
+6) Solutie de mentenanta a sesiunilor
+
+Pentru a evita cresterea necontrolata a memoriei in engine:
+
+- am introdus timestamp-uri (`created_at`, `last_accessed`) la nivel de sesiune;
+- am implementat cleanup periodic cu TTL configurabil prin variabile de mediu.
+
+Aceasta decizie creste stabilitatea pe termen lung in regim de testare repetata.
+
+7) Solutie de deploy local si reproducibilitate
+
+Am folosit Docker Compose pentru orchestrare locala. Avantaje:
+
+- pornire consistenta a serviciilor;
+- configurare explicita de porturi si dependinte;
+- reducerea discrepantelor intre medii diferite de dezvoltare/evaluare.
+
+In plus, am alocat porturi distincte pentru serviciile backend, eliminand conflictele de rulare in mediul local.
+
+8) Solutie de testare
+
+Am combinat:
+
+- teste unitare/integrare pe backend Java (Maven + JUnit);
+- validari TypeScript in frontend (`tsc --noEmit`);
+- teste Python pentru `ai-engine` (inclusiv testele dedicate PvP sessions);
+- smoke tests pe endpoint-uri prin `curl`.
+
+Aceasta combinatie ofera acoperire practica pentru fluxurile critice fara a exagera complexitatea suitei de test.
+
+9) Solutii alese pentru antrenarea AI-ului (functionalitatea principala)
+
+Deoarece componenta AI reprezinta nucleul tehnic al proiectului, am tratat explicit procesul de antrenare prin mai multe strategii complementare, fiecare cu rol diferit in dezvoltarea modelului:
+
+- `Mirror Match` (self-play):
+  - modelul joaca impotriva unei versiuni similare, pentru a invata progresiv din propriile partide;
+  - avantaj: nu depinde de un adversar extern si permite generare continua de date;
+  - util pentru imbunatatirea consistenta a politicii de mutare in scenarii similare cu jocul real.
+
+- `Stockfish Trainer`:
+  - modelul este antrenat/ajustat folosind partide sau pozitii evaluate in raport cu un motor puternic (Stockfish);
+  - avantaj: semnal de invatare de calitate inalta, comparativ cu self-play pur;
+  - util pentru cresterea nivelului tactic si strategic al alegerii mutarilor.
+
+- `Archive Alpha` (antrenare pe baza de baza de date de partide):
+  - modelul invata dintr-un volum mare de jocuri reale (de exemplu colectii Lichess/PGN);
+  - avantaj: acopera tipare variate de deschideri, joc de mijloc si finaluri;
+  - util pentru generalizare mai buna pe pozitii diverse.
+
+Aceste metode nu sunt mutual exclusive, ci sunt utilizate complementar: self-play pentru autonomie si explorare, supervizare/ghidare cu engine puternic pentru calitate, si date istorice pentru diversitate si robustete.
+
+La nivel de implementare, engine-ul expune endpoint-uri administrative pentru:
+
+- pornirea antrenarii cu parametri configurabili (strategie, epoci, max moves);
+- monitorizare in timp real a progresului (status, loss, accuracy, jocuri procesate);
+- oprire controlata a antrenarii;
+- estimare ELO pe nivele de dificultate.
+
+Aceasta abordare multi-strategie a fost aleasa tocmai pentru a sustine obiectivul principal al lucrarii: dezvoltarea unui AI de sah antrenabil, evaluabil si extensibil.
+
+Per total, solutiile alese au fost orientate pe claritate arhitecturala, functionalitate demonstrabila, rezilienta la defecte de infrastructura si adecvare pentru evaluarea academica a unei lucrari de licenta.
