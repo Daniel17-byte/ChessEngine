@@ -109,3 +109,9 @@ Dacă serviciul Metal macOS nu poate compila operațiile MPS, pornește API-ul c
 `CHESS_INFERENCE_DEVICE=cpu ./venv/bin/python serve.py`. Opțiunea controlează
 inferența ChessAI; nu schimbă configurarea antrenorului CSV. Valoarea implicită
 `auto` păstrează selecția MPS/CUDA/CPU. Alte valori acceptate: `mps`, `cuda`.
+
+### Acces LAN prin Docker
+
+UI folosește implicit `/api/...` pe aceeași origine, către gateway prin proxy-ul
+Docker. Socket.IO folosește tot aceeași origine publică. Instrucțiuni de pornire,
+porturi și verificare: [deploy/README.md](../deploy/README.md).

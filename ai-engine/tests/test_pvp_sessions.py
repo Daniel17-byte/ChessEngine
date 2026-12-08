@@ -137,3 +137,41 @@ def test_cpu_inference_override(monkeypatch):
     assert ai.device.type == "cpu"
     board = app_module.chess.Board()
     assert ai.select_move(board) in board.legal_moves
+
+@pytest.mark.parametrize('color,moves,remaining', [
+    ('white', ['e2e4', 'e7e5'], []),
+    ('black', ['e2e4', 'e7e5', 'g1f3'], ['e2e4']),
+])
+def test_undo_restores_human_turn_and_history(client, color, moves, remaining):
+    session = app_module.create_session(game_type='pvp')
+    session['game_type'] = 'ai'
+    session['default_player_color'] = color == 'white'
+    app_module.game_sessions['undo-test'] = session
+    for move in moves:
+        session['game'].board.push_uci(move)
+    response = client.post('/api/game/undo', json={'matchId': 'undo-test'})
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data['turn'] == color
+    assert [move['uci'] for move in data['moves']] == remaining
+    assert data['last_move'] == (remaining[-1] if remaining else None)
+    assert client.post('/api/game/undo', json={'matchId': 'undo-test'}).status_code == 409
+
+
+def test_undo_rejects_pvp_without_changing_board(client):
+    session = app_module.create_session(game_type='pvp')
+    app_module.game_sessions['no-undo'] = session
+    session['game'].board.push_uci('e2e4')
+    fen = session['game'].board.fen()
+    assert client.post('/api/game/undo', json={'matchId': 'no-undo'}).status_code == 403
+    assert session['game'].board.fen() == fen
+
+
+def test_history_contains_san_and_castling(client):
+    session = app_module.create_session(game_type='pvp')
+    app_module.game_sessions['history'] = session
+    for move in ['e2e4', 'e7e5', 'g1f3', 'b8c6', 'f1c4', 'g8f6', 'e1g1']:
+        session['game'].board.push_uci(move)
+    data = client.get('/api/game/get_board?matchId=history').get_json()
+    assert data['last_move'] == 'e1g1'
+    assert data['moves'][-1] == {'uci': 'e1g1', 'san': 'O-O', 'color': 'white'}

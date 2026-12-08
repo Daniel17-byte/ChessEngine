@@ -40,6 +40,52 @@ from ArchiveAlpha import encode_board_array
 from ChessNet import ChessNet
 from mcts import MCTS
 from TrainingGame import TrainingGame
+from train_csv_danibot import atomic_torch_save
+from pathlib import Path
+
+import multiprocessing as mp
+
+def available_cpus():
+    """Respect affinity and container CPU quota when sizing the pool."""
+    count = os.cpu_count() or 1
+    if hasattr(os, 'sched_getaffinity'):
+        count = min(count, len(os.sched_getaffinity(0)))
+    try:
+        quota, period = Path('/sys/fs/cgroup/cpu.max').read_text().split()
+        if quota != 'max':
+            count = min(count, max(1, math.ceil(int(quota) / int(period))))
+    except (OSError, ValueError):
+        pass
+    return max(1, count)
+
+
+def _init_selfplay_worker(state, worker_threads, settings):
+    global _worker_state, _worker_model, _worker_epoch, _worker_search, _worker_settings
+    torch.set_num_threads(worker_threads)
+    torch.set_num_interop_threads(1)
+    _worker_state = state
+    _worker_model = ChessNet(N_MOVES)
+    _worker_epoch = None
+    _worker_search = None
+    _worker_settings = settings
+
+
+def _selfplay_worker(job):
+    global _worker_epoch, _worker_search
+    epoch, seed = job
+    sims, opening_plies, temp_moves, max_plies, reuse_tree = _worker_settings
+    if epoch != _worker_epoch:
+        _worker_model.load_state_dict(_worker_state)
+        _worker_search = make_mcts(freeze_for_inference(_worker_model.eval()), reuse_tree=reuse_tree)
+        _worker_epoch = epoch
+    # Per-game seeds make scheduling and worker count irrelevant to randomness.
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    samples, result = play_selfplay_game(_worker_search, TrainingGame(), sims,
+                                        opening_plies, temp_moves, max_plies)
+    return samples, Counter({result: 1})
+
 
 with open('move_mapping.json', 'r', encoding='utf-8') as f:
     move_list = json.load(f)
@@ -61,7 +107,8 @@ def print_status(epoch, max_epochs, loss, winner, stats):
         "stats": {
             "white_wins": stats.get('1-0', 0),
             "black_wins": stats.get('0-1', 0),
-            "draws": stats.get('1/2-1/2', 0)
+            "draws": stats.get('1/2-1/2', 0),
+            "capped": stats.get('*', 0)
         }
     }
     print(json.dumps(status))
@@ -162,7 +209,8 @@ def visits_to_policy(visits, temperature):
         probs = np.zeros_like(counts)
         probs[int(counts.argmax())] = 1.0
     else:
-        scaled = counts ** (1.0 / temperature)
+        log_counts = np.log(counts) / temperature
+        scaled = np.exp(log_counts - log_counts.max())
         probs = scaled / scaled.sum()
     return np.asarray(idxs, dtype=np.int64), probs.astype(np.float32)
 
@@ -212,10 +260,10 @@ def play_selfplay_game(mcts, game, simulations, opening_plies, temp_moves,
 
         # τ=1 early keeps games diverse; τ→0 later makes play sharp.
         temperature = 1.0 if ply < opening_plies + temp_moves else 0.0
-        idxs, probs = visits_to_policy(visits, temperature)
+        idxs, probs = visits_to_policy(visits, 1.0)  # Keep the full search target, even during greedy play.
         if idxs is not None:
             samples.append((
-                encode_board_array(board).copy(),
+                encode_board_array(board).astype(np.uint8),
                 idxs,
                 probs,
                 board.turn,
@@ -237,7 +285,8 @@ def play_selfplay_game(mcts, game, simulations, opening_plies, temp_moves,
 
     result = game.get_result()
     if result not in RESULT_VALUE:
-        result = '1/2-1/2'
+        # Unfinished positions still teach policy; they have no observed outcome.
+        return [(x, idxs, probs, None) for x, idxs, probs, turn in samples], '*'
 
     z_white = RESULT_VALUE[result]
     finished = [
@@ -276,7 +325,7 @@ def play_match_game(mcts_a, mcts_b, game, simulations, a_is_white, opening_plies
         mcts_b.advance(move)
         ply += 1
     result = game.get_result()
-    return result if result in RESULT_VALUE else '1/2-1/2'
+    return result if result in RESULT_VALUE else '*'
 
 
 def gating_match(candidate, champion, games, simulations, opening_plies, max_plies,
@@ -289,22 +338,31 @@ def gating_match(candidate, champion, games, simulations, opening_plies, max_pli
     mcts_c = make_mcts(freeze_for_inference(candidate), reuse_tree=reuse_tree)
     mcts_h = make_mcts(freeze_for_inference(champion), reuse_tree=reuse_tree)
     game = TrainingGame()
-    wins = draws = losses = 0
+    wins = draws = losses = capped = 0
+    opening_rng = None
 
     for i in range(games):
+        # Both colors receive exactly the same random opening in each pair.
+        if i % 2 == 0:
+            opening_rng = random.getstate()
+        else:
+            random.setstate(opening_rng)
         cand_is_white = (i % 2 == 0)
         result = play_match_game(mcts_c, mcts_h, game, simulations, cand_is_white,
                                  opening_plies, max_plies)
-        if result == '1/2-1/2':
+        if result == '*':
+            capped += 1
+        elif result == '1/2-1/2':
             draws += 1
         elif (result == '1-0') == cand_is_white:
             wins += 1
         else:
             losses += 1
         emit(gating_progress={"played": i + 1, "of": games,
-                              "w": wins, "d": draws, "l": losses})
+                              "w": wins, "d": draws, "l": losses, "capped": capped})
 
-    score = (wins + 0.5 * draws) / max(games, 1)
+    scored = wins + draws + losses
+    score = (wins + 0.5 * draws) / scored if scored else None
     return score, wins, draws, losses
 
 
@@ -328,8 +386,9 @@ def train_on_buffer(model, optimizer, buffer, batch_size, device, value_weight,
             chunk = data[start:start + batch_size]
             bs = len(chunk)
 
-            x = torch.from_numpy(np.stack([c[0] for c in chunk])).to(device)
-            z = torch.tensor([c[3] for c in chunk], dtype=torch.float32, device=device)
+            x = torch.from_numpy(np.stack([c[0] for c in chunk])).to(device=device, dtype=torch.float32)
+            observed = torch.tensor([c[3] is not None for c in chunk], dtype=torch.bool, device=device)
+            z = torch.tensor([c[3] if c[3] is not None else 0.0 for c in chunk], dtype=torch.float32, device=device)
 
             # Dense target built from the sparse visit distribution.
             pi = torch.zeros(bs, N_MOVES, device=device)
@@ -339,7 +398,8 @@ def train_on_buffer(model, optimizer, buffer, batch_size, device, value_weight,
             logits, value_pred = model(x)
             log_probs = F.log_softmax(logits, dim=1)
             policy_loss = -(pi * log_probs).sum(dim=1).mean()
-            value_loss = F.mse_loss(value_pred.squeeze(-1), z)
+            value_loss = (F.mse_loss(value_pred.squeeze(-1)[observed], z[observed])
+                          if observed.any() else logits.new_zeros(()))
             loss = policy_loss + value_weight * value_loss
 
             optimizer.zero_grad(set_to_none=True)
@@ -362,6 +422,7 @@ def train_on_buffer(model, optimizer, buffer, batch_size, device, value_weight,
 
 def main():
     parser = argparse.ArgumentParser(description='AlphaZero-style self-play training')
+    parser.add_argument('--seed', type=int, default=1234, help='Seed for reproducible self-play and openings')
     parser.add_argument('--epochs', type=int, default=5, help='Self-play + train iterations')
     parser.add_argument('--games-per-epoch', type=int, default=50, help='Self-play games per epoch')
     parser.add_argument('--batch-size', type=int, default=64, help='Training batch size')
@@ -378,7 +439,7 @@ def main():
     parser.add_argument('--gating-threshold', type=float, default=0.55, help='Score the candidate must beat to be promoted')
     parser.add_argument('--gating-simulations', type=int, default=None, help='MCTS sims during gating (defaults to --simulations)')
     parser.add_argument('--threads', type=int, default=None,
-                        help='torch CPU threads for search (default: min(4, cores); more hurts batch-1 inference)')
+                        help='CPU threads for optimization and gating (default: min(4, available CPUs))')
     parser.add_argument('--reuse-tree', action='store_true',
                         help='Retain the MCTS tree between moves: better search quality, ~20%% slower per move')
     parser.add_argument('--allow-dead-value-head', action='store_true',
@@ -390,14 +451,33 @@ def main():
     parser.add_argument('--exploration-epsilon', type=float, default=0.20, help=argparse.SUPPRESS)
     parser.add_argument('--random-opening-plies', type=int, default=6, help='Random plies at the start of each game, for diversity')
     parser.add_argument('--draw-sample-ratio', type=float, default=0.15, help=argparse.SUPPRESS)
+    parser.add_argument('--workers', type=int, default=None,
+                        help='Procese paralele de self-play (default: toate nucleele)')
+    parser.add_argument('--worker-threads', type=int, default=1, help='PyTorch threads per self-play process (default: 1)')
     args = parser.parse_args()
+    if args.gating_games < 0 or args.gating_games % 2:
+        parser.error('--gating-games must be zero or an even number for paired openings')
+    if not 0.5 < args.gating_threshold <= 1:
+        parser.error('--gating-threshold must be greater than 0.5 and at most 1')
+    for name in ('epochs', 'games_per_epoch', 'batch_size', 'simulations', 'buffer_size', 'max_plies', 'passes_per_epoch'):
+        if getattr(args, name) < 1:
+            parser.error(f'--{name.replace("_", "-")} must be positive')
+    if args.random_opening_plies < 0 or args.random_opening_plies >= args.max_plies:
+        parser.error('--random-opening-plies must be nonnegative and below --max-plies')
+    if args.workers is not None and args.workers < 1:
+        parser.error('--workers must be positive')
+    if args.worker_threads < 1 or (args.threads is not None and args.threads < 1):
+        parser.error('--threads and --worker-threads must be positive')
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
 
     if args.gating_simulations is None:
         args.gating_simulations = args.simulations
 
     # Batch-1 convolutions do not scale with threads; 8 threads measured slower
     # than 4 on this network.
-    threads = args.threads if args.threads else min(4, os.cpu_count() or 1)
+    threads = args.threads if args.threads else min(4, available_cpus())
     torch.set_num_threads(max(1, threads))
 
     start_perf = time.perf_counter()
@@ -433,84 +513,98 @@ def main():
     all_stats = Counter()
     promotions = 0
 
-    for epoch in range(args.epochs):
-        # Self-play runs on a frozen snapshot of the candidate; the eager
-        # `candidate` is what the optimizer updates below.
-        mcts = make_mcts(freeze_for_inference(candidate), reuse_tree=args.reuse_tree)
-        play_start = time.perf_counter()
-        epoch_stats = Counter()
-        new_samples = 0
+    workers = min(args.workers or max(1, available_cpus() // args.worker_threads), args.games_per_epoch)
+    emit(status="selfplay_resources", available_cpus=available_cpus(), workers=workers,
+         worker_threads=args.worker_threads, training_threads=threads)
+    cpu_state = {k: v.detach().cpu().clone().share_memory_()
+                 for k, v in candidate.state_dict().items()}
+    settings = (args.simulations, args.random_opening_plies, args.temp_moves,
+                args.max_plies, args.reuse_tree)
+    # Spawn once per run; each worker refreshes its frozen model once per epoch.
+    with mp.get_context('spawn').Pool(workers, initializer=_init_selfplay_worker,
+                                     initargs=(cpu_state, args.worker_threads, settings)) as pool:
+        for epoch in range(args.epochs):
+            # Self-play runs on a frozen snapshot of the candidate; the eager
+            # `candidate` is what the optimizer updates below.
+            play_start = time.perf_counter()
+            epoch_stats = Counter()
+            new_samples = 0
+            value_samples = 0
 
-        for _ in range(args.games_per_epoch):
-            samples, result = play_selfplay_game(
-                mcts, game,
-                simulations=args.simulations,
-                opening_plies=args.random_opening_plies,
-                temp_moves=args.temp_moves,
-                max_plies=args.max_plies,
+            # No worker reads weights while the parent updates this shared snapshot.
+            for name, value in candidate.state_dict().items():
+                cpu_state[name].copy_(value.detach().cpu())
+            jobs = [(epoch, args.seed + epoch * args.games_per_epoch + i)
+                    for i in range(args.games_per_epoch)]
+            # One game per task balances long games; ordered collection stays reproducible.
+            for samples, stats in pool.imap(_selfplay_worker, jobs, chunksize=1):
+                buffer.extend(samples)
+                new_samples += len(samples)
+                value_samples += sum(s[3] is not None for s in samples)
+                epoch_stats += stats
+
+            all_stats += epoch_stats
+            play_time = time.perf_counter() - play_start
+
+            emit(epoch_selfplay=epoch + 1,
+                 games_played=sum(epoch_stats.values()),
+                 decisive_games=epoch_stats['1-0'] + epoch_stats['0-1'],
+                 draws=epoch_stats['1/2-1/2'],
+                 capped=epoch_stats['*'],
+                 value_samples=value_samples,
+                 new_samples=new_samples,
+                 buffer=len(buffer),
+                 play_time_s=round(play_time, 2),
+                 games_per_sec=round(sum(epoch_stats.values()) / max(play_time, 1e-9), 3))
+
+            if new_samples == 0:
+                emit(warning=f"epoch {epoch + 1}: no samples collected")
+                continue
+
+            avg_loss, p_loss, v_loss, batches = train_on_buffer(
+                candidate, optimizer, buffer, args.batch_size, device,
+                args.value_weight, args.grad_clip, args.passes_per_epoch,
             )
-            buffer.extend(samples)
-            new_samples += len(samples)
-            epoch_stats[result] += 1
+            emit(epoch_train=epoch + 1, batches=batches, loss=round(avg_loss, 4),
+                 policy_loss=round(p_loss, 4), value_loss=round(v_loss, 4))
 
-        all_stats += epoch_stats
-        play_time = time.perf_counter() - play_start
+            top = epoch_stats.most_common(1)[0][0] if epoch_stats else '*'
+            winner = "White" if top == '1-0' else "Black" if top == '0-1' else "Draw" if top == "1/2-1/2" else "Unfinished"
+            print_status(epoch + 1, args.epochs, avg_loss, winner, all_stats)
 
-        emit(epoch_selfplay=epoch + 1,
-             games_played=sum(epoch_stats.values()),
-             decisive_games=epoch_stats['1-0'] + epoch_stats['0-1'],
-             draws=epoch_stats['1/2-1/2'],
-             new_samples=new_samples,
-             buffer=len(buffer),
-             play_time_s=round(play_time, 2),
-             games_per_sec=round(sum(epoch_stats.values()) / max(play_time, 1e-9), 3))
+            # ── Gating: only promote a candidate that actually plays better ──────
+            if args.gating_games > 0:
+                gate_start = time.perf_counter()
+                score, w, d, l = gating_match(
+                    candidate, champion,
+                    games=args.gating_games,
+                    simulations=args.gating_simulations,
+                    opening_plies=args.random_opening_plies,
+                    max_plies=args.max_plies,
+                    reuse_tree=args.reuse_tree,
+                )
+                # A truncated match is inconclusive, even if its completed subset looks good.
+                promoted = score is not None and w + d + l == args.gating_games and score >= args.gating_threshold
+                emit(epoch_gating=epoch + 1, score=round(score, 4) if score is not None else None, wins=w, draws=d,
+                     losses=l, threshold=args.gating_threshold, promoted=promoted,
+                     gating_time_s=round(time.perf_counter() - gate_start, 2))
 
-        if new_samples == 0:
-            emit(warning=f"epoch {epoch + 1}: no samples collected")
-            continue
-
-        avg_loss, p_loss, v_loss, batches = train_on_buffer(
-            candidate, optimizer, buffer, args.batch_size, device,
-            args.value_weight, args.grad_clip, args.passes_per_epoch,
-        )
-        emit(epoch_train=epoch + 1, batches=batches, loss=round(avg_loss, 4),
-             policy_loss=round(p_loss, 4), value_loss=round(v_loss, 4))
-
-        top = epoch_stats.most_common(1)[0][0] if epoch_stats else '*'
-        winner = "White" if top == '1-0' else "Black" if top == '0-1' else "Draw"
-        print_status(epoch + 1, args.epochs, avg_loss, winner, all_stats)
-
-        # ── Gating: only promote a candidate that actually plays better ──────
-        if args.gating_games > 0:
-            gate_start = time.perf_counter()
-            score, w, d, l = gating_match(
-                candidate, champion,
-                games=args.gating_games,
-                simulations=args.gating_simulations,
-                opening_plies=args.random_opening_plies,
-                max_plies=args.max_plies,
-                reuse_tree=args.reuse_tree,
-            )
-            promoted = score >= args.gating_threshold
-            emit(epoch_gating=epoch + 1, score=round(score, 4), wins=w, draws=d,
-                 losses=l, threshold=args.gating_threshold, promoted=promoted,
-                 gating_time_s=round(time.perf_counter() - gate_start, 2))
-
-            if promoted:
-                torch.save(candidate.state_dict(), args.model_path)
+                if promoted:
+                    atomic_torch_save(candidate.state_dict(), Path(args.model_path))
+                    champion.load_state_dict(candidate.state_dict())
+                    promotions += 1
+                    emit(status="model_saved", epoch=epoch + 1, reason="passed_gating",
+                         score=round(score, 4) if score is not None else None)
+                else:
+                    # Roll the candidate back so a bad iteration cannot compound.
+                    candidate.load_state_dict(champion.state_dict())
+                    optimizer.state.clear()  # Discard Adam moments from the rejected candidate.
+                    emit(status="model_rejected", epoch=epoch + 1, score=round(score, 4) if score is not None else None)
+            else:
+                atomic_torch_save(candidate.state_dict(), Path(args.model_path))
                 champion.load_state_dict(candidate.state_dict())
                 promotions += 1
-                emit(status="model_saved", epoch=epoch + 1, reason="passed_gating",
-                     score=round(score, 4))
-            else:
-                # Roll the candidate back so a bad iteration cannot compound.
-                candidate.load_state_dict(champion.state_dict())
-                emit(status="model_rejected", epoch=epoch + 1, score=round(score, 4))
-        else:
-            torch.save(candidate.state_dict(), args.model_path)
-            champion.load_state_dict(candidate.state_dict())
-            promotions += 1
-            emit(status="model_saved", epoch=epoch + 1, reason="gating_disabled")
+                emit(status="model_saved", epoch=epoch + 1, reason="gating_disabled")
 
     duration = time.perf_counter() - start_perf
     total_games = sum(all_stats.values())

@@ -1,4 +1,5 @@
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8080/api/game";
+export interface MoveEntry { uci: string; san: string; color: "white" | "black" }
+const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "/api/game";
 
 export interface GameRequestContext {
     matchId?: number | string | null;
@@ -34,6 +35,8 @@ export const setPlayerColor = async (color: "white" | "black", context?: GameReq
 };
 
 export const getBoard = async (context?: GameRequestContext): Promise<{
+    moves?: MoveEntry[];
+    last_move?: string | null;
     board: string;
     turn: "white" | "black";
     is_check: boolean;
@@ -54,6 +57,8 @@ export const makeMove = async (
     move: string,
     context?: GameRequestContext
 ): Promise<{
+    moves?: MoveEntry[];
+    last_move?: string | null;
     board?: string;
     ai_move?: string;
     turn?: "white" | "black";
@@ -114,6 +119,8 @@ export const startNewGame = async (
     context?: GameRequestContext
 ): Promise<{
     success: boolean;
+    moves?: MoveEntry[];
+    last_move?: string | null;
     board?: string;
     ai_move?: string;
     turn?: string;
@@ -139,3 +146,13 @@ export const startNewGame = async (
         return { success: false };
     }
 };
+
+export async function undoMove(context?: GameRequestContext) {
+    const response = await fetch(`${API_BASE}/undo`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ matchId: context?.matchId }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not undo move");
+    return data as { board: string; moves: MoveEntry[]; last_move: string | null; is_check: boolean };
+}

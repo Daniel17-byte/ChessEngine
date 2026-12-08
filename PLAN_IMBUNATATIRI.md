@@ -409,3 +409,28 @@ lente merită verificate suplimentar.
 - Validare: 101 teste Python, 12 frontend, 2 gateway; integrare Admin HTTP/Socket.IO.
 - Testele AI/PvP de mai sus sunt prin HTTP; fluxul vizual complet cu două conturi,
   matchmaking și înregistrarea rezultatului în servicii rămâne separat de acestea.
+
+## Training și interfață de joc — 8 decembrie 2026
+
+Implementat:
+- Alegerea dispozitivului pentru training CSV în Admin și CLI (`--device auto|cpu|mps|cuda`).
+  Configurația este păstrată pentru reluarea din Admin; acceleratoarele indisponibile
+  produc o eroare explicită. Inferența rămâne configurată separat.
+- Rulare CPU reală, o epocă / 128 poziții de training și 128 de validare, model,
+  best model și checkpoint salvate separat în `ai-engine/training_checks/ui_training_20261208`.
+  Încărcarea checkpoint-ului complet a fost verificată; testele automate verifică și
+  reluarea întreruptă cu aceleași greutăți finale. Modelul activ nu a fost promovat.
+- Istoric SAN din backend și evidențierea ultimei mutări, inclusiv PvP și tablă întoarsă.
+- Undo doar în partidele AI active: retrage mutarea omului și răspunsul motorului,
+  păstrând deschiderea AI dacă omul joacă negru. După încheiere, rezultatul rămâne final.
+- Sesiuni AI distincte per partidă; operațiile pe aceeași tablă sunt serializate.
+- Spațiu de joc cu fundal închis, tablă verde-crem, panou lateral și controale responsive.
+- Corectată selectarea prin click, care era anulată de handlerul de drag.
+
+Verificări: 106 teste Python, 14 frontend; mutare → răspuns real AI → undo → altă
+mutare în browser, plus flip și viewport 390px. Verificarea vizuală a folosit temporar
+componentele reale într-o pagină locală izolată, eliminată după verificare; autentificarea
+și matchmaking-ul nu au fost retestate prin această pagină.
+
+Recomandări UI pentru următoarea etapă: indicarea mutărilor legale, săgeți desenate pe
+ tablă, sunete opționale, navigare prin istoricul partidei și afișarea pieselor capturate.

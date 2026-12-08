@@ -31,8 +31,8 @@ import chess.pgn
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_INPUT_PGN = PROJECT_ROOT / "lichess_2500plus.pgn"
-DEFAULT_OUTPUT_CSV = PROJECT_ROOT / "lichess_2500plus_fen_move.csv"
+DEFAULT_INPUT_PGN = PROJECT_ROOT / "lichess_2350plus.pgn"
+DEFAULT_OUTPUT_CSV = PROJECT_ROOT / "lichess_2350plus_fen_move.csv"
 
 
 def build_parser() -> argparse.ArgumentParser:

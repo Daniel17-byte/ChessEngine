@@ -209,9 +209,9 @@ def main():
         print()
         sys.stdout.flush()
 
-        # Stop early if getting crushed (win rate < 15% at this level)
-        if wr < 0.15 and level >= args.min_level + 2:
-            print(f"   ⏹ Stopping early — Danibot is outmatched at level {level}")
+        # Stop early only on a strict collapse score at one level: 0W/0D/10L.
+        if wins == 0 and draws == 0 and losses >= 10:
+            print(f"   ⏹ Stopping early at level {level} — reached 0W/0D/10L")
             stop_testing = True
             break
 

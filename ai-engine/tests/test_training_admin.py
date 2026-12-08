@@ -22,7 +22,8 @@ def test_reject_invalid_requests(client, payload):
     assert not api.training_state['is_training']
 
 
-def test_mirror_command_and_exit_failure(client, monkeypatch):
+def test_mirror_command_and_exit_failure(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(api, "seed_training_candidate", lambda: tmp_path / "model.pth")
     calls = []
     class Process:
         stdout = io.StringIO('')
@@ -126,7 +127,7 @@ def test_resume_preserves_original_config_and_run(client, monkeypatch, tmp_path)
     monkeypatch.setattr(api, 'run_csv_training', lambda epochs, options: calls.append((epochs, options)))
     response = client.post(f"/api/admin/training/runs/{record['id']}/resume", json={'epochs': 100, 'batch_size': 200})
     assert response.status_code == 200
-    assert calls == [(3, {'dataset': 'data.csv', 'batch_size': 8, 'max_rows': 512, 'resume': True})]
+    assert calls == [(3, {'dataset': 'data.csv', 'batch_size': 8, 'max_rows': 512, 'device': 'auto', 'resume': True})]
     history = api.run_store.history()
     assert len(history) == 1
     assert history[0]['id'] == record['id']
@@ -285,3 +286,17 @@ def test_recovery_ignores_malformed_metric_events(client):
     response = client.get('/api/admin/training/runs')
     assert response.status_code == 200
     assert response.get_json()['runs'][0]['metrics'] == {}
+
+
+def test_selfplay_candidate_is_isolated_from_active_model(client, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    source = tmp_path / 'active.pth'
+    source.write_bytes(b'active weights')
+    monkeypatch.setattr(api, 'model_registry', SimpleNamespace(active_path=lambda: source))
+    run = api.run_store.create('mirror_match', {'epochs': 1})
+    api.training_state['run_id'] = run['id']
+    candidate = api.seed_training_candidate()
+    assert candidate != source
+    assert candidate.read_bytes() == source.read_bytes()
+    candidate.write_bytes(b'candidate weights')
+    assert source.read_bytes() == b'active weights'

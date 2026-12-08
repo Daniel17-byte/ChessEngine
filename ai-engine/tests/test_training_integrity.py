@@ -123,7 +123,7 @@ def test_training_resume_matches_uninterrupted_weights(tmp_path, monkeypatch, in
                 'invalid_fen': 0, 'invalid_move': 0, 'unmapped_move': 0,
             }
     monkeypatch.setattr(t, 'ChessNet', TinyNet)
-    monkeypatch.setattr(t, 'choose_device', lambda: torch.device('cpu'))
+    monkeypatch.setattr(t, 'choose_device', lambda requested='auto': torch.device('cpu'))
     monkeypatch.setattr(t, 'iterate_csv_chunks', chunks)
     csv_path = tmp_path / 'data.csv'
     csv_path.write_text('FEN,Move,Result,GameId\n')
@@ -154,3 +154,13 @@ def test_training_resume_matches_uninterrupted_weights(tmp_path, monkeypatch, in
     assert resumed['global_step'] == baseline['global_step']
     for key, value in baseline['model_state'].items():
         assert torch.equal(value, resumed['model_state'][key])
+
+
+def test_explicit_training_device(monkeypatch):
+    monkeypatch.setattr(torch.backends.mps, 'is_available', lambda: False)
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: False)
+    assert t.choose_device('cpu').type == 'cpu'
+    assert t.choose_device('auto').type == 'cpu'
+    for unavailable in ['mps', 'cuda', 'invalid']:
+        with pytest.raises(ValueError):
+            t.choose_device(unavailable)

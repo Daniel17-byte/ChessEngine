@@ -127,3 +127,31 @@ test('PvP sends the matchmaking identity with the move', async () => {
     assert.equal(sent.matchId, 42);
     assert.equal(sent.move, 'e2e4');
 });
+
+test('undo restores the server position and history and is unavailable in PvP', async () => {
+    let calls = 0;
+    const p = provider({ undoMove: async () => { calls++; return { board: 'restored', moves: [], last_move: null, is_check: false }; } });
+    let state = p.render();
+    state.setGameSettings('ai', 'white');
+    state = p.render();
+    await state.undoPlayerMove();
+    state = p.render();
+    assert.equal(state.fen, 'restored');
+    assert.equal(state.moves.length, 0);
+    state.setGameSettings('pvp', 'white');
+    state = p.render();
+    await state.undoPlayerMove();
+    assert.equal(calls, 1);
+});
+
+test('failed undo preserves position and exposes the error', async () => {
+    const p = provider({ undoMove: async () => { throw new Error('Connection interrupted'); } });
+    let state = p.render();
+    state.setGameSettings('ai', 'white');
+    state.setFen('current');
+    state = p.render();
+    await state.undoPlayerMove();
+    state = p.render();
+    assert.equal(state.fen, 'current');
+    assert.match(state.error, /Connection interrupted|Could not undo/);
+});

@@ -66,6 +66,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Train DaniBot from a streamed FEN/Move CSV dataset."
     )
+    parser.add_argument("--device", choices=("auto", "cpu", "mps", "cuda"), default="auto", help="Training device; cpu avoids unavailable accelerator services")
     parser.add_argument("--json-metrics", action="store_true", help="Emit structured progress for the admin UI")
     parser.add_argument("--csv", type=Path, default=detect_default_csv(), help="Input FEN/Move CSV path")
     parser.add_argument("--mapping", type=Path, default=PROJECT_ROOT / "move_mapping.json", help="move_mapping.json path")
@@ -159,7 +160,15 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def choose_device() -> torch.device:
+def choose_device(requested="auto") -> torch.device:
+    if requested not in ("auto", "cpu", "mps", "cuda"):
+        raise ValueError("Invalid training device")
+    if requested == "mps" and not torch.backends.mps.is_available():
+        raise ValueError("MPS is not available; select CPU")
+    if requested == "cuda" and not torch.cuda.is_available():
+        raise ValueError("CUDA is not available; select CPU")
+    if requested != "auto":
+        return torch.device(requested)
     if torch.backends.mps.is_available():
         return torch.device("mps")
     if torch.cuda.is_available():
@@ -698,7 +707,7 @@ def main(argv=None) -> None:
 
     move_list, move2idx = load_move_mapping(args.mapping)
     n_moves = len(move_list)
-    device = choose_device()
+    device = choose_device(args.device)
     batch_size = choose_batch_size(device, args.batch_size)
     amp_enabled = choose_amp(device, args.amp)
     use_result = csv_has_result_column(args.csv, args.encoding)

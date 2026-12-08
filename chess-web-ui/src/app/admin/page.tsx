@@ -31,6 +31,7 @@ function AdminDashboard() {
 
     const [datasets, setDatasets] = useState<TrainingDataset[]>([]);
     const [dataset, setDataset] = useState("");
+    const [trainingDevice, setTrainingDevice] = useState("auto");
     const [batchSize, setBatchSize] = useState(64);
     const [quickRun, setQuickRun] = useState(true);
     const [runs, setRuns] = useState<TrainingRun[]>([]);
@@ -126,7 +127,7 @@ function AdminDashboard() {
             selectedStrategy === "mirror_match" ? whiteStrategy : "model",
             selectedStrategy === "mirror_match" ? blackStrategy : "model",
             selectedStrategy === "mirror_match" ? fenType : "from_scratch",
-            selectedStrategy === "csv" ? { dataset, batch_size: batchSize, max_rows: quickRun ? 512 : null } : undefined
+            selectedStrategy === "csv" ? { dataset, device: trainingDevice, batch_size: batchSize, max_rows: quickRun ? 512 : null } : undefined
         );
         setSubmitting(false);
         if (success) {
@@ -282,6 +283,8 @@ function AdminDashboard() {
                                             {dataset && <p>{datasets.find(item => item.name === dataset)?.has_result ? "Value training enabled." : "No Result column: policy training only."} {datasets.find(item => item.name === dataset)?.has_prepared_split ? "Prepared train/validation split. Test rows are excluded." : datasets.find(item => item.name === dataset)?.has_game_id ? "Stable game split available." : "Legacy split: regenerate with GameId for reliable validation."}</p>}
                                             <label className={styles.label} htmlFor="csv-batch">Batch size</label>
                                             <input id="csv-batch" className={styles.input} type="number" min="1" max="2048" value={batchSize} onChange={e => setBatchSize(Number(e.target.value))} />
+                                            <label htmlFor="training-device">Training device</label>
+                                            <select id="training-device" className={styles.select} value={trainingDevice} onChange={e => setTrainingDevice(e.target.value)}><option value="auto">Automatic</option><option value="cpu">CPU (compatible)</option><option value="mps">Apple Metal (MPS)</option><option value="cuda">NVIDIA CUDA</option></select>
                                             <label><input type="checkbox" checked={quickRun} onChange={e => setQuickRun(e.target.checked)} /> Quick check: up to 512 training rows per epoch</label>
                                             <p>Creates a new candidate model. The model used for play stays unchanged.</p>
                                         </fieldset>

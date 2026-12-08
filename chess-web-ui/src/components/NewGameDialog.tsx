@@ -13,7 +13,7 @@ interface NewGameDialogProps {
 }
 
 const NewGameDialog: React.FC<NewGameDialogProps> = ({ isOpen, onClose }) => {
-    const { setGameSettings, setFen, setLastAiMove } = useChess();
+    const { setGameSettings, setFen, setLastAiMove, setMoveHistory } = useChess();
     const [selectedGameType, setSelectedGameType] = useState<GameType>(GameType.AI);
     const [selectedColor, setSelectedColor] = useState<PlayerColor>(PlayerColor.WHITE);
     const [selectedOpponent, setSelectedOpponent] = useState<AiOpponent>(AiOpponent.DANIBOT);
@@ -56,6 +56,7 @@ const NewGameDialog: React.FC<NewGameDialogProps> = ({ isOpen, onClose }) => {
         }
 
         setGameSettings(GameType.PVP, assignedColor, selectedOpponent, { matchId, opponentId: opponent });
+        setMoveHistory(responseData.moves || []);
         setLastAiMove(null);
         setQueueStatus(null);
         setQueueError(null);
@@ -117,10 +118,12 @@ const NewGameDialog: React.FC<NewGameDialogProps> = ({ isOpen, onClose }) => {
                 return;
             }
 
+            const aiMatchId = `ai-${crypto.randomUUID()}`;
             const responseData = await startNewGame(
                 selectedGameType,
                 backendPlayerColor,
-                selectedOpponent
+                selectedOpponent,
+                { matchId: aiMatchId }
             );
 
             if (!responseData.success) {
@@ -129,7 +132,8 @@ const NewGameDialog: React.FC<NewGameDialogProps> = ({ isOpen, onClose }) => {
                 return;
             }
 
-            setGameSettings(selectedGameType, selectedColor, selectedOpponent);
+            setGameSettings(selectedGameType, selectedColor, selectedOpponent, { aiMatchId });
+            setMoveHistory(responseData.moves || []);
 
             if (responseData.board) {
                 setFen(responseData.board);

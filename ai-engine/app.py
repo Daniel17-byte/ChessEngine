@@ -1,4 +1,5 @@
-from admin_auth import install_admin_auth, admin_authorized
+from functools import wraps
+from admin_auth import allowed_origin, install_admin_auth, admin_authorized
 from model_registry import ModelRegistry
 from job_supervisor import lock_file, locked, status as managed_status
 from training_process import TrainingProcess
@@ -33,7 +34,7 @@ RESOURCE_LOCK = ENGINE_ROOT / "job_runtime" / "engine.lock"
 app = Flask(__name__)
 install_admin_auth(app)
 CORS(app, resources={r"/*": {"origins": "*"}}, supports_credentials=True)
-socketio = SocketIO(app, cors_allowed_origins=os.environ.get("CHESS_ADMIN_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(","), async_mode="threading")
+socketio = SocketIO(app, cors_allowed_origins=allowed_origin, async_mode="threading")
 
 def disconnect_admin_session(admin_id):
     participants = list(socketio.server.manager.get_participants('/', 'admin:' + admin_id))
@@ -57,6 +58,7 @@ def create_session(game_type="ai", player_color=chess.WHITE, ai_strategy="model"
     ai_black = ChessAI(is_white=False, default_strategy=ai_strategy) if game_type == "ai" and player_color == chess.WHITE else None
     return {
         "game": Game(ai_white, ai_black),
+        "move_lock": threading.RLock(),
         "game_type": game_type,
         "default_player_color": player_color,
         "player_colors": {},
@@ -166,7 +168,62 @@ def friendly_strategy(name):
     return {"model": "Danibot", "stockfish": "Stockfish", "random": "Random"}.get(name, name)
 
 
+def synchronized_game(handler):
+    @wraps(handler)
+    def wrapped(*args, **kwargs):
+        data = request.get_json(silent=True) or {}
+        match_id = resolve_match_id(data)
+        session = get_session(match_id, create_if_missing=(match_id == DEFAULT_SESSION_ID))
+        if session is None:
+            return handler(*args, **kwargs)
+        with session['move_lock']:
+            return handler(*args, **kwargs)
+    return wrapped
+
+
+def game_history(game):
+    board = game.board.root()
+    moves = []
+    for move in game.board.move_stack:
+        moves.append({'uci': move.uci(), 'san': board.san(move),
+                      'color': 'white' if board.turn else 'black'})
+        board.push(move)
+    return {'moves': moves, 'last_move': moves[-1]['uci'] if moves else None}
+
+
+@app.route('/api/game/undo', methods=['POST'])
+@synchronized_game
+def undo_move():
+    data = request.get_json(silent=True) or {}
+    match_id = resolve_match_id(data)
+    session = get_session(match_id)
+    if session is None:
+        return jsonify({'error': 'Match session not found'}), 404
+    if session['game_type'] != 'ai':
+        return jsonify({'error': 'Undo is only available against AI'}), 403
+    game = session['game']
+    if game.is_game_over():
+        return jsonify({'error': 'This game has ended. Start a new game to practice.'}), 409
+    color = session['default_player_color']
+    # Undo through the last human ply, keeping the AI opening when playing black.
+    count = 0
+    for move in reversed(game.board.move_stack):
+        count += 1
+        mover = game.board.turn if count % 2 == 0 else not game.board.turn
+        if mover == color:
+            break
+    else:
+        return jsonify({'error': 'No player move to undo'}), 409
+    for _ in range(count):
+        game.board.pop()
+    return jsonify({'board': game.get_board_fen(), **game_history(game),
+                    'turn': 'white' if game.board.turn else 'black',
+                    'is_check': game.board.is_check(), 'is_checkmate': False,
+                    'is_stalemate': False, 'is_insufficient_material': False})
+
+
 @app.route('/api/game/set_player_color', methods=['POST'])
+@synchronized_game
 def set_player_color():
     """Set which color the player is playing as"""
     data = request.get_json(silent=True) or {}
@@ -186,6 +243,7 @@ def set_player_color():
     return jsonify({'message': f'Player is now playing as {color.upper()}', 'matchId': match_id})
 
 @app.route('/api/game/get_board', methods=['GET'])
+@synchronized_game
 def get_board():
     match_id = resolve_match_id()
     session = get_session(match_id, create_if_missing=(match_id == DEFAULT_SESSION_ID))
@@ -195,7 +253,7 @@ def get_board():
     game = session['game']
     return jsonify({
         'matchId': match_id,
-        'board': game.get_board_fen(),
+        'board': game.get_board_fen(), **game_history(game),
         'turn': 'white' if game.board.turn == chess.WHITE else 'black',
         'is_check': game.board.is_check(),
         'is_checkmate': game.board.is_checkmate(),
@@ -204,6 +262,7 @@ def get_board():
     })
 
 @app.route('/api/game/make_move', methods=['POST'])
+@synchronized_game
 def make_move():
     print("\n==============================")
     print("🔵 [API] POST /make_move")
@@ -241,7 +300,7 @@ def make_move():
         print(f"❌ Not player's turn! Current turn: {'WHITE' if game.board.turn == chess.WHITE else 'BLACK'}")
         return jsonify({
             'error': "It's not your turn!",
-            'board': game.get_board_fen(),
+            'board': game.get_board_fen(), **game_history(game),
             'turn': 'white' if game.board.turn == chess.WHITE else 'black'
         }), 400
 
@@ -267,7 +326,7 @@ def make_move():
             print("==============================")
             return jsonify({
                 'matchId': match_id,
-                'board': game.get_board_fen(),
+                'board': game.get_board_fen(), **game_history(game),
                 'result': 'Move successful',
                 'turn': 'white' if game.board.turn == chess.WHITE else 'black',
                 'is_check': game.board.is_check(),
@@ -293,7 +352,7 @@ def make_move():
             print("==============================")
             return jsonify({
                 'matchId': match_id,
-                'board': game.get_board_fen(),
+                'board': game.get_board_fen(), **game_history(game),
                 'result': 'Move successful',
                 'ai_move': ai_move,
                 'turn': 'white' if game.board.turn == chess.WHITE else 'black',
@@ -307,7 +366,7 @@ def make_move():
             print("==============================")
             return jsonify({
                 'matchId': match_id,
-                'board': game.get_board_fen(),
+                'board': game.get_board_fen(), **game_history(game),
                 'result': 'Game over',
                 'turn': 'white' if game.board.turn == chess.WHITE else 'black',
                 'is_check': game.board.is_check(),
@@ -318,9 +377,10 @@ def make_move():
     except Exception as e:
         print(f"🔥 Exception occurred: {e}")
         print("==============================")
-        return jsonify({'error': str(e), 'board': game.get_board_fen(), 'matchId': match_id}), 500
+        return jsonify({'error': str(e), 'board': game.get_board_fen(), **game_history(game), 'matchId': match_id}), 500
 
 @app.route('/api/game/reset', methods=['POST'])
+@synchronized_game
 def reset():
     data = request.get_json(silent=True) or {}
     match_id = resolve_match_id(data)
@@ -333,7 +393,7 @@ def reset():
     return jsonify({
         'message': 'Board reset',
         'matchId': match_id,
-        'board': game.get_board_fen(),
+        'board': game.get_board_fen(), **game_history(game),
         'turn': 'white' if game.board.turn == chess.WHITE else 'black',
         'is_check': game.board.is_check(),
         'is_checkmate': game.board.is_checkmate(),
@@ -401,7 +461,7 @@ def start_new_game():
         'matchId': match_id,
         'playerColor': color,
         'gameType': game_type,
-        'board': game.get_board_fen(),
+        'board': game.get_board_fen(), **game_history(game),
         'ai_move': ai_first_move,
         'turn': 'white' if game.board.turn == chess.WHITE else 'black'
     })
@@ -532,7 +592,10 @@ def _start_training(resume_record=None):
             return jsonify({'error': 'batch_size must be between 1 and 2048'}), 400
         if max_rows is not None and (type(max_rows) is not int or not 1 <= max_rows <= 10000000):
             return jsonify({'error': 'max_rows must be between 1 and 10000000'}), 400
-        csv_config = {'dataset': name, 'batch_size': batch_size, 'max_rows': max_rows}
+        device = data.get('device', 'auto')
+        if device not in ('auto', 'cpu', 'mps', 'cuda'):
+            return jsonify({'error': 'Invalid training device'}), 400
+        csv_config = {'dataset': name, 'batch_size': batch_size, 'max_rows': max_rows, 'device': device}
     config = {'epochs': epochs, 'max_moves': max_moves, 'white_strategy': white_strategy,
               'black_strategy': black_strategy, 'fen_type': fen_type, **(csv_config or {})}
     try:
@@ -840,6 +903,7 @@ def run_csv_training(epochs, config):
     directory = run_store.root / training_state['run_id']
     command = [sys.executable, '-u', str(ENGINE_ROOT / 'train_csv_danibot.py'),
                '--csv', str(ENGINE_ROOT / config['dataset']), '--epochs', str(epochs),
+               '--device', config.get('device', 'auto'),
                '--batch-size', str(config['batch_size']), '--model-path', str(directory / 'model.pth'),
                '--checkpoint-path', str(directory / 'resume.pt'), '--resume' if config.get('resume') else '--no-resume',
                '--progress-every-chunks', '1', '--checkpoint-every-chunks', '1', '--json-metrics']
@@ -876,6 +940,16 @@ def run_csv_training(epochs, config):
         raise RuntimeError(f'{exc}: {detail[:500]}') from exc
 
 
+def seed_training_candidate():
+    import shutil
+    destination = run_store.root / training_state['run_id'] / 'model.pth'
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    source = model_registry.active_path()
+    if source.is_file():
+        shutil.copy2(source, destination)
+    return destination
+
+
 def run_mirror_match_training(epochs, max_moves, white_strategy, black_strategy, fen_type):
     """Run MirrorMatch.py with specified parameters"""
     global training_state
@@ -887,15 +961,17 @@ def run_mirror_match_training(epochs, max_moves, white_strategy, black_strategy,
         if not os.path.exists(script_path):
             raise FileNotFoundError(f"{script_path} not found")
 
+        candidate_path = seed_training_candidate()
         # Build command with parameters
         cmd = [
             sys.executable,
             script_path,
             "--epochs", str(epochs),
+            "--model-path", str(candidate_path),
             "--games-per-epoch", "50",
             "--batch-size", "64",
             "--max-plies", str(max_moves),
-            "--random-opening-plies", "6",
+            "--random-opening-plies", str(min(6, max_moves - 1)),
         ]
 
         print(f"Running: {' '.join(cmd)}")
@@ -938,7 +1014,7 @@ def run_mirror_match_training(epochs, max_moves, white_strategy, black_strategy,
                     acc = data.get("accuracy", 0.0)
                     stats = data.get("stats", {})
                     winner = data.get("winner", "Draw")
-                    samples = data.get("moves", 0)
+                    samples = sum(stats.get(key, 0) for key in ("white_wins", "black_wins", "draws", "capped"))
 
                     training_state["epochs"] = epoch
                     training_state["max_epochs"] = max_ep
@@ -949,13 +1025,13 @@ def run_mirror_match_training(epochs, max_moves, white_strategy, black_strategy,
                     training_state["wins_black"] = stats.get("black_wins", 0)
                     training_state["draws"] = stats.get("draws", 0)
 
-                    winner_emoji = "⚪ White" if winner == "White" else "⚫ Black" if winner == "Black" else "🤝 Draw"
+                    winner_emoji = "⚪ White" if winner == "White" else "⚫ Black" if winner == "Black" else "🤝 Draw" if winner == "Draw" else "Ply limit reached"
                     training_state["current_status"] = (
                         f"Mirror Match ({friendly_strategy(white_strategy)} vs {friendly_strategy(black_strategy)}): "
                         f"Epoch {epoch}/{max_ep} | "
                         f"Loss: {loss:.4f} | Acc: {acc:.1f}% | "
                         f"{winner_emoji} | "
-                        f"⚪{stats.get('white_wins', 0)} ⚫{stats.get('black_wins', 0)} 🤝{stats.get('draws', 0)}"
+                        f"⚪{stats.get('white_wins', 0)} ⚫{stats.get('black_wins', 0)} 🤝{stats.get('draws', 0)} | Capped: {stats.get('capped', 0)}"
                     )
                     emit_training_status()
 
@@ -1004,8 +1080,8 @@ def run_mirror_match_training(epochs, max_moves, white_strategy, black_strategy,
             return
 
         # Check if script saved the model
-        if os.path.exists("danibot.pth"):
-            training_state["current_status"] = "✅ Mirror Match training completed! Model saved."
+        if candidate_path.is_file():
+            training_state["current_status"] = "✅ Mirror Match completed; run-local model available."
             print("💾 Model saved successfully")
         else:
             training_state["current_status"] = "✅ Mirror Match training completed"
@@ -1027,9 +1103,10 @@ def run_stockfish_training(epochs):
         if not os.path.exists(script_path):
             raise FileNotFoundError(f"{script_path} not found")
 
+        candidate_path = seed_training_candidate()
         # Run stockfish trainer with epochs from UI
         process = training_process.launch(
-            [sys.executable, script_path, "--epochs", str(epochs)],
+            [sys.executable, script_path, "--epochs", str(epochs), "--model-path", str(candidate_path)],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -1115,8 +1192,8 @@ def run_stockfish_training(epochs):
         training_process.check_exit(process)
         if training_process.stop_requested.is_set():
             return
-        if os.path.exists("danibot.pth"):
-            training_state["current_status"] = "✅ Stockfish training completed! Model saved."
+        if candidate_path.is_file():
+            training_state["current_status"] = "✅ Stockfish training completed; run-local model saved."
         else:
             training_state["current_status"] = "✅ Stockfish training completed"
         emit_training_status()
@@ -1138,9 +1215,11 @@ def run_archive_alpha_training(epochs):
         if not os.path.exists(script_path):
             raise FileNotFoundError(f"{script_path} not found")
 
+        candidate_path = seed_training_candidate()
         # Run Archive Alpha script
         process = training_process.launch(
-            [sys.executable, script_path, "--epochs", str(epochs), "--training-only"],
+            [sys.executable, script_path, "--epochs", str(epochs), "--training-only",
+             "--model-path", str(candidate_path), "--checkpoint-path", str(candidate_path.parent / "archive_resume.pt"), "--no-resume"],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -1393,9 +1472,9 @@ def run_elo_estimation(games_per_level, max_level, resource):
                 }
                 emit_elo_status()
 
-            # An unscored level provides no evidence for early termination.
-            if wr is not None and wr < 0.15 and level >= 2:
-                elo_state["status"] = f"Stopped at level {level} — Danibot outmatched"
+            # Stop only on a strict collapse score at one level: 0W / 0D / 10L.
+            if wins == 0 and draws == 0 and losses >= 10:
+                elo_state["status"] = f"Stopped at level {level} — reached 0W/0D/10L"
                 break
 
         if elo_stop_requested.is_set():

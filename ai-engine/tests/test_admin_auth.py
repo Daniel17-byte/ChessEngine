@@ -58,3 +58,26 @@ def test_socket_requires_admin_and_logout_disconnects(monkeypatch):
         assert not authenticated.is_connected()
     finally:
         if authenticated.is_connected(): authenticated.disconnect()
+
+
+def test_lan_same_origin_and_proxy_origin(app, monkeypatch):
+    client = app.test_client()
+    public = 'http://192.168.10.20:3000'
+    response = client.post('/api/admin/session', base_url=public,
+                           headers={'Origin': public}, json={'token': 'a' * 48})
+    assert response.status_code == 200
+    assert client.post('/api/admin/session', base_url=public,
+                       headers={'Origin': 'http://attacker.invalid'}, json={'token': 'a' * 48}).status_code == 403
+    headers = {'Origin': public, 'X-Forwarded-Host': '192.168.10.20:3000', 'X-Forwarded-Proto': 'http'}
+    assert client.post('/api/admin/session', headers=headers, json={'token': 'a' * 48}).status_code == 403
+    monkeypatch.setenv('CHESS_TRUST_PROXY', '1')
+    assert client.post('/api/admin/session', headers=headers, json={'token': 'a' * 48}).status_code == 200
+
+
+def test_socket_origin_policy_matches_http(monkeypatch):
+    from admin_auth import allowed_origin
+    monkeypatch.setenv('CHESS_TRUST_PROXY', '1')
+    env = {'wsgi.url_scheme': 'http', 'HTTP_HOST': 'ai-engine:5050',
+           'HTTP_X_FORWARDED_HOST': 'chess.local:3000', 'HTTP_X_FORWARDED_PROTO': 'http'}
+    assert allowed_origin('http://chess.local:3000', env)
+    assert not allowed_origin('http://other.local:3000', env)

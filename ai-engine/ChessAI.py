@@ -38,7 +38,8 @@ with open('move_mapping.json', 'r', encoding='utf-8') as fmap:
 w2i = {m: i for i, m in enumerate(move_list)}
 b2i = w2i
 
-engine_path = "/opt/homebrew/bin/stockfish"
+from stockfish_path import stockfish_path
+engine_path = stockfish_path()
 
 PIECE_VALUES = {
     chess.PAWN: 1.0,

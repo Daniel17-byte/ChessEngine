@@ -295,22 +295,17 @@ class MCTS:
             return result
 
         logits = policy_logits.squeeze(0).cpu()
-        move_probs = {}
-        total = 0.0
-        for move in legal_moves:
-            idx = self.move_to_idx.get(move.uci(), -1)
-            if 0 <= idx < logits.shape[0]:
-                # Folosim exp(logit) ca prior nenormalizat
-                p = math.exp(min(logits[idx].item(), 30.0))  # clamp overflow
-            else:
-                p = 1e-6
-            move_probs[move] = p
-            total += p
-
-        # Normalizează
-        if total > 0:
-            for m in move_probs:
-                move_probs[m] /= total
+        # Subtract the maximum before exponentiation: preserve relative scores
+        # even when every legal logit is very large or very negative.
+        indices = [self.move_to_idx.get(move.uci(), -1) for move in legal_moves]
+        legal_logits = torch.tensor([logits[idx].item() if 0 <= idx < logits.shape[0]
+                                     else float('-inf') for idx in indices])
+        if not torch.isfinite(legal_logits).any():
+            raise ValueError('MCTS has no finite policy score for any legal move')
+        if torch.isnan(legal_logits).any() or torch.isposinf(legal_logits).any():
+            raise ValueError('MCTS policy contains non-finite logits')
+        probabilities = torch.softmax(legal_logits, dim=0).tolist()
+        move_probs = dict(zip(legal_moves, probabilities))
 
         result = (move_probs, value)
         self._store(key, result)

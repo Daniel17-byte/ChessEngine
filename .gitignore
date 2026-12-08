@@ -78,3 +78,8 @@ ai-engine/.admin-token
 ai-engine/lc0_training_data
 
 /Licenta/
+
+# Local smoke-training artifacts
+ai-engine/training_checks/
+
+ai-engine/checkpoints/

@@ -1,0 +1,28 @@
+.workspace { background: #302e2b; color: #eee; min-height: calc(100dvh - 64px); padding: 28px clamp(12px, 3vw, 48px); }
+.grid { display: grid; grid-template-columns: minmax(0, 680px) minmax(260px, 340px); gap: 28px; justify-content: center; align-items: start; }
+.player { display: flex; align-items: center; gap: 12px; padding: 12px 0; }
+.avatar { display: grid; place-items: center; background: #45433f; border-radius: 6px; width: 42px; height: 42px; font-size: 30px; }
+.player small { display: block; color: #b6b4af; margin-top: 3px; }
+.material { flex-shrink: 0; color: #d3e9b5; background: #81a64c26; padding: 4px 8px; border-radius: 4px; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.boardArea { display: flex; justify-content: center; }
+.panel { background: #262522; border-radius: 10px; overflow: hidden; }
+.header { padding: 24px; border-bottom: 1px solid #ffffff0d; }
+.header h1 { font-size: 24px; margin: 4px 0 8px; font-weight: 750; }
+.header p { color: #b6b4af; font-size: 14px; margin: 0; }
+.badge { color: #b5d885; text-transform: uppercase; font-size: 11px; letter-spacing: 1.5px; }
+.actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 18px; }
+.actions button, .empty button { border: 0; border-radius: 6px; padding: 13px; background: #45433f; color: #eee; font-weight: 700; cursor: pointer; }
+.actions .primary, .empty button { background: #81a64c; color: white; box-shadow: 0 3px 0 #537133; grid-column: 1 / -1; }
+.actions button:disabled { opacity: .4; cursor: not-allowed; }
+.actions button:focus-visible, .empty button:focus-visible { outline: 3px solid #c5e99b; outline-offset: 3px; }
+.history { max-height: 340px; overflow: auto; padding: 0 18px 18px; }
+.history h2 { font-size: 13px; color: #b6b4af; text-transform: uppercase; letter-spacing: 1px; }
+.moveRow { display: grid; grid-template-columns: 36px 1fr 1fr; padding: 9px; border-radius: 3px; font-variant-numeric: tabular-nums; }
+.moveRow:nth-child(even) { background: #ffffff05; }
+.moveRow span { color: #9c9a95; }
+.moveRow b { font-weight: 500; }
+.hint { color: #aaa7a1; font-size: 13px; line-height: 1.6; }
+.empty { display: grid; place-items: center; align-content: center; gap: 18px; min-height: 420px; width: 100%; background: #383630; border-radius: 8px; text-align: center; padding: 24px; }
+.empty span { font-size: 90px; color: #b5d885; }
+.empty h2, .empty p { margin: 0; }
+@media (max-width: 850px) { .grid { grid-template-columns: minmax(0, 680px); gap: 16px; } .workspace { padding-top: 8px; } .history { max-height: 200px; } }

@@ -1,4 +1,4 @@
-const API_BASE = "http://localhost:8080/api/users";
+const API_BASE = process.env.NEXT_PUBLIC_AUTH_API_BASE || "/api/users";
 
 export interface User {
     uuid?: string;

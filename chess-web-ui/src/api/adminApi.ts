@@ -1,7 +1,7 @@
 import { io } from "socket.io-client";
 
-const ADMIN_API_HOST = process.env.NEXT_PUBLIC_ADMIN_API_HOST || "http://localhost:8080";
-const SOCKET_HOST = process.env.NEXT_PUBLIC_ADMIN_SOCKET_HOST || "http://localhost:5050";
+const ADMIN_API_HOST = process.env.NEXT_PUBLIC_ADMIN_API_HOST || "";
+const SOCKET_HOST = process.env.NEXT_PUBLIC_ADMIN_SOCKET_HOST || undefined;
 const ADMIN_API_BASE = `${ADMIN_API_HOST}/api/admin`;
 
 export interface TrainingStatus {
@@ -82,7 +82,7 @@ export const startTraining = async (
     white_strategy: string = "model",
     black_strategy: string = "model",
     fen_type: string = "from_scratch",
-    csvOptions?: { dataset: string; batch_size: number; max_rows: number | null }
+    csvOptions?: { device?: string; dataset: string; batch_size: number; max_rows: number | null }
 ): Promise<boolean> => {
     try {
         const res = await fetch(`${ADMIN_API_BASE}/training/start`, {
@@ -279,12 +279,23 @@ export async function benchmarkAction(action: "start" | "stop", input?: { run_id
 }
 export const benchmarkReportUrl = (id: string) => `${ADMIN_API_BASE}/benchmarks/${encodeURIComponent(id)}/report`;
 
+async function readJsonOrText(response: Response): Promise<any> {
+    const raw = await response.text();
+    if (!raw) return {};
+    try {
+        return JSON.parse(raw);
+    } catch {
+        return { error: raw };
+    }
+}
+
 export async function adminSession(method: "GET" | "POST" | "DELETE", token?: string): Promise<{ authorized: boolean; configured?: boolean }> {
     const response = await fetch(`${ADMIN_API_BASE}/session`, {
         method, credentials: "include", cache: "no-store", signal: AbortSignal.timeout(10000),
         ...(method === "POST" ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) } : {}),
     });
-    const data = await response.json();
+    const data = await readJsonOrText(response);
     if (!response.ok) throw new Error(data.error || "Admin access failed");
+    if (typeof data.authorized !== "boolean") throw new Error("Admin service returned an unexpected response");
     return data;
 }

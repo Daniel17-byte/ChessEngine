@@ -8,6 +8,10 @@ from torch.utils.data import DataLoader, Dataset
 from ChessNet import ChessNet
 from ArchiveAlpha import encode_board
 import chess
+import chess.engine
+from pathlib import Path
+from stockfish_path import stockfish_path
+from train_csv_danibot import atomic_torch_save, choose_device
 
 
 # ===== Dataset using pre-computed Stockfish labels =====
@@ -23,7 +27,18 @@ class PrecomputedDataset(Dataset):
             raw = json.load(f)
 
         # Filter: keep only valid (fen → move) pairs
-        self.samples = [(fen, move) for fen, move in raw.items() if move is not None and move in self.move_to_idx]
+        self.samples = []
+        for fen, move in raw.items():
+            if not isinstance(move, str) or move not in self.move_to_idx:
+                continue
+            try:
+                board = chess.Board(fen)
+                if board.is_valid() and chess.Move.from_uci(move) in board.legal_moves:
+                    self.samples.append((fen, move))
+            except ValueError:
+                continue
+        if not self.samples:
+            raise ValueError('No valid legal Stockfish training labels found')
         print(f"📦 Loaded {len(self.samples)} pre-computed training samples")
 
     def __len__(self):
@@ -41,7 +56,16 @@ class PrecomputedDataset(Dataset):
 class LiveStockfishDataset(Dataset):
     """Slow dataset that queries Stockfish at runtime for each FEN."""
     def __init__(self, fens, engine_path, time_limit=0.05, mapping_path="move_mapping.json"):
-        self.fens = fens
+        self.fens = []
+        for fen in fens:
+            try:
+                board = chess.Board(fen)
+                if board.is_valid() and not board.is_game_over():
+                    self.fens.append(fen)
+            except ValueError:
+                continue
+        if not self.fens:
+            raise ValueError('No valid nonterminal positions for Stockfish training')
         self.time_limit = time_limit
 
         with open(mapping_path) as f:
@@ -53,7 +77,7 @@ class LiveStockfishDataset(Dataset):
             self.engine = chess.engine.SimpleEngine.popen_uci(engine_path)
         else:
             self.engine = None
-            print(f"⚠️ Stockfish not found at {engine_path}")
+            raise FileNotFoundError(f"Stockfish not found at {engine_path}; no training labels can be generated")
 
     def __len__(self):
         return len(self.fens)
@@ -64,7 +88,9 @@ class LiveStockfishDataset(Dataset):
         board_tensor = encode_board(board)
 
         best_move = self._get_stockfish_move(fen)
-        move_idx = self.move_to_idx.get(best_move, 0)
+        if best_move not in self.move_to_idx or chess.Move.from_uci(best_move) not in board.legal_moves:
+            raise ValueError(f'Invalid or unmapped Stockfish label: {best_move}')
+        move_idx = self.move_to_idx[best_move]
         return board_tensor, move_idx
 
     def _get_stockfish_move(self, fen):
@@ -95,6 +121,9 @@ if __name__ == '__main__':
     import argparse
 
     parser = argparse.ArgumentParser(description='Stockfish Trainer')
+    parser.add_argument("--model-path", default="danibot.pth")
+    parser.add_argument("--labels-path", default="stockfish_labels.json")
+    parser.add_argument("--device", choices=("auto", "cpu", "mps", "cuda"), default="auto")
     parser.add_argument('--epochs', type=int, default=5, help='Number of training epochs')
     parser.add_argument('--batch-size', type=int, default=512, help='Batch size')
     parser.add_argument('--lr', type=float, default=1e-3, help='Learning rate')
@@ -104,9 +133,9 @@ if __name__ == '__main__':
     batch_size = args.batch_size
     epochs = args.epochs
     lr = args.lr
-    engine_path = "/opt/homebrew/bin/stockfish"
-    model_path = "danibot.pth"
-    labels_path = "stockfish_labels.json"
+    engine_path = stockfish_path()
+    model_path = args.model_path
+    labels_path = args.labels_path
 
     # ===== Choose dataset: pre-computed (fast) or live (slow) =====
     if os.path.exists(labels_path):
@@ -124,7 +153,7 @@ if __name__ == '__main__':
 
     # ===== Model, loss, optimizer =====
     n_moves = dataset.n_moves
-    device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
+    device = choose_device(args.device)
     print(f"Device: {device}, possible moves: {n_moves}, samples: {len(dataset)}, batches/epoch: {len(dataloader)}")
 
     model = ChessNet(n_moves).to(device)
@@ -156,6 +185,7 @@ if __name__ == '__main__':
 
             optimizer.zero_grad()
             outputs = model(X)
+            outputs = outputs[0] if isinstance(outputs, tuple) else outputs
             loss = criterion(outputs, y)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -187,7 +217,7 @@ if __name__ == '__main__':
         sys.stdout.flush()
 
         # Save after each epoch
-        torch.save(model.state_dict(), model_path)
+        atomic_torch_save(model.state_dict(), Path(model_path))
         print(f"💾 Model saved after epoch {epoch+1}")
         sys.stdout.flush()
 

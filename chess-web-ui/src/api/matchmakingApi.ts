@@ -1,4 +1,4 @@
-const API_BASE = process.env.NEXT_PUBLIC_MATCHMAKING_API_BASE || "http://localhost:8080/api";
+const API_BASE = process.env.NEXT_PUBLIC_MATCHMAKING_API_BASE || "/api";
 
 export interface Match {
     id: number;

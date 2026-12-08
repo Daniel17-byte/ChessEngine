@@ -5,7 +5,7 @@ import styles from "./ChessBoard.module.css";
 import { useChess } from "../context/ChessContext";
 
 const pieceSymbols: Record<string, string> = {
-    P: "♙", N: "♘", B: "♗", R: "♖", Q: "♕", K: "♔",
+    P: "♟", N: "♞", B: "♝", R: "♜", Q: "♛", K: "♚",
     p: "♟", n: "♞", b: "♝", r: "♜", q: "♛", k: "♚",
 };
 
@@ -40,7 +40,8 @@ const PROMOTION_PIECES_BLACK = [
 ];
 
 const ChessBoard: React.FC = () => {
-    const { fen, makePlayerMove, isLoading, boardFlipped, gameStarted, isCheck, playerColor, isGameOver, connectionLost } = useChess();
+    const { moves, lastAiMove, fen, makePlayerMove, isLoading, boardFlipped, gameStarted, isCheck, playerColor, isGameOver, connectionLost } = useChess();
+    const lastMove = moves.at(-1)?.uci || lastAiMove;
     const board = fen ? parseFEN(fen) : Array(8).fill(null).map(() => Array(8).fill(""));
     const [selected, setSelected] = useState<{ row: number; col: number } | null>(null);
     const [dragging, setDragging] = useState<{ row: number; col: number } | null>(null);
@@ -175,7 +176,6 @@ const ChessBoard: React.FC = () => {
         if (!isOwnPiece(displayBoard[row][col])) return;
 
         setDragging({ row, col });
-        setSelected({ row, col });
         setDragPos({ x: e.clientX, y: e.clientY });
         (e.target as HTMLElement).setPointerCapture(e.pointerId);
     };
@@ -285,7 +285,9 @@ const ChessBoard: React.FC = () => {
                             return (
                                 <div
                                     key={square}
-                                    className={`${styles.cell} ${getCellColor(rowIndex, colIndex)} ${isSelected ? styles.selected : ""} ${kingCheck ? styles.inCheck : ""}`}
+                                    data-square={square}
+                                    title={square}
+                                    className={`${styles.cell} ${getCellColor(rowIndex, colIndex)} ${lastMove && (square === lastMove.slice(0, 2) || square === lastMove.slice(2, 4)) ? styles.lastMove : ""} ${isSelected ? styles.selected : ""} ${kingCheck ? styles.inCheck : ""}`}
                                     onClick={() => handleClick(rowIndex, colIndex)}
                                     onPointerDown={(e) => handlePointerDown(e, rowIndex, colIndex)}
                                 >

@@ -23,8 +23,8 @@ services:
     image: rabbitmq:3-management
     container_name: rabbitmq
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS}
@@ -44,7 +44,7 @@ services:
       SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME}
       SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD}
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"
     depends_on:
       - db_users
     volumes:
@@ -64,7 +64,7 @@ services:
       SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD}
       SPRING_RABBITMQ_HOST: rabbitmq
     ports:
-      - "8084:8084"
+      - "127.0.0.1:8084:8084"
     depends_on:
       - db_game
       - ai-engine
@@ -79,7 +79,7 @@ services:
       dockerfile: Dockerfile
     container_name: stats-be
     ports:
-      - "8082:8082"
+      - "127.0.0.1:8082:8082"
     environment:
       SERVER_PORT: 8082
       SPRING_DATASOURCE_URL: jdbc:mysql://db_stats:3306/stats
@@ -98,7 +98,7 @@ services:
       dockerfile: Dockerfile
     container_name: matchmaking-be
     ports:
-      - "8083:8083"
+      - "127.0.0.1:8083:8083"
     environment:
       SERVER_PORT: 8083
       SPRING_RABBITMQ_HOST: rabbitmq
@@ -117,6 +117,7 @@ services:
     secrets:
       - chess_admin_token
     environment:
+      CHESS_TRUST_PROXY: "1"
       CHESS_ADMIN_TOKEN_FILE: /run/secrets/chess_admin_token
       CHESS_ADMIN_ORIGINS: ${CHESS_ADMIN_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       CHESS_SECURE_COOKIES: ${CHESS_SECURE_COOKIES:-0}
@@ -135,10 +136,23 @@ services:
       context: ./chess-web-ui
       dockerfile: Dockerfile
     container_name: chess-web-ui
-    ports:
-      - "3000:3000"
+    expose:
+      - "3000"
     depends_on:
       - gateway-api
+    networks:
+      - my-network
+
+  web-proxy:
+    image: nginx:1.28-alpine
+    ports:
+      - "${CHESS_HTTP_PORT:-3000}:80"
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - chess-web-ui
+      - gateway-api
+      - ai-engine
     networks:
       - my-network
 
@@ -148,12 +162,13 @@ services:
       dockerfile: Dockerfile
     container_name: gateway-api
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     depends_on:
       - users-be
       - game-be
       - stats-be
     environment:
+      SERVER_FORWARD_HEADERS_STRATEGY: framework
       USERS_SERVICE_BASE_URL: http://users-be:8081
       STATS_SERVICE_BASE_URL: http://stats-be:8082
       MATCHMAKING_SERVICE_BASE_URL: http://matchmaking-be:8083
@@ -173,7 +188,7 @@ services:
       MYSQL_DATABASE: users
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
     ports:
-      - "3307:3306"
+      - "127.0.0.1:3307:3306"
     volumes:
       - db_users_data:/var/lib/mysql
     networks:
@@ -187,7 +202,7 @@ services:
       MYSQL_DATABASE: game
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
     ports:
-      - "3310:3306"
+      - "127.0.0.1:3310:3306"
     volumes:
       - db_game_data:/var/lib/mysql
     networks:
@@ -201,7 +216,7 @@ services:
       MYSQL_DATABASE: stats
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
     ports:
-      - "3309:3306"
+      - "127.0.0.1:3309:3306"
     volumes:
       - db_stats_data:/var/lib/mysql
     networks:

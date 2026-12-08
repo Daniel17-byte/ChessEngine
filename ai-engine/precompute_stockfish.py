@@ -1,3 +1,4 @@
+from stockfish_path import stockfish_path
 """
 Pre-compute Stockfish best moves for all FEN positions.
 Run this ONCE, then stockfish_trainer.py uses the cached results.
@@ -19,7 +20,7 @@ def main():
     parser.add_argument('--input-endgames', default='generated_endgames.json', help='Input FEN file (endgames)')
     parser.add_argument('--output', default='stockfish_labels.json', help='Output labels file')
     parser.add_argument('--time-limit', type=float, default=0.1, help='Stockfish time per move (seconds)')
-    parser.add_argument('--engine-path', default='/opt/homebrew/bin/stockfish', help='Path to Stockfish binary')
+    parser.add_argument('--engine-path', default=stockfish_path(), help='Path to Stockfish binary')
     parser.add_argument('--resume', action='store_true', help='Resume from existing partial output')
     args = parser.parse_args()
 

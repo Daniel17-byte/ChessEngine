@@ -9,6 +9,21 @@ from datetime import timedelta
 from flask import jsonify, request, session
 
 
+def allowed_origin(origin, environ):
+    """Allow the public same origin, plus explicitly configured local clients."""
+    if origin is None:
+        return True
+    configured = os.environ.get('CHESS_ADMIN_ORIGINS', 'http://localhost:3000,http://127.0.0.1:3000')
+    if origin in [value.strip() for value in configured.split(',') if value.strip()]:
+        return True
+    scheme = environ.get('wsgi.url_scheme', 'http')
+    host = environ.get('HTTP_HOST', '')
+    if os.environ.get('CHESS_TRUST_PROXY', '0') == '1':
+        scheme = environ.get('HTTP_X_FORWARDED_PROTO', scheme).split(',')[0].strip()
+        host = environ.get('HTTP_X_FORWARDED_HOST', host).split(',')[0].strip()
+    return bool(host) and origin == f'{scheme}://{host}'
+
+
 def admin_authorized():
     from flask import current_app
     token = current_app.config['ADMIN_ACCESS_TOKEN']
@@ -22,7 +37,6 @@ def install_admin_auth(app):
         token_file = Path(os.environ.get('CHESS_ADMIN_TOKEN_FILE', Path(__file__).with_name('.admin-token')))
         try: token = token_file.read_text().strip()
         except OSError: token = ''
-    origins = os.environ.get('CHESS_ADMIN_ORIGINS', 'http://localhost:3000,http://127.0.0.1:3000').split(',')
     app.config.update(ADMIN_ACCESS_TOKEN=token,
                       SECRET_KEY=hashlib.sha256(('chess-admin-session:' + token).encode()).hexdigest() if len(token) >= 32 else secrets.token_hex(32),
                       SESSION_COOKIE_NAME='chess_admin', SESSION_COOKIE_HTTPONLY=True,
@@ -35,7 +49,7 @@ def install_admin_auth(app):
         if not (request.path == '/api/admin' or request.path.startswith('/api/admin/')):
             return None
         if request.method == 'OPTIONS': return None
-        if request.headers.get('Origin') not in (None, *origins):
+        if not allowed_origin(request.headers.get('Origin'), request.environ):
             return jsonify(error='Untrusted admin origin'), 403
         if request.path == '/api/admin/session': return None
         if not admin_authorized(): return jsonify(error='Admin authentication required'), 401

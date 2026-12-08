@@ -1,0 +1,104 @@
+import random
+import chess
+import numpy as np
+import pytest
+import torch
+import MirrorMatch as mm
+from TrainingGame import TrainingGame
+from mcts import MCTS
+
+class Search:
+    def reset_tree(self): pass
+    def advance(self, move): pass
+    def get_policy_and_value(self, board, simulations):
+        moves = list(board.legal_moves)
+        return {moves[0]: 3, moves[1]: 1}, 0.9
+
+
+def test_capped_game_keeps_soft_policy_without_false_draw_target():
+    samples, result = mm.play_selfplay_game(Search(), TrainingGame(), 4, 0, 0, 1)
+    assert result == '*'
+    assert len(samples) == 1
+    assert samples[0][3] is None
+    assert sorted(samples[0][2]) == [.25, .75]
+
+
+def test_real_draw_keeps_zero_value_target():
+    samples, result = mm.play_selfplay_game(Search(), TrainingGame(), 4, 0, 0, 1,
+        ['8/8/8/8/8/2k5/8/K7 w - - 0 1'])
+    assert result == '1/2-1/2'
+    assert samples == []
+
+
+def test_capped_samples_do_not_update_value_head(monkeypatch):
+    monkeypatch.setattr(mm, 'N_MOVES', 2)
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.policy = torch.nn.Parameter(torch.zeros(2))
+            self.value = torch.nn.Parameter(torch.tensor(.7))
+        def forward(self, x):
+            return self.policy.expand(len(x), 2), self.value.expand(len(x), 1)
+    model = Model()
+    optimizer = torch.optim.SGD(model.parameters(), lr=.1)
+    sample = (np.zeros((18, 8, 8), np.float32), np.array([0, 1]), np.array([.8, .2], np.float32), None)
+    _, _, value_loss, batches = mm.train_on_buffer(model, optimizer, [sample], 1, 'cpu', 1., 1.)
+    assert value_loss == 0 and batches == 1
+    assert model.value.grad is None
+    assert model.policy[0] > model.policy[1]
+
+
+def test_gating_pairs_openings_and_does_not_score_caps(monkeypatch):
+    monkeypatch.setattr(mm, 'freeze_for_inference', lambda model: model)
+    monkeypatch.setattr(mm, 'make_mcts', lambda *a, **k: None)
+    openings = []
+    def play(*args):
+        openings.append([random.random() for _ in range(6)])
+        return '*'
+    monkeypatch.setattr(mm, 'play_match_game', play)
+    assert mm.gating_match(None, None, 4, 1, 6, 8) == (None, 0, 0, 0)
+    assert openings[0] == openings[1]
+    assert openings[2] == openings[3]
+    assert openings[0] != openings[2]
+
+
+@pytest.mark.parametrize('offset', [1000., -1000.])
+def test_mcts_legal_softmax_is_stable(offset):
+    moves = list(chess.Board().legal_moves)
+    class Model(torch.nn.Module):
+        def forward(self, x):
+            scores = torch.zeros(1, len(moves)) + offset
+            scores[0, 0] += 2
+            return scores, torch.zeros(1, 1)
+    search = MCTS(Model(), 'cpu', {m.uci(): i for i, m in enumerate(moves)},
+                  [m.uci() for m in moves], lambda b: np.zeros((18, 8, 8), np.float32))
+    probs, _ = search._evaluate(chess.Board())
+    assert sum(probs.values()) == pytest.approx(1.)
+    assert probs[moves[0]] / probs[moves[1]] == pytest.approx(np.exp(2), rel=1e-5)
+
+
+def test_stockfish_dataset_rejects_illegal_and_unmapped_labels(tmp_path):
+    import json
+    from stockfish_trainer import PrecomputedDataset
+    mapping = tmp_path / 'moves.json'
+    labels = tmp_path / 'labels.json'
+    mapping.write_text(json.dumps(['e2e4', 'e2e5']))
+    board = chess.Board()
+    valid = board.fen()
+    board.push_uci('d2d4')
+    labels.write_text(json.dumps({valid: 'e2e4', board.fen(): 'e2e5', 'broken': 'e2e4'}))
+    dataset = PrecomputedDataset(labels, mapping)
+    assert len(dataset) == 1
+    assert dataset[0][1] == 0
+    labels.write_text(json.dumps({valid: 'e2e5'}))
+    with pytest.raises(ValueError, match='No valid'):
+        PrecomputedDataset(labels, mapping)
+
+
+def test_missing_stockfish_never_becomes_move_zero(tmp_path):
+    import json
+    from stockfish_trainer import LiveStockfishDataset
+    mapping = tmp_path / 'moves.json'
+    mapping.write_text(json.dumps(['e2e4']))
+    with pytest.raises(FileNotFoundError):
+        LiveStockfishDataset([chess.Board().fen()], str(tmp_path / 'missing'), mapping_path=mapping)

@@ -3,8 +3,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { io } = require('socket.io-client');
-const api = 'http://127.0.0.1:8080/api/admin';
-const origin = 'http://127.0.0.1:3000';
+const publicUrl = process.env.CHESS_TEST_URL;
+const api = publicUrl ? `${publicUrl}/api/admin` : 'http://127.0.0.1:8080/api/admin';
+const origin = publicUrl || 'http://127.0.0.1:3000';
 const clients = [];
 let cookie = '';
 async function request(route, method = 'GET', body) {
@@ -16,7 +17,7 @@ async function request(route, method = 'GET', body) {
 }
 function socket(transport, authorized) {
     return new Promise((resolve, reject) => {
-        const client = io('http://127.0.0.1:5050', { transports: [transport], reconnection: false,
+        const client = io(publicUrl || 'http://127.0.0.1:5050', { transports: [transport], reconnection: false,
             extraHeaders: { Origin: origin, ...(authorized ? { Cookie: cookie } : {}) } });
         clients.push(client);
         const timer = setTimeout(() => reject(new Error(`${transport}: timeout`)), 10000);
@@ -50,7 +51,7 @@ function socket(transport, authorized) {
         for (const route of ['/session', '/strategies', '/training/status', '/training/datasets', '/models', '/benchmarks']) {
             const response = await request(route);
             assert.equal(response.status, 200, route);
-            assert.equal(response.headers.get('access-control-allow-origin'), origin, `${route} CORS`);
+            if (!publicUrl) assert.equal(response.headers.get('access-control-allow-origin'), origin, `${route} CORS`);
             await response.json();
         }
         const sockets = await Promise.all([socket('websocket', true), socket('polling', true)]);

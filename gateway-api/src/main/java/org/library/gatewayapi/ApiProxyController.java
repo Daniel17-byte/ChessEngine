@@ -77,6 +77,21 @@ public class ApiProxyController {
         String targetUrl = targetBaseUrl + path + (query == null ? "" : "?" + query);
 
         HttpHeaders headers = copyRequestHeaders(request);
+        // Forward the resolved public origin. Spring's ForwardedHeaderFilter
+        // consumes the incoming forwarding headers before this controller runs.
+        String publicHost = request.getServerName();
+        int publicPort = request.getServerPort();
+        if (!(request.getScheme().equals("http") && publicPort == 80)
+                && !(request.getScheme().equals("https") && publicPort == 443)) {
+            publicHost += ":" + publicPort;
+        }
+        headers.set("X-Forwarded-Host", publicHost);
+        headers.set("X-Forwarded-Proto", request.getScheme());
+        // Browser CORS is enforced at this gateway. Other Spring services receive
+        // server-to-server requests; retain Origin for the AI admin CSRF check.
+        if (!path.startsWith("/api/admin") && !path.startsWith("/api/game/")) {
+            headers.remove(HttpHeaders.ORIGIN);
+        }
         HttpEntity<byte[]> entity = new HttpEntity<>(body == null ? new byte[0] : body, headers);
 
         try {
@@ -90,8 +105,16 @@ public class ApiProxyController {
                     .body(ex.getResponseBodyAsByteArray());
         } catch (Exception ex) {
             return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
-                    .body(("Gateway proxy error: " + ex.getMessage()).getBytes(StandardCharsets.UTF_8));
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(jsonError("Gateway proxy error: " + ex.getMessage()));
         }
+    }
+
+    private byte[] jsonError(String message) {
+        String safe = message == null ? "Gateway proxy error" : message
+                .replace("\\", "\\\\")
+                .replace("\"", "\\\"");
+        return ("{\"error\":\"" + safe + "\"}").getBytes(StandardCharsets.UTF_8);
     }
 
     private String resolveTargetBaseUrl(String path) {

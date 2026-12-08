@@ -480,3 +480,15 @@ The real gateway integration script passed against this server for authenticated
 REST, WebSocket, polling and logout. Its server log and graceful shutdown had no
 tracebacks or previous Werkzeug start_response assertions. The Docker image itself
 has not been built/run here, and browser UI and load testing remain outstanding.
+
+### Dispozitiv explicit pentru training
+
+Trainerul acceptă `--device auto` (implicit), `--device cpu`, `--device mps` sau
+`--device cuda`. Aceeași alegere este disponibilă în Admin pentru antrenarea CSV și
+este salvată în configurația rulării. Pentru macOS cu MTLCompilerService indisponibil,
+folosește CPU; opțiunea `CHESS_INFERENCE_DEVICE` controlează separat jocul contra AI.
+O alegere explicită MPS/CUDA indisponibilă produce eroare, fără fallback ascuns.
+
+Validarea locală din 8 decembrie 2026: 128 poziții train / 128 validation, o epocă pe
+CPU, checkpoint și best model salvate, apoi încărcarea checkpoint-ului complet.
+Aceasta este o verificare tehnică, nu o evaluare a forței modelului.

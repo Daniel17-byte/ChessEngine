@@ -35,4 +35,24 @@ class ApiProxyControllerTests {
             server.stop(0);
         }
     }
+    @Test
+    void browserOriginIsNotForwardedToInternalUserService() throws Exception {
+        var observed = new java.util.concurrent.atomic.AtomicReference<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/users", exchange -> {
+            observed.set(exchange.getRequestHeaders().getFirst("Origin"));
+            exchange.sendResponseHeaders(200, 2);
+            exchange.getResponseBody().write("{}".getBytes(StandardCharsets.UTF_8));
+            exchange.close();
+        });
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            var proxy = new ApiProxyController(new WebConfig().restTemplate(), base, base, base, base, base);
+            var request = new MockHttpServletRequest("GET", "/api/users");
+            request.addHeader("Origin", "http://192.168.10.20:3000");
+            assertEquals(200, proxy.proxyRequest(request, null).getStatusCode().value());
+            assertNull(observed.get());
+        } finally { server.stop(0); }
+    }
 }

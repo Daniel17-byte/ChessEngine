@@ -5,11 +5,14 @@ FROM python:3.11-slim
 # Setăm directorul de lucru în container
 WORKDIR /app
 
-# Copiem fișierele în container
-COPY . .
+RUN apt-get update && apt-get install -y --no-install-recommends stockfish && rm -rf /var/lib/apt/lists/*
+ENV STOCKFISH_PATH=/usr/games/stockfish
 
-# Instalăm dependențele (folosind requirements.txt)
+# Cache dependencies independently of code and datasets.
+COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+
+COPY . .
 
 # Expunem portul Flask (default)
 EXPOSE 5050
