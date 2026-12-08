@@ -32,6 +32,8 @@ function AdminDashboard() {
     const [datasets, setDatasets] = useState<TrainingDataset[]>([]);
     const [dataset, setDataset] = useState("");
     const [trainingDevice, setTrainingDevice] = useState("auto");
+    const [mirrorWorkers, setMirrorWorkers] = useState(0);
+    const [workerThreads, setWorkerThreads] = useState(1);
     const [batchSize, setBatchSize] = useState(64);
     const [quickRun, setQuickRun] = useState(true);
     const [runs, setRuns] = useState<TrainingRun[]>([]);
@@ -127,7 +129,7 @@ function AdminDashboard() {
             selectedStrategy === "mirror_match" ? whiteStrategy : "model",
             selectedStrategy === "mirror_match" ? blackStrategy : "model",
             selectedStrategy === "mirror_match" ? fenType : "from_scratch",
-            selectedStrategy === "csv" ? { dataset, device: trainingDevice, batch_size: batchSize, max_rows: quickRun ? 512 : null } : undefined
+            selectedStrategy === "csv" ? { dataset, device: trainingDevice, batch_size: batchSize, max_rows: quickRun ? 512 : null } : selectedStrategy === "mirror_match" ? { workers: mirrorWorkers, worker_threads: workerThreads } : undefined
         );
         setSubmitting(false);
         if (success) {
@@ -303,6 +305,16 @@ function AdminDashboard() {
                                             className={styles.input}
                                         />
                                     </div>
+
+                                    {selectedStrategy === "mirror_match" && (
+                                        <div className={styles.formGroup}>
+                                            <label className={styles.label} htmlFor="mirror-workers">Parallel games (0 = automatic)</label>
+                                            <input id="mirror-workers" className={styles.input} type="number" min="0" max="128" value={mirrorWorkers} disabled={trainingStatus?.is_training} onChange={e => setMirrorWorkers(Math.min(128, Math.max(0, Math.trunc(Number(e.target.value) || 0))))} />
+                                            <label className={styles.label} htmlFor="mirror-threads">CPU threads per game</label>
+                                            <input id="mirror-threads" className={styles.input} type="number" min="1" max="32" value={workerThreads} disabled={trainingStatus?.is_training} onChange={e => setWorkerThreads(Math.min(32, Math.max(1, Math.trunc(Number(e.target.value) || 1))))} />
+                                            <p>Automatic uses the CPU capacity available to the server. Start with 1 thread per game; Docker uses the CPUs allocated to Docker Desktop.</p>
+                                        </div>
+                                    )}
 
                                     {/* Maximum plies (half-moves) Input - only for Mirror Match */}
                                     {selectedStrategy === "mirror_match" && (

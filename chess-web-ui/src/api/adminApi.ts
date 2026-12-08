@@ -82,7 +82,7 @@ export const startTraining = async (
     white_strategy: string = "model",
     black_strategy: string = "model",
     fen_type: string = "from_scratch",
-    csvOptions?: { device?: string; dataset: string; batch_size: number; max_rows: number | null }
+    csvOptions?: { device?: string; dataset: string; batch_size: number; max_rows: number | null } | { workers: number; worker_threads: number }
 ): Promise<boolean> => {
     try {
         const res = await fetch(`${ADMIN_API_BASE}/training/start`, {

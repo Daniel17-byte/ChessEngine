@@ -72,3 +72,24 @@ value loss zero pentru acestea, gating neconcludent fără promovare; o epocă d
 training pe patru etichete legale în format Stockfish. Aceste verificări confirmă
 funcționarea, nu o creștere măsurată a Elo. Pentru evaluarea forței este necesară o
 rulare suficient de lungă și un benchmark separat.
+
+### Mirror Match: CPU parallelism
+
+Mirror Match keeps a pool of self-play processes alive across epochs. Games are
+scheduled individually, with deterministic per-game seeds and ordered replay
+collection. Workers load a shared snapshot once per epoch; the parent updates
+that snapshot only after all games finish. Optimization and promotion gating
+still run in the parent process.
+
+Admin exposes **Parallel games** (`0` = automatic) and **CPU threads per game**
+(default `1`). CLI equivalents are `--workers N --worker-threads 1`; omit
+`--workers` for automatic CPU sizing. `--threads N` separately controls the
+optimizer and serial gating. Automatic sizing respects CPU affinity and cgroup
+v2 quotas, including the CPU capacity allocated to Docker Desktop. Increasing
+threads per game can reduce performance for this network's batch-one inference.
+More workers also require more RAM for Python/PyTorch and each search cache.
+
+Replay board planes use lossless uint8 storage (1,152 rather than 4,608 bytes per
+position) and convert to float32 at the training batch boundary. Policy and value
+targets keep their existing precision and semantics. Parallelism does not reduce
+MCTS simulation counts or relax the model promotion criteria.

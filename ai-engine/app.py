@@ -581,6 +581,13 @@ def _start_training(resume_record=None):
         return jsonify({'error': 'max_moves must be an integer between 1 and 1000'}), 400
     if strategy == 'mirror_match' and (white_strategy != 'model' or black_strategy != 'model' or fen_type != 'from_scratch'):
         return jsonify({'error': 'MCTS self-play supports model vs model from the standard starting position'}), 400
+    mirror_config = {}
+    if strategy == 'mirror_match':
+        for name, default, low, high in [('workers', 0, 0, 128), ('worker_threads', 1, 1, 32)]:
+            value = data.get(name, default)
+            if type(value) is not int or not low <= value <= high:
+                return jsonify({'error': f'{name} must be an integer between {low} and {high}'}), 400
+            mirror_config[name] = value
     csv_config = None
     if strategy == 'csv':
         name = data.get('dataset')
@@ -597,7 +604,7 @@ def _start_training(resume_record=None):
             return jsonify({'error': 'Invalid training device'}), 400
         csv_config = {'dataset': name, 'batch_size': batch_size, 'max_rows': max_rows, 'device': device}
     config = {'epochs': epochs, 'max_moves': max_moves, 'white_strategy': white_strategy,
-              'black_strategy': black_strategy, 'fen_type': fen_type, **(csv_config or {})}
+              'black_strategy': black_strategy, 'fen_type': fen_type, **(csv_config or {}), **mirror_config}
     try:
         if resume_record:
             record = run_store.update(resume_record['id'], status='running', finished_at=None,
@@ -973,6 +980,12 @@ def run_mirror_match_training(epochs, max_moves, white_strategy, black_strategy,
             "--max-plies", str(max_moves),
             "--random-opening-plies", str(min(6, max_moves - 1)),
         ]
+
+        run_id = training_state.get('run_id')
+        config = run_store.read(run_id)['config'] if run_id else {}
+        if config.get('workers'):
+            cmd.extend(['--workers', str(config['workers'])])
+        cmd.extend(['--worker-threads', str(config.get('worker_threads', 1))])
 
         print(f"Running: {' '.join(cmd)}")
 

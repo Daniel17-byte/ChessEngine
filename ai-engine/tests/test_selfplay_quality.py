@@ -102,3 +102,44 @@ def test_missing_stockfish_never_becomes_move_zero(tmp_path):
     mapping.write_text(json.dumps(['e2e4']))
     with pytest.raises(FileNotFoundError):
         LiveStockfishDataset([chess.Board().fen()], str(tmp_path / 'missing'), mapping_path=mapping)
+
+
+def test_compact_replay_encoding_is_lossless():
+    board = chess.Board()
+    for move in ('e2e4', 'a7a5', 'e4e5', 'd7d5'):
+        board.push_uci(move)
+    encoded = mm.encode_board_array(board)
+    compact = encoded.astype(np.uint8)
+    np.testing.assert_array_equal(compact.astype(np.float32), encoded)
+    assert compact.nbytes * 4 == encoded.nbytes
+    samples, _ = mm.play_selfplay_game(Search(), TrainingGame(), 4, 0, 0, 1)
+    assert samples[0][0].dtype == np.uint8
+
+
+def test_worker_refreshes_weights_only_at_epoch_boundary(monkeypatch):
+    loads = []
+    class Model:
+        def load_state_dict(self, state): loads.append(state['weight'])
+        def eval(self): return self
+    monkeypatch.setattr(mm, '_worker_model', Model(), raising=False)
+    monkeypatch.setattr(mm, '_worker_state', {'weight': 1}, raising=False)
+    monkeypatch.setattr(mm, '_worker_epoch', None, raising=False)
+    monkeypatch.setattr(mm, '_worker_settings', (1, 0, 0, 1, False), raising=False)
+    monkeypatch.setattr(mm, 'freeze_for_inference', lambda model: model)
+    monkeypatch.setattr(mm, 'make_mcts', lambda *a, **k: Search())
+    first, _ = mm._selfplay_worker((0, 42))
+    second, _ = mm._selfplay_worker((0, 42))
+    assert loads == [1]
+    np.testing.assert_array_equal(first[0][0], second[0][0])
+    mm._worker_state['weight'] = 2
+    mm._selfplay_worker((1, 42))
+    assert loads == [1, 2]
+
+
+def test_available_cpus_respects_container_quota(monkeypatch):
+    monkeypatch.setattr(mm.os, 'cpu_count', lambda: 12)
+    monkeypatch.setattr(mm.os, 'sched_getaffinity', lambda pid: set(range(8)), raising=False)
+    monkeypatch.setattr(mm.Path, 'read_text', lambda self: '200000 100000')
+    assert mm.available_cpus() == 2
+    monkeypatch.setattr(mm.Path, 'read_text', lambda self: 'max 100000')
+    assert mm.available_cpus() == 8

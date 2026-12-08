@@ -300,3 +300,26 @@ def test_selfplay_candidate_is_isolated_from_active_model(client, monkeypatch, t
     assert candidate.read_bytes() == source.read_bytes()
     candidate.write_bytes(b'candidate weights')
     assert source.read_bytes() == b'active weights'
+
+
+@pytest.mark.parametrize('payload', [{'workers': -1}, {'workers': True}, {'workers': 129}, {'worker_threads': 0}, {'worker_threads': 1.5}])
+def test_reject_invalid_mirror_resources(client, payload):
+    assert client.post('/api/admin/training/start', json={'strategy': 'mirror_match', **payload}).status_code == 400
+
+
+def test_mirror_resource_settings_reach_subprocess(client, monkeypatch, tmp_path):
+    record = api.run_store.create('mirror_match', {'workers': 4, 'worker_threads': 2})
+    api.training_state['run_id'] = record['id']
+    monkeypatch.setattr(api, 'seed_training_candidate', lambda: tmp_path / 'model.pth')
+    calls = []
+    class Process:
+        stdout = io.StringIO('')
+        returncode = 0
+        def wait(self, **kwargs): return 0
+    def launch(command, **kwargs):
+        calls.append(command)
+        return Process()
+    monkeypatch.setattr(api.training_process, 'launch', launch)
+    api.run_mirror_match_training(1, 80, 'model', 'model', 'from_scratch')
+    assert calls[0][calls[0].index('--workers') + 1] == '4'
+    assert calls[0][calls[0].index('--worker-threads') + 1] == '2'

@@ -83,3 +83,5 @@ ai-engine/lc0_training_data
 ai-engine/training_checks/
 
 ai-engine/checkpoints/
+ai-engine/lichess_2350plus_fen_move.csv
+ai-engine/lichess_2500plus_fen_move.csv
