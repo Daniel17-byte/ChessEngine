@@ -85,3 +85,6 @@ ai-engine/training_checks/
 ai-engine/checkpoints/
 ai-engine/lichess_2350plus_fen_move.csv
 ai-engine/lichess_2500plus_fen_move.csv
+# ArchiveAlpha generated PGN-to-CSV caches
+ai-engine/*.archive.csv
+ai-engine/*.archive.csv.meta.json

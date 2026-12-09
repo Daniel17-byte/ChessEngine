@@ -182,14 +182,14 @@ def synchronized_game(handler):
 
 
 def game_history(game):
-    from move_quality import review
+    from move_quality import review_async
     snapshot = game.board.copy()
     board = snapshot.root()
     moves = []
     for move in snapshot.move_stack:
         entry = {'uci': move.uci(), 'san': board.san(move),
                  'color': 'white' if board.turn else 'black',
-                 'before_fen': board.fen(), 'quality': review(board, move)}
+                 'before_fen': board.fen(), 'quality': review_async(board, move)}
         board.push(move)
         entry.update(fen=board.fen(), is_check=board.is_check())
         moves.append(entry)
@@ -327,12 +327,13 @@ def make_move():
             return jsonify({'error': move_info if isinstance(move_info, str) else 'Invalid move', 'board': game.get_board_fen()}), 400
 
         # PvP mode does not auto-play an AI move.
-        if session['game_type'] == 'pvp':
+        if session['game_type'] == 'pvp' or data.get('deferAi') is True:
             print("==============================")
             return jsonify({
                 'matchId': match_id,
                 'board': game.get_board_fen(), **game_history(game),
                 'result': 'Move successful',
+                'ai_pending': session['game_type'] == 'ai' and not game.is_game_over(),
                 'turn': 'white' if game.board.turn == chess.WHITE else 'black',
                 'is_check': game.board.is_check(),
                 'is_checkmate': game.board.is_checkmate(),
@@ -383,6 +384,28 @@ def make_move():
         print(f"🔥 Exception occurred: {e}")
         print("==============================")
         return jsonify({'error': str(e), 'board': game.get_board_fen(), **game_history(game), 'matchId': match_id}), 500
+
+@app.route('/api/game/ai_reply', methods=['POST'])
+@synchronized_game
+def ai_reply():
+    data = request.get_json(silent=True) or {}
+    match_id = resolve_match_id(data)
+    session = get_session(match_id, create_if_missing=False)
+    if session is None:
+        return jsonify({'error': 'Match session not found'}), 404
+    if session['game_type'] != 'ai':
+        return jsonify({'error': 'AI replies are only available in computer games'}), 409
+    game = session['game']
+    ai_move = None
+    # Duplicate/retried requests cannot make a second move on the player's turn.
+    if not game.is_game_over() and game.board.turn != session['default_player_color']:
+        ai_move = game.ai_move(game.board.turn)
+    return jsonify({'matchId': match_id, 'board': game.get_board_fen(), **game_history(game),
+                    'ai_move': ai_move, 'turn': 'white' if game.board.turn else 'black',
+                    'is_check': game.board.is_check(), 'is_checkmate': game.board.is_checkmate(),
+                    'is_stalemate': game.board.is_stalemate(),
+                    'is_insufficient_material': game.board.is_insufficient_material()})
+
 
 @app.route('/api/game/reset', methods=['POST'])
 @synchronized_game

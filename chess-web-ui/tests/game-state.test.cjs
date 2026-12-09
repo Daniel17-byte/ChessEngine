@@ -155,3 +155,24 @@ test('failed undo preserves position and exposes the error', async () => {
     assert.equal(state.fen, 'current');
     assert.match(state.error, /Connection interrupted|Could not undo/);
 });
+
+test('accepted player move is visible while the separate AI reply is pending', async () => {
+    let reply;
+    const p = provider({
+        makeMove: async (_, context) => {
+            assert.equal(context.deferAi, true);
+            return {board:'human position', moves:[{uci:'e2e4'}], ai_pending:true};
+        },
+        requestAiReply: () => new Promise(resolve => {reply=resolve;}),
+    });
+    p.render().setGameSettings('ai','white');
+    const pending = p.render().makePlayerMove('e2','e4');
+    await new Promise(setImmediate);
+    assert.equal(p.render().fen,'human position');
+    assert.equal(p.render().moves.length,1);
+    assert.equal(p.render().isLoading,true);
+    reply({board:'AI position',moves:[{uci:'e2e4'},{uci:'e7e5'}],ai_move:'e7e5'});
+    assert.equal(await pending,true);
+    assert.equal(p.render().fen,'AI position');
+    assert.equal(p.render().isLoading,false);
+});

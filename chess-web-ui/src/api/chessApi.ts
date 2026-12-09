@@ -1,9 +1,10 @@
-export interface MoveEntry { uci: string; san: string; color: "white" | "black"; before_fen?: string; fen?: string; is_check?: boolean; quality?: { category: "book" | "blunder" | "good" | "brilliant" | "average" | "unavailable"; loss_cp?: number } }
+export interface MoveEntry { uci: string; san: string; color: "white" | "black"; before_fen?: string; fen?: string; is_check?: boolean; quality?: { category: "book" | "blunder" | "good" | "brilliant" | "average" | "pending" | "unavailable"; loss_cp?: number } }
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "/api/game";
 
 export interface GameRequestContext {
     matchId?: number | string | null;
     playerId?: string | null;
+    deferAi?: boolean;
 }
 
 const withMatchIdQuery = (path: string, context?: GameRequestContext): string => {
@@ -61,6 +62,7 @@ export const makeMove = async (
     last_move?: string | null;
     board?: string;
     ai_move?: string;
+    ai_pending?: boolean;
     turn?: "white" | "black";
     is_check?: boolean;
     is_checkmate?: boolean;
@@ -76,6 +78,7 @@ export const makeMove = async (
             },
             body: JSON.stringify({
                 move,
+                deferAi: context?.deferAi,
                 matchId: context?.matchId,
                 playerId: context?.playerId,
             }),
@@ -156,3 +159,14 @@ export async function undoMove(context?: GameRequestContext) {
     if (!response.ok) throw new Error(data.error || "Could not undo move");
     return data as { board: string; moves: MoveEntry[]; last_move: string | null; is_check: boolean };
 }
+
+export const requestAiReply = async (context: GameRequestContext): ReturnType<typeof makeMove> => {
+    try {
+        const response = await fetch(`${API_BASE}/ai_reply`, {
+            method: "POST", headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({matchId: context.matchId, playerId: context.playerId}),
+        });
+        const data = await response.json();
+        return response.ok ? data : {error: data.error || "AI reply failed", board: data.board};
+    } catch { return {error: "Network error"}; }
+};

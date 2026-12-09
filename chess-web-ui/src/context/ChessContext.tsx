@@ -1,7 +1,7 @@
 "use client";
 
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from "react";
-import { getBoard, makeMove, resetBoard, undoMove, MoveEntry } from "../api/chessApi";
+import { getBoard, makeMove, requestAiReply, resetBoard, undoMove, MoveEntry } from "../api/chessApi";
 import { recordWin, recordLoss, recordDraw } from "../api/statsApi";
 
 import { getPlayerIdentity } from "../utils/playerIdentity";
@@ -141,9 +141,10 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setError(null);
         setIsLoading(true);
         try {
-            const data = await makeMove(move, {
+            let data = await makeMove(move, {
                 matchId: gameType === GameType.PVP ? pvpMatchId : aiMatchId,
                 playerId,
+                deferAi: gameType === GameType.AI,
             });
 
             if (data.error) {
@@ -151,6 +152,19 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 console.warn("Move rejected:", data.error);
                 if (data.board) setFen(data.board);
                 return false;
+            }
+
+            if (data.ai_pending && gameType === GameType.AI) {
+                // Publish the accepted player move before starting the AI request.
+                setFen(data.board ?? "");
+                setMoves(data.moves || []);
+                setLastAiMove(null);
+                setIsCheck(data.is_check || false);
+                data = await requestAiReply({matchId: aiMatchId, playerId});
+                if (data.error) {
+                    setError("Mutarea ta a fost salvată. Răspunsul AI nu a sosit; poți folosi Undo și reîncerca.");
+                    return true;
+                }
             }
 
             setFen(data.board ?? "");
@@ -238,7 +252,7 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     useEffect(() => {
-        if (gameType !== GameType.PVP || !gameStarted) {
+        if (!gameStarted) {
             return;
         }
 
@@ -248,7 +262,7 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const syncBoard = async () => {
             if (syncing || requestInFlight.current) return;
             syncing = true;
-            const boardState = await getBoard({ matchId: pvpMatchId });
+            const boardState = await getBoard({ matchId: gameType === GameType.PVP ? pvpMatchId : aiMatchId });
             syncing = false;
             if (stopped || requestInFlight.current) return;
             setConnectionLost(!boardState);
@@ -279,7 +293,7 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             stopped = true;
             window.clearInterval(interval);
         };
-    }, [gameType, gameStarted, determineResult, pvpMatchId]);
+    }, [gameType, gameStarted, determineResult, pvpMatchId, aiMatchId]);
 
     const dismissGameResult = () => {
         setGameResult(null);

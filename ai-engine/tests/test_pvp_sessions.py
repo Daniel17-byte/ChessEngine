@@ -178,3 +178,25 @@ def test_history_contains_san_and_castling(client):
     assert data['moves'][-1]['fen'] == data['board']
     assert data['moves'][-1]['before_fen'] == data['moves'][-2]['fen']
     assert 'category' in data['moves'][-1]['quality']
+
+
+def test_deferred_move_returns_before_ai_and_reply_is_idempotent(client, monkeypatch):
+    session = app_module.create_session(game_type='pvp')
+    session['game_type'] = 'ai'
+    session['default_player_color'] = app_module.chess.WHITE
+    app_module.game_sessions['two-stage'] = session
+    calls = []
+    def ai_move(color):
+        calls.append(color)
+        session['game'].board.push_uci('e7e5')
+        return 'e7e5'
+    monkeypatch.setattr(session['game'], 'ai_move', ai_move)
+    response = client.post('/api/game/make_move', json={'matchId':'two-stage','move':'e2e4','deferAi':True})
+    assert response.status_code == 200
+    assert response.json['ai_pending'] and len(response.json['moves']) == 1
+    assert not calls
+    reply = client.post('/api/game/ai_reply', json={'matchId':'two-stage'})
+    assert reply.status_code == 200 and len(reply.json['moves']) == 2
+    duplicate = client.post('/api/game/ai_reply', json={'matchId':'two-stage'})
+    assert duplicate.json['board'] == reply.json['board']
+    assert len(calls) == 1

@@ -9,7 +9,7 @@ import { useChess } from "../context/ChessContext";
 import { MoveEntry } from "../api/chessApi";
 import { materialBalance } from "../utils/material";
 
-const qualityLabels = {book: "📖 Mutare de manual", blunder: "?? Blunder", good: "✓ Mutare bună", brilliant: "!! Brilliant", average: "○ Average", unavailable: "Analiză indisponibilă"};
+const qualityLabels = {pending: "Analiză…", book: "📖 Mutare de manual", blunder: "?? Blunder", good: "✓ Mutare bună", brilliant: "!! Brilliant", average: "○ Average", unavailable: "Analiză indisponibilă"};
 function Quality({ move }: { move?: MoveEntry }) {
     const quality = move?.quality;
     if (!quality) return null;
@@ -40,7 +40,7 @@ export default function PlayContent() {
     ) : null;
     const opponent = gameType === "ai" ? (aiOpponent === "model" ? "Danibot" : "Stockfish") : opponentId || "Opponent";
     const status = !gameStarted ? "Choose your next challenge" : isGameOver ? "Game finished" :
-        isLoading ? (gameType === "ai" ? "AI is thinking…" : "Sending move…") :
+        isLoading ? (gameType === "ai" && fen.split(" ")[1] !== (playerColor === "white" ? "w" : "b") ? "AI is thinking…" : "Sending move…") :
         fen.split(" ")[1] === (playerColor === "white" ? "w" : "b") ? "Your turn" : "Opponent’s turn";
     return (
         <main className={styles.workspace}>

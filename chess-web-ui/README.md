@@ -128,4 +128,4 @@ analysis before/after the move: losses up to 50 centipawns are good, 51–199 ar
 average, and 200+ are blunders. Brilliant is a conservative heuristic for a
 uniquely strong move offering valuable material, with at most 15 centipawns lost;
 it is not a proof of a sound sacrifice. Missing/failed analysis is shown as
-unavailable. Results are cached; fresh analysis adds latency to move responses.
+unavailable. Analysis runs on a bounded background queue; responses return pending grades immediately, and board polling refreshes them. Player moves and AI replies use separate requests so the accepted player move is displayed before the AI responds.

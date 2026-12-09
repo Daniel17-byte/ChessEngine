@@ -84,3 +84,49 @@ def cached_review(root, history, uci):
         finally:
             # python-chess owns a non-daemon event-loop thread: always close it.
             close_engine()
+
+# Analysis has a bounded queue and a daemon worker, never blocks game responses.
+import queue
+from collections import OrderedDict
+JOBS = queue.Queue(maxsize=64)
+RESULTS = OrderedDict()
+PENDING = set()
+STATE_LOCK = threading.Lock()
+WORKER_STARTED = False
+
+
+def _review_worker():
+    while True:
+        key = JOBS.get()
+        try:
+            result = cached_review(*key)
+        except Exception:
+            result = {'category': 'unavailable', 'reason': 'Analysis failed'}
+        with STATE_LOCK:
+            RESULTS[key] = result
+            RESULTS.move_to_end(key)
+            while len(RESULTS) > 4096:
+                RESULTS.popitem(last=False)
+            PENDING.discard(key)
+        JOBS.task_done()
+
+
+def review_async(board, move):
+    global WORKER_STARTED
+    if (' '.join(board.fen().split()[:4]), move.uci()) in BOOK:
+        return {'category': 'book', 'source': 'local_opening_repertoire'}
+    key = (board.root().fen(), tuple(m.uci() for m in board.move_stack), move.uci())
+    with STATE_LOCK:
+        if key in RESULTS:
+            RESULTS.move_to_end(key)
+            return RESULTS[key]
+        if not WORKER_STARTED:
+            threading.Thread(target=_review_worker, daemon=True, name='move-review').start()
+            WORKER_STARTED = True
+        if key not in PENDING:
+            try:
+                JOBS.put_nowait(key)
+                PENDING.add(key)
+            except queue.Full:
+                pass  # Next board poll retries; gameplay never waits for analysis.
+    return {'category': 'pending'}

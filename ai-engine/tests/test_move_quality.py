@@ -30,3 +30,24 @@ def test_black_score_perspective_and_cache(monkeypatch):
     assert q.review(b,move)['loss_cp']==400
     assert calls==['closed']
     q.cached_review.cache_clear()
+
+
+def test_async_review_returns_while_analysis_is_blocked(monkeypatch):
+    import threading
+    entered, release = threading.Event(), threading.Event()
+    b = chess.Board(); b.push_uci('h2h3'); move = chess.Move.from_uci('h7h6')
+    def slow(*args):
+        entered.set()
+        assert release.wait(5)
+        return {'category':'average'}
+    monkeypatch.setattr(q, 'cached_review', slow)
+    key = (b.root().fen(), tuple(m.uci() for m in b.move_stack), move.uci())
+    with q.STATE_LOCK: q.RESULTS.pop(key, None)
+    try:
+        assert q.review_async(b,move)['category']=='pending'
+        assert entered.wait(1)
+        assert q.review_async(b,move)['category']=='pending'
+    finally:
+        release.set()
+        q.JOBS.join()
+    assert q.review_async(b,move)['category']=='average'

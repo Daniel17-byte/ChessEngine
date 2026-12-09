@@ -50,14 +50,14 @@ def test_each_epoch_evaluates_current_candidate_before_checkpoint_commit(tmp_pat
     monkeypatch.setattr(aa, 'ChessNet', Tiny)
     monkeypatch.setattr(aa, 'read_game_chunks', lambda *a, **k: iter([(torch.zeros(2,18,8,8,dtype=torch.uint8), torch.zeros(2,dtype=torch.long), torch.ones(2), None, 1)]))
     calls=[]
-    def evaluate(candidate, champion, *args, epoch):
+    def evaluate(candidate, champion, *args, epoch, workers):
         assert candidate == 'candidate.pth'
         if epoch == 2:
             assert torch.load('resume.pt', weights_only=False)['epoch'] == 1
         calls.append(epoch)
     monkeypatch.setattr(promotion, 'evaluate_and_promote', evaluate)
     monkeypatch.setattr(sys, 'argv', ['ArchiveAlpha.py','--pgn','data.pgn','--epochs','2','--batch-size','2',
-        '--device','cpu','--threads','1','--val-games','0','--prefetch','0','--total-steps','2',
+        '--no-prepared-csv','--device','cpu','--threads','1','--val-games','0','--prefetch','0','--total-steps','2',
         '--model-path','candidate.pth','--checkpoint-path','resume.pt','--champion-path','champion.pth'])
     aa.main()
     assert calls == [1,2]

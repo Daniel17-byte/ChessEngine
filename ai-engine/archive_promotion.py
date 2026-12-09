@@ -1,4 +1,7 @@
 """Evaluate each ArchiveAlpha epoch against the current champion."""
+import time
+import multiprocessing as mp
+from concurrent.futures import ProcessPoolExecutor
 import hashlib
 import io
 import json
@@ -20,18 +23,21 @@ def check_paths(candidate, checkpoint, champion):
             raise ValueError('Training outputs must be separate from the champion')
 
 
-def evaluate_and_promote(candidate_path, champion_path, simulations=64, max_plies=400, seed=1234, epoch=None):
+def evaluate_and_promote(candidate_path, champion_path, simulations=64, max_plies=400, seed=1234, epoch=None, workers=1):
     # Evaluation must not change the next epoch's training randomness.
     python_rng, numpy_rng = random.getstate(), np.random.get_state()
+    previous_threads = torch.get_num_threads()
     try:
+        torch.set_num_threads(1)
         with torch.random.fork_rng(devices=[]):
-            return _evaluate(candidate_path, champion_path, simulations, max_plies, seed, epoch)
+            return _evaluate(candidate_path, champion_path, simulations, max_plies, seed, epoch, workers)
     finally:
+        torch.set_num_threads(previous_threads)
         random.setstate(python_rng)
         np.random.set_state(numpy_rng)
 
 
-def _evaluate(candidate_path, champion_path, simulations, max_plies, seed, epoch):
+def _evaluate(candidate_path, champion_path, simulations, max_plies, seed, epoch, workers):
     from MirrorMatch import gating_match
     from train_csv_danibot import atomic_torch_save
 
@@ -55,9 +61,25 @@ def _evaluate(candidate_path, champion_path, simulations, max_plies, seed, epoch
     # CPU-only search; preserve accelerator RNGs used by training.
     torch.random.default_generator.manual_seed(seed)
     print(f'Epoch {epoch}: promotion match, 50 games, minimum 30 wins required.', flush=True)
-    _, wins, draws, losses = gating_match(*models, games=50, simulations=simulations,
-                                         opening_plies=6, max_plies=max_plies)
-    report = dict(epoch=epoch, candidate=str(candidate_path), champion=str(champion_path),
+    started = time.perf_counter()
+    if workers == 1:
+        _, wins, draws, losses = gating_match(*models, games=50, simulations=simulations,
+                                             opening_plies=6, max_plies=max_plies)
+    else:
+        wins = draws = losses = capped = 0
+        with ProcessPoolExecutor(max_workers=min(workers,25), mp_context=mp.get_context('spawn'),
+                                 initializer=_init_match_worker,
+                                 initargs=(candidate_weights,champion_weights,len(moves),simulations,max_plies)) as pool:
+            for i, results in enumerate(pool.map(_play_pair, [seed + pair for pair in range(25)])):
+                for color,result in zip((True,False),results):
+                    if result == '*': capped += 1
+                    elif result == '1/2-1/2': draws += 1
+                    elif (result == '1-0') == color: wins += 1
+                    else: losses += 1
+                elapsed=time.perf_counter()-started
+                print(json.dumps({'gating_progress':dict(played=(i+1)*2,of=50,w=wins,d=draws,l=losses,capped=capped,
+                    elapsed_s=round(elapsed,1),eta_s=round(elapsed/(i+1)*(24-i),1))}),flush=True)
+    report = dict(duration_s=round(time.perf_counter()-started,2), workers=workers, epoch=epoch, candidate=str(candidate_path), champion=str(champion_path),
                   champion_sha256=original_hash, games=50, required_wins=30,
                   wins=wins, draws=draws, losses=losses, capped=50-wins-draws-losses,
                   win_rate=wins / 50, simulations=simulations, max_plies=max_plies,
@@ -75,3 +97,24 @@ def _evaluate(candidate_path, champion_path, simulations, max_plies, seed, epoch
     candidate_path.with_suffix(suffix).write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps({'archive_promotion': report}), flush=True)
     return report
+
+
+def _init_match_worker(candidate, champion, n_moves, simulations, max_plies):
+    global _searches, _settings
+    from MirrorMatch import freeze_for_inference, make_mcts
+    torch.set_num_threads(1)
+    _searches=[]
+    for weights in (candidate,champion):
+        model=ChessNet(n_moves).eval();model.load_state_dict(weights)
+        _searches.append(make_mcts(freeze_for_inference(model)))
+    _settings=(simulations,max_plies)
+
+
+def _play_pair(seed):
+    from MirrorMatch import play_match_game
+    from TrainingGame import TrainingGame
+    results=[]
+    for color in (True,False):
+        random.seed(seed);np.random.seed(seed);torch.manual_seed(seed)
+        results.append(play_match_game(*_searches,TrainingGame(),_settings[0],color,6,_settings[1]))
+    return results

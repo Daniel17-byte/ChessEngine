@@ -196,3 +196,49 @@ restaurate. Acest trainer nu promovează automat modelul peste `danibot.pth`.
 CSV validează acum parametrii CLI înaintea încărcării datelor, iar oprirea
 prefetch-ului închide producătorul fără a citi restul arhivei. Formatele CSV și
 checkpoint-urile existente rămân compatibile.
+
+### ArchiveAlpha: pregătire CSV automată și resurse paralele
+
+ArchiveAlpha pregătește automat `<pgn>.archive.csv` la prima rulare și îl reutilizează
+la următoarele epoci/reluări. CSV-ul conține FEN, mutare, rezultat, GameId, Split și
+indicii mutărilor legale; metadatele păstrează numărul de poziții pe partidă pentru
+calculul exact al pașilor. Splitul, ordinea partidelor și câmpul en passant sunt
+păstrate. Cache-ul se regenerează dacă se schimbă PGN-ul (cale/mărime/mtime), mapping-ul,
+filtrul Elo, splitul sau legal-mask. Integritatea cache-ului este verificată prin
+mărime/mtime, nu prin hash integral. `--prepared-csv PATH` schimbă destinația;
+`--no-prepared-csv` păstrează citirea directă din PGN.
+
+Pentru comanda existentă de 2350+, păstrați batch-size 256, chunk-size 100 și
+ceilalți parametri ai checkpoint-ului. Resursele pot fi schimbate astfel:
+
+```bash
+--device mps --threads 4 --data-workers 2 --prefetch 2 \
+--chunk-on-device --promotion-workers 8 --resume
+```
+
+`--data-workers` creează procese persistente de codare CSV (implicit 0, doar
+thread-ul de prefetch). `--promotion-workers` distribuie cele 25 de perechi de
+meciuri pe procese CPU, fiecare cu un singur fir PyTorch; implicit până la 8.
+Rămân exact 50 de partide, 25 de fiecare culoare, aceeași deschidere pentru fiecare
+pereche și pragul de 30 de victorii. Pentru comparații reproductibile, paralelizarea
+folosește seed-uri pe pereche; rezultatele pot diferi de vechea secvență serială.
+
+Chunk-on-device mută și măștile legale pe GPU și convertește intrările o singură
+dată per chunk, evitând transferurile și sincronizările pentru fiecare minibatch.
+Consumă mai multă memorie GPU; fără spațiu suficient, chunk-ul revine la transferuri
+pe batch. Logurile sincronizează acceleratorul la limitele de măsurare, afișează
+chunk-ul total după resume, progresul/ETA training, durata validării, durata totală
+a epocii și progresul/ETA meciurilor. ETA training exclude validarea și meciurile.
+
+Verificare locală, 9 decembrie 2026: subset de 100 partide, 7.801 poziții train,
+batch 256 pe MPS: 1.093 poziții/s fără chunk-on-device și 2.790 cu acesta (timpul
+buclei de antrenare, incluzând loader-ul, excluzând pregătirea inițială, validarea și
+meciurile). Acestea nu garantează aceeași viteză pe arhiva completă. Benchmark-ul
+sintetic separat `python benchmark_archivealpha_training.py --device mps --threads 4`
+nu citește și nu modifică modelele utilizatorului.
+
+Pentru o rulare NOUĂ, `--init-model danibot.pth` permite fine-tuning din campion,
+cu căi noi de model/checkpoint. Opțiunea refuză un candidat sau checkpoint existent;
+nu trebuie folosită la continuarea progresului curent. Datele mai rapide nu garantează
+un Elo mai mare: promovarea rămâne bazată pe meciuri, iar modelul best pe validare
+este salvat separat. Modelul activ nu este modificat de benchmark-uri.
