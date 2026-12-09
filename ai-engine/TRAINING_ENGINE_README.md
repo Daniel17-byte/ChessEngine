@@ -93,3 +93,67 @@ Replay board planes use lossless uint8 storage (1,152 rather than 4,608 bytes pe
 position) and convert to float32 at the training batch boundary. Policy and value
 targets keep their existing precision and semantics. Parallelism does not reduce
 MCTS simulation counts or relax the model promotion criteria.
+
+### ArchiveAlpha — archive de 2350+ Elo
+
+Antrenare pe PGN, cu ambii jucători având minimum 2350 Elo:
+
+```bash
+./venv/bin/python ArchiveAlpha.py \
+  --pgn lichess_2350plus.pgn --min-elo 2350 \
+  --epochs 10 --batch-size 256 --chunk-size 100 \
+  --device cpu --threads 4 --prefetch 2 \
+  --lr 0.0003 --min-lr 0.00001 --warmup-steps 500 \
+  --legal-mask --label-smoothing 0.05 --value-weight 1 \
+  --val-fraction 0.05 --val-games 500 --val-max-positions 30000 \
+  --checkpoint-every-chunks 10 \
+  --model-path checkpoints/archivealpha_2350_v2.pth \
+  --checkpoint-path checkpoints/archivealpha_2350_v2_resume.pt --resume
+```
+
+Rulați din directorul `ai-engine`. Aceeași comandă reia checkpoint-ul după o
+întrerupere. Pentru o rulare independentă folosiți alte căi de ieșire. Versiunea
+v2 refuză checkpoint-uri vechi ori incompatibile cu datele, mapping-ul, splitul
+sau parametrii de optimizare. Identitatea PGN este verificată prin cale, mărime
+și timpul ultimei modificări; nu este un hash integral al datasetului.
+
+Checkpoint-ul păstrează starea optimizatorului, generatorilor aleatori și scaler-ului
+AMP. Fișierele sunt înlocuite atomic. Modelul cu cea mai mică pierdere pe validare
+este `checkpoints/archivealpha_2350_v2_best.pth`; modelul final și checkpoint-ul de
+reluare sunt distincte. Datele de 2350+ Elo nu certifică ratingul modelului.
+
+Pozițiile sunt copiate fără istoricul mutărilor și stocate uint8, apoi convertite
+în float32 numai la minibatch. Loader-ul sare peste movetext pentru jocurile din
+celălalt split sau care nu trec filtrarea. Oprirea prefetch-ului închide producătorul
+fără a parcurge restul arhivei. Partidele neterminate, cu erori PGN sau variante
+nesuportate sunt excluse. Programul numără pozițiile eligibile înainte de prima
+epocă pentru un program LR corect; `--total-steps` permite un orizont explicit.
+
+CPU este configurația verificată local. `--device mps` selectează Apple Metal,
+`--device cuda` selectează NVIDIA, iar `--device auto` alege acceleratorul disponibil.
+Aceste variante necesită validare pe runtime-ul acceleratorului folosit; în Docker
+pe Mac se utilizează CPU. `--threads` controlează PyTorch, iar `--prefetch` numărul
+de chunk-uri pregătite în avans, nu numărul de procese de antrenare.
+
+### Promovare ArchiveAlpha după antrenare
+
+La final, ArchiveAlpha evaluează automat modelul `_best.pth` (sau modelul final
+când validarea este dezactivată) contra `danibot.pth`, în **50 de partide**.
+Fiecare model joacă 25 de partide cu fiecare culoare, cu deschideri pereche și
+același buget MCTS: implicit 64 de simulări/mutare, maximum 400 de semimutări.
+Doar **minimum 38 de victorii din 50** permite înlocuirea: remizele și partidele
+oprite la limită nu contează ca victorii și nu reduc numitorul de 50.
+
+La promovare se păstrează o copie `danibot.before_archive_<hash>.pth`, apoi
+`danibot.pth` este înlocuit atomic. Dacă fișierul adversarului s-a modificat în
+timpul evaluării, promovarea este refuzată. Rezultatul este scris lângă candidatul
+evaluat în fișierul `.promotion.json`. Modelele deja încărcate de un backend în
+execuție nu sunt reîncărcate de acest script; registrul de modele al aplicației
+poate selecta separat un snapshot activ.
+
+Comanda de 2350+ de mai sus include automat acest pas. Opțiuni:
+`--champion-path danibot.pth --promotion-simulations 64 --promotion-max-plies 400`.
+`--no-promotion-match` îl dezactivează pentru teste sau antrenări fără promovare.
+Ieșirile de training/checkpoint trebuie să fie distincte de campion pentru a nu-l
+suprascrie înainte de evaluare. Rularea din nou a unei comenzi deja terminate
+reia evaluarea finală; nu sunt pornite alte epoci dacă checkpoint-ul le-a terminat.

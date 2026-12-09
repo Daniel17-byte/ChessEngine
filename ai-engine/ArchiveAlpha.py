@@ -1,4 +1,7 @@
 import argparse
+import random
+import hashlib
+from pathlib import Path
 import sys
 import chess
 import chess.pgn
@@ -14,6 +17,12 @@ import math
 import queue
 import threading
 import time
+
+def atomic_torch_save(value, path):
+    # Lazy import: the CSV trainer itself imports this module's board encoder.
+    from train_csv_danibot import atomic_torch_save as save
+    save(value, path)
+
 
 USE_CYTHON_ENCODE = os.getenv("CHESS_ENCODE_FORCE_PYTHON", "0") != "1"
 if USE_CYTHON_ENCODE:
@@ -179,6 +188,8 @@ def build_chunk_tensors(games, move2idx, legal_mask=False, n_moves=0):
     v_list = []
 
     for game in games:
+        if game.errors or game.headers.get("Variant", "Standard") not in ("Standard", "Chess"):
+            continue
         result_str = game.headers.get("Result", "*")
         if result_str not in ("1-0", "0-1", "1/2-1/2"):
             continue
@@ -186,7 +197,7 @@ def build_chunk_tensors(games, move2idx, legal_mask=False, n_moves=0):
         for move in game.mainline_moves():
             idx = move2idx.get(move.uci())
             if idx is not None:
-                boards.append(board.copy())
+                boards.append(board.copy(stack=False))
                 y_list.append(idx)
                 v_list.append(_result_to_value(result_str, board.turn == chess.WHITE))
             board.push(move)
@@ -214,7 +225,7 @@ def build_chunk_tensors(games, move2idx, legal_mask=False, n_moves=0):
                     mask_np[i, j] = True
         mask_t = torch.from_numpy(mask_np)
 
-    return (torch.from_numpy(x_np), torch.from_numpy(y_np),
+    return (torch.from_numpy(x_np.astype(np.uint8, copy=False)), torch.from_numpy(y_np),
             torch.from_numpy(v_np), mask_t)
 
 def lr_at_step(step, peak_lr, min_lr, warmup_steps, total_steps):
@@ -239,15 +250,28 @@ def prefetch_iter(iterable, depth):
 
     q = queue.Queue(maxsize=depth)
     sentinel = object()
+    cancelled = threading.Event()
+
+    def enqueue(item):
+        while not cancelled.is_set():
+            try:
+                q.put(item, timeout=0.1)
+                return True
+            except queue.Full:
+                pass
+        return False
 
     def worker():
         try:
             for item in iterable:
-                q.put(item)
+                if not enqueue(item):
+                    break
         except BaseException as exc:
-            q.put(exc)
+            enqueue(exc)
         finally:
-            q.put(sentinel)
+            if hasattr(iterable, 'close'):
+                iterable.close()
+            enqueue(sentinel)
 
     thread = threading.Thread(target=worker, daemon=True)
     thread.start()
@@ -260,12 +284,8 @@ def prefetch_iter(iterable, depth):
                 raise item
             yield item
     finally:
-        while thread.is_alive():
-            try:
-                if q.get(timeout=0.1) is sentinel:
-                    break
-            except queue.Empty:
-                pass
+        cancelled.set()
+        thread.join()
 
 
 def game_is_validation(game_id, seed, val_fraction):
@@ -276,9 +296,33 @@ def game_is_validation(game_id, seed, val_fraction):
     return (h / 0x100000000) < val_fraction
 
 
+def eligible_headers(headers, min_elo=0):
+    if headers.get('Result') not in ('1-0', '0-1', '1/2-1/2'):
+        return False
+    if headers.get('Variant', 'Standard') not in ('Standard', 'Chess'):
+        return False
+    if min_elo:
+        try:
+            return min(int(headers.get('WhiteElo', '')), int(headers.get('BlackElo', ''))) >= min_elo
+        except ValueError:
+            return False
+    return True
+
+
+def resume_contract(args):
+    source = Path(args.pgn).resolve()
+    stat = source.stat()
+    keys = ('chunk_size', 'batch_size', 'seed', 'val_fraction', 'val_games',
+            'val_max_positions', 'min_elo', 'legal_mask', 'lr', 'min_lr',
+            'warmup_steps', 'total_steps', 'label_smoothing', 'value_weight', 'grad_clip')
+    return {'dataset': str(source), 'bytes': stat.st_size, 'mtime_ns': stat.st_mtime_ns,
+            'mapping': hashlib.sha256(Path('move_mapping.json').read_bytes()).hexdigest(),
+            'settings': {key: getattr(args, key) for key in keys}}
+
+
 def read_game_chunks(pgn_path, chunk_size, move2idx, encoding='utf-8',
                      split='train', val_fraction=0.0, seed=1234,
-                     legal_mask=False, n_moves=0):
+                     legal_mask=False, n_moves=0, min_elo=0):
     """Yield (x, y, v, mask, n_games) chunks for one split of the PGN.
 
     Games are assigned to train/val by a hash of their sequential index, not by
@@ -291,17 +335,54 @@ def read_game_chunks(pgn_path, chunk_size, move2idx, encoding='utf-8',
         while True:
             games = []
             while len(games) < chunk_size:
-                g = chess.pgn.read_game(f)
-                if g is None:
+                offset = f.tell()
+                headers = chess.pgn.read_headers(f)
+                if headers is None:
                     break
                 game_id += 1
                 in_val = game_is_validation(game_id, seed, val_fraction)
-                if in_val == (split == 'val'):
+                if in_val != (split == 'val') or not eligible_headers(headers, min_elo):
+                    continue
+                f.seek(offset)
+                g = chess.pgn.read_game(f)
+                if g is not None and not g.errors:
                     games.append(g)
             if not games:
                 return
             x, y, v, m = build_chunk_tensors(games, move2idx, legal_mask, n_moves)
             yield x, y, v, m, len(games)
+
+
+def count_training_steps(args, move2idx, batch_size):
+    """Count actual mapped positions and chunk batches, without encoding boards."""
+    positions = games = steps = total_positions = total_games = 0
+    with open(args.pgn, encoding='utf-8', errors='replace') as source:
+        game_id = -1
+        while True:
+            offset = source.tell()
+            headers = chess.pgn.read_headers(source)
+            if headers is None:
+                break
+            game_id += 1
+            if game_is_validation(game_id, args.seed, args.val_fraction) or not eligible_headers(headers, args.min_elo):
+                continue
+            source.seek(offset)
+            game = chess.pgn.read_game(source)
+            if game is None or game.errors:
+                continue
+            positions += sum(move.uci() in move2idx for move in game.mainline_moves())
+            games += 1
+            total_games += 1
+            if games == args.chunk_size:
+                steps += math.ceil(positions / batch_size)
+                total_positions += positions
+                games = positions = 0
+    steps += math.ceil(positions / batch_size)
+    total_positions += positions
+    if not steps:
+        raise ValueError('No eligible training positions after Elo/result/split filtering')
+    print(f'Training data: {total_games} games, {total_positions} positions, {steps} steps/epoch', flush=True)
+    return steps * args.epochs
 
 
 def masked_policy_loss(logits, targets, mask, label_smoothing, criterion):
@@ -361,13 +442,18 @@ def evaluate_holdout(model, holdout, device, criterion, batch_size, value_weight
 
 
 def save_resume_state(path, model, optimizer, epoch, chunks_done, global_step,
-                      best_val_loss, args):
+                      best_val_loss, args, scaler=None):
     """Persist enough to continue a long PGN run after an interruption."""
     directory = os.path.dirname(path)
     if directory:
         os.makedirs(directory, exist_ok=True)
     raw = model._orig_mod if hasattr(model, '_orig_mod') else model
-    torch.save({
+    atomic_torch_save({
+        'version': 2,
+        'contract': resume_contract(args),
+        'rng': {'python': random.getstate(), 'numpy': np.random.get_state(), 'torch': torch.get_rng_state(),
+                'cuda': torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None},
+        'scaler': scaler.state_dict() if scaler is not None else None,
         'model_state': raw.state_dict(),
         'optimizer_state': optimizer.state_dict(),
         'epoch': epoch,
@@ -376,13 +462,25 @@ def save_resume_state(path, model, optimizer, epoch, chunks_done, global_step,
         'best_val_loss': best_val_loss,
         'args': {k: str(v) for k, v in vars(args).items()},
         'saved_at': time.time(),
-    }, path)
+    }, Path(path))
 
 
-def load_resume_state(path, model, optimizer, device):
+def load_resume_state(path, model, optimizer, device, args=None, scaler=None):
     state = torch.load(path, map_location=device, weights_only=False)
-    model.load_state_dict(state['model_state'])
+    if args is not None and state.get('contract') != resume_contract(args):
+        raise ValueError('Checkpoint incompatible with dataset/settings; use a new checkpoint path and --no-resume.')
+    raw = model._orig_mod if hasattr(model, '_orig_mod') else model
+    raw.load_state_dict(state['model_state'])
     optimizer.load_state_dict(state['optimizer_state'])
+    if state.get('rng'):
+        rng = state['rng']
+        random.setstate(rng['python'])
+        np.random.set_state(rng['numpy'])
+        torch.set_rng_state(rng['torch'].cpu())
+        if rng['cuda'] is not None and torch.cuda.is_available():
+            torch.cuda.set_rng_state_all([item.cpu() for item in rng['cuda']])
+    if scaler is not None and state.get('scaler') is not None:
+        scaler.load_state_dict(state['scaler'])
     return state
 
 
@@ -395,7 +493,7 @@ def main():
     p.add_argument('--batch-size',   type=int, default=None, help='Positions per batch (auto-tuned per device when omitted)')
     p.add_argument('--chunk-size',   type=int, default=300, help='Games per chunk')
     p.add_argument('--lr',           type=float, default=1e-3)
-    p.add_argument('--model-path',   default='danibot.pth', help='Path to save/load model')
+    p.add_argument('--model-path',   default='checkpoints/archivealpha_candidate.pth', help='Separate candidate model output; never the champion')
     p.add_argument('--amp', dest='amp', action='store_true', help='Enable mixed precision on CUDA/MPS')
     p.add_argument('--no-amp', dest='amp', action='store_false', help='Disable mixed precision')
     p.add_argument('--compile', dest='compile_model', action='store_true', help='Enable torch.compile for model')
@@ -423,7 +521,44 @@ def main():
     p.add_argument('--full-metrics', dest='training_only', action='store_false', help='Compute full accuracy metrics during training')
     p.set_defaults(amp=None, compile_model=False, chunk_on_device=None, training_only=True,
                    legal_mask=False, resume=True)
+    p.add_argument('--device', choices=['auto', 'cpu', 'mps', 'cuda'], default='auto')
+    p.add_argument('--threads', type=int, default=min(4, os.cpu_count() or 1))
+    p.add_argument('--min-elo', type=int, default=0, help='Minimum rating of BOTH players; unrated games excluded when >0')
+    p.add_argument('--no-promotion-match', action='store_true', help='Skip final 50-game evaluation/promotion')
+    p.add_argument('--champion-path', default='danibot.pth')
+    p.add_argument('--promotion-simulations', type=int, default=64)
+    p.add_argument('--promotion-max-plies', type=int, default=400)
     args = p.parse_args()
+    if args.promotion_simulations < 1 or args.promotion_max_plies <= 6:
+        p.error('Promotion requires positive simulations and max-plies > 6')
+    if not args.no_promotion_match:
+        from archive_promotion import check_paths
+        try:
+            check_paths(args.model_path, args.checkpoint_path, args.champion_path)
+        except ValueError as exc:
+            p.error(str(exc))
+
+    for key in ('epochs', 'chunk_size', 'threads'):
+        if getattr(args, key) < 1:
+            p.error(f'{key} must be positive')
+    if args.batch_size is not None and args.batch_size < 1:
+        p.error('batch-size must be positive')
+    if not 0 <= args.val_fraction < 1 or not 0 <= args.label_smoothing < 1:
+        p.error('val-fraction and label-smoothing must be in [0, 1)')
+    if args.lr <= 0 or not 0 <= args.min_lr <= args.lr or args.value_weight < 0:
+        p.error('Invalid learning rate or value weight')
+    for key in ('min_elo', 'prefetch', 'val_games', 'warmup_steps', 'checkpoint_every_chunks'):
+        if getattr(args, key) < 0:
+            p.error(f'{key} cannot be negative')
+    if args.val_max_positions < 1 or (args.total_steps is not None and args.total_steps < 1):
+        p.error('val-max-positions and total-steps must be positive')
+    if args.val_games == 0:
+        args.val_fraction = 0.0
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    torch.set_num_threads(args.threads)
+
 
     # ── Load move mapping ─────────────────────────────────────────────────
     print("Loading move mappings from move_mapping.json...")
@@ -443,7 +578,9 @@ def main():
         sys.exit(1)
 
     # ── Device ────────────────────────────────────────────────────────────
-    if torch.backends.mps.is_available():
+    if args.device != 'auto':
+        device = torch.device(args.device)
+    elif torch.backends.mps.is_available():
         device = torch.device('mps')
     elif torch.cuda.is_available():
         device = torch.device('cuda')
@@ -468,6 +605,7 @@ def main():
         default_chunk_on_device = False
 
     batch_size = args.batch_size if args.batch_size is not None else default_batch_size
+    args.batch_size = batch_size
     amp_enabled = args.amp if args.amp is not None else default_amp
     chunk_on_device = args.chunk_on_device if args.chunk_on_device is not None else default_chunk_on_device
     print(
@@ -491,11 +629,10 @@ def main():
     criterion = nn.CrossEntropyLoss(label_smoothing=args.label_smoothing)
 
     if args.total_steps is None:
-        # ~340 bytes of PGN per training position; only shapes the LR curve.
-        est_rows = max(int(os.path.getsize(args.pgn) / 340), batch_size)
-        args.total_steps = max(int(est_rows * args.epochs / batch_size), 1)
+        print('Counting eligible training positions for the LR schedule...', flush=True)
+        args.total_steps = count_training_steps(args, move2idx, batch_size)
     args.warmup_steps = min(args.warmup_steps, max(args.total_steps // 10, 1))
-    print(f"LR schedule: {args.lr} -> {args.min_lr} over ~{args.total_steps} steps (warmup {args.warmup_steps})")
+    print(f"LR schedule: {args.lr} -> {args.min_lr} over {args.total_steps} steps (warmup {args.warmup_steps})")
     sys.stdout.flush()
 
     # Load existing model if available
@@ -544,7 +681,7 @@ def main():
         for x_c, y_c, v_c, m_c, n_g in read_game_chunks(
                 args.pgn, args.chunk_size, move2idx, split='val',
                 val_fraction=args.val_fraction, seed=args.seed,
-                legal_mask=args.legal_mask, n_moves=n_moves):
+                legal_mask=args.legal_mask, n_moves=n_moves, min_elo=args.min_elo):
             holdout_games += n_g
             if x_c is not None and holdout_rows < args.val_max_positions:
                 room = args.val_max_positions - holdout_rows
@@ -563,7 +700,7 @@ def main():
     start_epoch = 0
     resume_chunks = 0
     if args.resume and os.path.exists(args.checkpoint_path):
-        st = load_resume_state(args.checkpoint_path, model, optimizer, device)
+        st = load_resume_state(args.checkpoint_path, model, optimizer, device, args, scaler)
         start_epoch = int(st.get('epoch', 0))
         resume_chunks = int(st.get('chunks_done_in_epoch', 0))
         _resumed = st
@@ -594,7 +731,7 @@ def main():
         chunk_source = read_game_chunks(
             args.pgn, args.chunk_size, move2idx, split='train',
             val_fraction=args.val_fraction, seed=args.seed,
-            legal_mask=args.legal_mask, n_moves=n_moves,
+            legal_mask=args.legal_mask, n_moves=n_moves, min_elo=args.min_elo,
         )
         skip_chunks = resume_chunks if epoch == start_epoch else 0
         seen_chunks = 0
@@ -645,7 +782,7 @@ def main():
                 num_samples = x_chunk.size(0)
                 n_batches = (num_samples + batch_size - 1) // batch_size
                 perm_device = device if used_chunk_on_device else torch.device('cpu')
-                indices = torch.randperm(num_samples, device=perm_device)
+                indices = torch.randperm(num_samples).to(perm_device)
                 train_start = time.perf_counter()
 
                 for start in range(0, num_samples, batch_size):
@@ -654,14 +791,14 @@ def main():
                     mb = (m_chunk.index_select(0, batch_indices.cpu()).to(device)
                           if m_chunk is not None else None)
                     if used_chunk_on_device:
-                        xb = x_chunk_dev.index_select(0, batch_indices)
+                        xb = x_chunk_dev.index_select(0, batch_indices).to(dtype=torch.float32)
                         yb = y_chunk_dev.index_select(0, batch_indices)
                         vb = v_chunk_dev.index_select(0, batch_indices)
                     else:
                         xb = x_chunk.index_select(0, batch_indices)
                         yb = y_chunk.index_select(0, batch_indices)
                         vb = v_chunk.index_select(0, batch_indices)
-                        xb = xb.to(device, non_blocking=(device.type == 'cuda'))
+                        xb = xb.to(device, dtype=torch.float32, non_blocking=(device.type == 'cuda'))
                         yb = yb.to(device, non_blocking=(device.type == 'cuda'))
                         vb = vb.to(device, non_blocking=(device.type == 'cuda'))
 
@@ -749,9 +886,9 @@ def main():
 
                 # Save checkpoint every 100 chunks
                 if args.checkpoint_every_chunks > 0 and chunk_idx % args.checkpoint_every_chunks == 0:
-                    torch.save(model.state_dict(), args.model_path)
+                    atomic_torch_save((model._orig_mod if hasattr(model, '_orig_mod') else model).state_dict(), Path(args.model_path))
                     save_resume_state(args.checkpoint_path, model, optimizer, epoch,
-                                      seen_chunks, global_step, best_val_loss, args)
+                                      seen_chunks, global_step, best_val_loss, args, scaler)
                     print(f"💾 Checkpoint saved at chunk {chunk_idx}")
                     sys.stdout.flush()
 
@@ -792,17 +929,23 @@ def main():
             )
             if metrics['loss'] < best_val_loss:
                 best_val_loss = metrics['loss']
-                torch.save(model.state_dict(), best_model_path)
+                atomic_torch_save((model._orig_mod if hasattr(model, '_orig_mod') else model).state_dict(), Path(best_model_path))
                 print(f"🏆 New best validation loss — saved {best_model_path}")
             sys.stdout.flush()
 
         # Save after each epoch
-        torch.save(model.state_dict(), args.model_path)
+        atomic_torch_save((model._orig_mod if hasattr(model, '_orig_mod') else model).state_dict(), Path(args.model_path))
         save_resume_state(args.checkpoint_path, model, optimizer, epoch + 1, 0,
-                          global_step, best_val_loss, args)
+                          global_step, best_val_loss, args, scaler)
         print(f"💾 Model saved to {args.model_path}")
         sys.stdout.flush()
         resume_chunks = 0
+
+    if not args.no_promotion_match:
+        from archive_promotion import evaluate_and_promote
+        selected = best_model_path if best_val_loss < float('inf') else args.model_path
+        evaluate_and_promote(selected, args.champion_path,
+                             args.promotion_simulations, args.promotion_max_plies, args.seed)
 
     print(f"✅ Training complete! Model saved to '{args.model_path}'")
     if best_val_loss < float('inf'):

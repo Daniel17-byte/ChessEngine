@@ -431,6 +431,7 @@ def main():
     parser.add_argument('--value-weight', type=float, default=1.0, help='Weight of the value loss')
     parser.add_argument('--grad-clip', type=float, default=1.0, help='Gradient norm clip; <=0 disables')
     parser.add_argument('--buffer-size', type=int, default=100_000, help='Replay buffer positions')
+    parser.add_argument('--buffer-path', default='replay_buffer.pt', help='File to persist replay buffer across runs')
     parser.add_argument('--passes-per-epoch', type=int, default=1, help='Passes over the replay buffer per epoch')
     parser.add_argument('--temp-moves', type=int, default=20, help='Plies sampled at temperature 1 before going greedy')
     parser.add_argument('--max-plies', type=int, default=200, help='Ply cap per game')
@@ -509,6 +510,14 @@ def main():
 
     optimizer = torch.optim.Adam(candidate.parameters(), lr=args.lr, weight_decay=1e-5)
     buffer = deque(maxlen=args.buffer_size)
+    if args.buffer_path and os.path.exists(args.buffer_path):
+        try:
+            saved_samples = torch.load(args.buffer_path, weights_only=False)
+            buffer.extend(saved_samples[-args.buffer_size:])
+            emit(status="buffer_loaded", path=args.buffer_path, samples=len(buffer))
+        except Exception as exc:
+            emit(warning=f"could not load buffer from {args.buffer_path}: {exc}")
+
     game = TrainingGame()
     all_stats = Counter()
     promotions = 0
@@ -605,6 +614,9 @@ def main():
                 champion.load_state_dict(candidate.state_dict())
                 promotions += 1
                 emit(status="model_saved", epoch=epoch + 1, reason="gating_disabled")
+
+            if args.buffer_path:
+               atomic_torch_save(list(buffer), Path(args.buffer_path))
 
     duration = time.perf_counter() - start_perf
     total_games = sum(all_stats.values())
