@@ -161,3 +161,38 @@ după evaluare. O evaluare întreruptă se reia de la ultimul checkpoint de trai
 o rulare deja terminată nu repetă evaluările. Evaluarea păstrează starea aleatoare
 a antrenării. Procesele deja pornite trebuie relansate cu aceeași comandă și
 `--resume` pentru a încărca acest comportament.
+
+### Stockfish: etichete policy + value și reluare
+
+Precomputarea produce acum mutarea și evaluarea poziției din perspectiva celui
+la mutare. Valoarea este `tanh(centipawns / 400)`, un target de distilare, nu o
+probabilitate calibrată de victorie. Etichetele vechi FEN→mutare sunt acceptate;
+pozițiile fără value nu primesc un target artificial de remiză.
+
+```bash
+./venv/bin/python precompute_stockfish.py --time-limit 0.1 --threads 4 --resume
+./venv/bin/python stockfish_trainer.py --epochs 10 --device cpu --threads 4 \
+  --batch-size 256 --val-fraction 0.1 \
+  --model-path checkpoints/stockfish_candidate.pth
+```
+
+Precomputarea se salvează atomic la intervale și la întrerupere. `--resume`
+completează etichetele vechi cu evaluări; analizele eșuate sunt reîncercate.
+Trainerul necesită fișierul precomputat și nu mai apelează Stockfish în fiecare
+epocă. Cache-ul de codări este limitat la 4096 poziții compacte.
+
+Validarea grupează pozițiile cu aceleași patru câmpuri FEN într-un singur split,
+indiferent de contoarele de mutări. Fișierul FEN nu conține identitatea partidei,
+deci acest split nu garantează separarea pozițiilor înrudite din aceeași partidă.
+Pe seturi foarte mici se poate folosi `--val-fraction 0` pentru teste tehnice.
+
+Modelul final este salvat în calea specificată, cel mai bun pe validare în
+`stockfish_candidate_best.pth`, iar starea de reluare în
+`stockfish_candidate.resume.pt`. Repetați comanda de training cu `--resume`
+pentru reluare de la ultima epocă terminată. Datasetul, mapping-ul și parametrii
+relevanți sunt verificați; optimizatorul, scheduler-ul și ordinea batch-urilor sunt
+restaurate. Acest trainer nu promovează automat modelul peste `danibot.pth`.
+
+CSV validează acum parametrii CLI înaintea încărcării datelor, iar oprirea
+prefetch-ului închide producătorul fără a citi restul arhivei. Formatele CSV și
+checkpoint-urile existente rămân compatibile.

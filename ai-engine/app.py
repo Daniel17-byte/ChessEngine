@@ -182,12 +182,17 @@ def synchronized_game(handler):
 
 
 def game_history(game):
-    board = game.board.root()
+    from move_quality import review
+    snapshot = game.board.copy()
+    board = snapshot.root()
     moves = []
-    for move in game.board.move_stack:
-        moves.append({'uci': move.uci(), 'san': board.san(move),
-                      'color': 'white' if board.turn else 'black'})
+    for move in snapshot.move_stack:
+        entry = {'uci': move.uci(), 'san': board.san(move),
+                 'color': 'white' if board.turn else 'black',
+                 'before_fen': board.fen(), 'quality': review(board, move)}
         board.push(move)
+        entry.update(fen=board.fen(), is_check=board.is_check())
+        moves.append(entry)
     return {'moves': moves, 'last_move': moves[-1]['uci'] if moves else None}
 
 

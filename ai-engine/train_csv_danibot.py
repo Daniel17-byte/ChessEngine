@@ -450,15 +450,28 @@ def prefetch(iterable, depth: int):
 
     q: queue.Queue = queue.Queue(maxsize=depth)
     sentinel = object()
+    cancelled = threading.Event()
+
+    def enqueue(item):
+        while not cancelled.is_set():
+            try:
+                q.put(item, timeout=0.1)
+                return True
+            except queue.Full:
+                pass
+        return False
 
     def worker():
         try:
             for item in iterable:
-                q.put(item)
-        except BaseException as exc:  # surfaced on the consumer thread
-            q.put(exc)
+                if not enqueue(item):
+                    break
+        except BaseException as exc:
+            enqueue(exc)
         finally:
-            q.put(sentinel)
+            if hasattr(iterable, 'close'):
+                iterable.close()
+            enqueue(sentinel)
 
     thread = threading.Thread(target=worker, daemon=True)
     thread.start()
@@ -471,13 +484,8 @@ def prefetch(iterable, depth: int):
                 raise item
             yield item
     finally:
-        # Drain so the worker can exit if the consumer stopped early.
-        while thread.is_alive():
-            try:
-                if q.get(timeout=0.1) is sentinel:
-                    break
-            except queue.Empty:
-                pass
+        cancelled.set()
+        thread.join()
 
 
 def shuffled_chunks(chunk_iter, buffer_chunks: int, rng: random.Random):
@@ -693,7 +701,21 @@ def estimate_total_steps(csv_path: Path, args, batch_size: int) -> int:
 
 
 def main(argv=None) -> None:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    for key in ('epochs', 'chunk_size', 'val_max_rows', 'progress_every_chunks'):
+        if getattr(args, key) < 1:
+            parser.error(f'{key} must be positive')
+    for key in ('batch_size', 'total_steps', 'max_rows'):
+        if getattr(args, key) is not None and getattr(args, key) < 1:
+            parser.error(f'{key} must be positive')
+    for key in ('prefetch', 'shuffle_buffer', 'warmup_steps', 'checkpoint_every_chunks'):
+        if getattr(args, key) < 0:
+            parser.error(f'{key} cannot be negative')
+    if not 0 <= args.val_fraction < 1 or not 0 <= args.label_smoothing < 1:
+        parser.error('val-fraction and label-smoothing must be in [0, 1)')
+    if not 0 <= args.min_lr <= args.lr or args.lr <= 0 or args.value_weight < 0:
+        parser.error('Invalid learning rate or value weight')
 
     if not args.csv.exists():
         print(f"CSV not found: {args.csv}", file=sys.stderr)

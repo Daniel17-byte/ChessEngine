@@ -6,12 +6,41 @@ Run this ONCE, then stockfish_trainer.py uses the cached results.
 Usage:
     python precompute_stockfish.py [--time-limit 0.05] [--input generated_games.json] [--output stockfish_labels.json]
 """
+import math
+import tempfile
+from pathlib import Path
 import os
 import sys
 import json
 import argparse
 import chess
 import chess.engine
+
+
+def save_labels(results, destination):
+    path = Path(destination)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=path.name + '.')
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(results, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def analyse_label(engine, board, time_limit):
+    info = engine.analyse(board, chess.engine.Limit(time=time_limit))
+    move = info['pv'][0]
+    if move not in board.legal_moves:
+        raise ValueError('Stockfish returned an illegal move')
+    score = info['score'].pov(board.turn)
+    cp = score.score(mate_score=100000)
+    return {'move': move.uci(), 'value': math.tanh(cp / 400.),
+            'score_cp': cp, 'depth': info.get('depth'), 'value_pov': 'side_to_move'}
 
 
 def main():
@@ -22,7 +51,11 @@ def main():
     parser.add_argument('--time-limit', type=float, default=0.1, help='Stockfish time per move (seconds)')
     parser.add_argument('--engine-path', default=stockfish_path(), help='Path to Stockfish binary')
     parser.add_argument('--resume', action='store_true', help='Resume from existing partial output')
+    parser.add_argument('--threads', type=int, default=1, help='Stockfish CPU threads')
+    parser.add_argument('--save-every', type=int, default=1000)
     args = parser.parse_args()
+    if args.time_limit <= 0 or args.threads < 1 or args.save_every < 1:
+        parser.error('time-limit, threads and save-every must be positive')
 
     # Load FENs from both sources
     fens = []
@@ -64,6 +97,7 @@ def main():
         sys.exit(1)
 
     engine = chess.engine.SimpleEngine.popen_uci(args.engine_path)
+    engine.configure({"Threads": args.threads})
     print(f"♟️ Stockfish started (time limit: {args.time_limit}s per position)")
 
     total = len(fens)
@@ -73,24 +107,19 @@ def main():
     try:
         for i, fen in enumerate(fens):
             # Skip already computed
-            if fen in results:
+            if isinstance(results.get(fen), dict) and results[fen].get('value') is not None:
                 skipped += 1
                 continue
 
             try:
                 board = chess.Board(fen)
-                if board.is_game_over():
-                    results[fen] = None  # No move for finished games
+                if not board.is_valid() or board.is_game_over():
                     continue
-
-                result = engine.play(board, chess.engine.Limit(time=args.time_limit))
-                if result.move:
-                    results[fen] = result.move.uci()
-                else:
-                    results[fen] = None
-            except Exception as e:
-                results[fen] = None
+                results[fen] = analyse_label(engine, board, args.time_limit)
+            except Exception as exc:
+                # Failed analyses are not cached as labels; resume retries them.
                 errors += 1
+                print(f'Analysis failed at position {i + 1}: {exc}', file=sys.stderr)
 
             # Progress report every 1000
             if (i + 1) % 1000 == 0:
@@ -100,20 +129,21 @@ def main():
                 sys.stdout.flush()
 
             # Save checkpoint every 10000
-            if (i + 1) % 10000 == 0:
-                with open(args.output, 'w') as f:
-                    json.dump(results, f)
+            if (i + 1) % args.save_every == 0:
+                save_labels(results, args.output)
                 print(f"  💾 Checkpoint saved ({len(results)} entries)")
                 sys.stdout.flush()
 
     except KeyboardInterrupt:
         print(f"\n⚠️ Interrupted! Saving progress...")
     finally:
-        engine.quit()
+        try:
+            save_labels(results, args.output)
+        finally:
+            engine.quit()
 
     # Save final results
-    with open(args.output, 'w') as f:
-        json.dump(results, f)
+    save_labels(results, args.output)
 
     valid = sum(1 for v in results.values() if v is not None)
     print(f"\n✅ Done! {valid} valid labels saved to {args.output}")

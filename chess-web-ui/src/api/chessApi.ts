@@ -1,4 +1,4 @@
-export interface MoveEntry { uci: string; san: string; color: "white" | "black" }
+export interface MoveEntry { uci: string; san: string; color: "white" | "black"; before_fen?: string; fen?: string; is_check?: boolean; quality?: { category: "book" | "blunder" | "good" | "brilliant" | "average" | "unavailable"; loss_cp?: number } }
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "/api/game";
 
 export interface GameRequestContext {

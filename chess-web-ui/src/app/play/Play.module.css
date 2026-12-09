@@ -26,3 +26,15 @@
 .empty span { font-size: 90px; color: #b5d885; }
 .empty h2, .empty p { margin: 0; }
 @media (max-width: 850px) { .grid { grid-template-columns: minmax(0, 680px); gap: 16px; } .workspace { padding-top: 8px; } .history { max-height: 200px; } }
+
+.quality { display: block; font-size: .72rem; color: #b7c1ad; line-height: 1.4; }
+.quality[data-quality="blunder"] { color: #ff7777; }
+.quality[data-quality="brilliant"] { color: #52d9d0; }
+.quality[data-quality="good"] { color: #a5d875; }
+.quality[data-quality="book"] { color: #d7bc91; }
+.reviewControls { display: flex; gap: .4rem; margin: .6rem 0; }
+.reviewControls button, .historyMove { color: inherit; background: #373530; border: 1px solid #57534b; border-radius: 5px; padding: .5rem; cursor: pointer; }
+.reviewControls button:disabled { opacity: .4; cursor: default; }
+.historyMove { text-align: left; min-width: 0; }
+.historyMove[aria-pressed="true"] { background: #4c6138; outline: 2px solid #9ebd75; }
+.player { flex-wrap: wrap; }

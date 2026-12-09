@@ -39,15 +39,17 @@ const PROMOTION_PIECES_BLACK = [
     { symbol: "♞", piece: "n", label: "Knight" },
 ];
 
-const ChessBoard: React.FC = () => {
-    const { moves, lastAiMove, fen, makePlayerMove, isLoading, boardFlipped, gameStarted, isCheck, playerColor, isGameOver, connectionLost } = useChess();
-    const lastMove = moves.at(-1)?.uci || lastAiMove;
+const ChessBoard: React.FC<{ reviewPosition?: { fen: string; lastMove?: string; isCheck?: boolean } }> = ({ reviewPosition }) => {
+    const { moves, lastAiMove, fen: liveFen, makePlayerMove, isLoading, boardFlipped, gameStarted, isCheck: liveCheck, playerColor, isGameOver, connectionLost } = useChess();
+    const fen = reviewPosition?.fen ?? liveFen;
+    const isCheck = reviewPosition ? reviewPosition.isCheck : liveCheck;
+    const lastMove = reviewPosition ? reviewPosition.lastMove : moves.at(-1)?.uci || lastAiMove;
     const board = fen ? parseFEN(fen) : Array(8).fill(null).map(() => Array(8).fill(""));
     const [selected, setSelected] = useState<{ row: number; col: number } | null>(null);
     const [dragging, setDragging] = useState<{ row: number; col: number } | null>(null);
     const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
     const [pendingPromotion, setPendingPromotion] = useState<{ from: string; to: string; col: number; isWhite: boolean } | null>(null);
-    const canMove = gameStarted && !isLoading && !isGameOver && !connectionLost &&
+    const canMove = !reviewPosition && gameStarted && !isLoading && !isGameOver && !connectionLost &&
         fen.split(" ")[1] === (playerColor === "white" ? "w" : "b");
     const isOwnPiece = (piece: string) => Boolean(piece) &&
         (piece === piece.toUpperCase()) === (playerColor === "white");
@@ -56,7 +58,7 @@ const ChessBoard: React.FC = () => {
         setDragging(null);
         setDragPos(null);
         setPendingPromotion(null);
-    }, [fen, boardFlipped, gameStarted]);
+    }, [fen, boardFlipped, gameStarted, Boolean(reviewPosition)]);
     const boardRef = useRef<HTMLDivElement>(null);
 
     const getSquareName = (row: number, col: number) => {
@@ -131,7 +133,7 @@ const ChessBoard: React.FC = () => {
     };
 
     const handlePromotionChoice = async (piece: string) => {
-        if (!pendingPromotion) return;
+        if (!pendingPromotion || !canMove) return;
         await makePlayerMove(pendingPromotion.from, pendingPromotion.to, piece);
         setPendingPromotion(null);
         setSelected(null);

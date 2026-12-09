@@ -174,4 +174,7 @@ def test_history_contains_san_and_castling(client):
         session['game'].board.push_uci(move)
     data = client.get('/api/game/get_board?matchId=history').get_json()
     assert data['last_move'] == 'e1g1'
-    assert data['moves'][-1] == {'uci': 'e1g1', 'san': 'O-O', 'color': 'white'}
+    assert {k: data['moves'][-1][k] for k in ('uci', 'san', 'color')} == {'uci': 'e1g1', 'san': 'O-O', 'color': 'white'}
+    assert data['moves'][-1]['fen'] == data['board']
+    assert data['moves'][-1]['before_fen'] == data['moves'][-2]['fen']
+    assert 'category' in data['moves'][-1]['quality']

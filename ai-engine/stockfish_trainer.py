@@ -1,3 +1,6 @@
+import hashlib
+import math
+from functools import lru_cache
 import os
 import json
 import sys
@@ -17,7 +20,7 @@ from train_csv_danibot import atomic_torch_save, choose_device
 # ===== Dataset using pre-computed Stockfish labels =====
 class PrecomputedDataset(Dataset):
     """Fast dataset that loads pre-computed Stockfish labels (no Stockfish at runtime)."""
-    def __init__(self, labels_path="stockfish_labels.json", mapping_path="move_mapping.json"):
+    def __init__(self, labels_path="stockfish_labels.json", mapping_path="move_mapping.json", include_value=False):
         with open(mapping_path) as f:
             self.idx_to_move = json.load(f)
         self.move_to_idx = {uci: i for i, uci in enumerate(self.idx_to_move)}
@@ -28,13 +31,22 @@ class PrecomputedDataset(Dataset):
 
         # Filter: keep only valid (fen → move) pairs
         self.samples = []
-        for fen, move in raw.items():
+        self.values = []
+        self.include_value = include_value
+        for fen, label in raw.items():
+            move = label.get('move') if isinstance(label, dict) else label
+            value = label.get('value') if isinstance(label, dict) else None
+            if isinstance(label, dict) and label.get('value_pov', 'side_to_move') != 'side_to_move':
+                continue
+            if value is not None and (type(value) not in (int, float) or not math.isfinite(value) or not -1 <= value <= 1):
+                continue
             if not isinstance(move, str) or move not in self.move_to_idx:
                 continue
             try:
                 board = chess.Board(fen)
                 if board.is_valid() and chess.Move.from_uci(move) in board.legal_moves:
                     self.samples.append((fen, move))
+                    self.values.append(float(value) if value is not None else float("nan"))
             except ValueError:
                 continue
         if not self.samples:
@@ -44,11 +56,16 @@ class PrecomputedDataset(Dataset):
     def __len__(self):
         return len(self.samples)
 
+    @lru_cache(maxsize=4096)
+    def encoded(self, idx):
+        return encode_board(chess.Board(self.samples[idx][0])).to(torch.uint8)
+
     def __getitem__(self, idx):
-        fen, move_uci = self.samples[idx]
-        board = chess.Board(fen)
-        board_tensor = encode_board(board)  # [18, 8, 8]
-        move_idx = self.move_to_idx[move_uci]
+        move_idx = self.move_to_idx[self.samples[idx][1]]
+        # Bounded compact cache avoids FEN re-parsing for frequently reused positions.
+        board_tensor = self.encoded(idx).float()
+        if self.include_value:
+            return board_tensor, move_idx, self.values[idx]
         return board_tensor, move_idx
 
 
@@ -115,111 +132,112 @@ def load_fens_from_files(filepath="generated_games.json"):
     return []
 
 
-# ===== Main entry point =====
-if __name__ == '__main__':
-    import chess.engine
+def split_indices(dataset, fraction, seed):
+    """Keep identical board states in one split, irrespective of FEN counters."""
+    train, val = [], []
+    for i, (fen, _) in enumerate(dataset.samples):
+        key = ' '.join(chess.Board(fen).fen().split()[:4])
+        bucket = int(hashlib.sha256(f'{seed}:{key}'.encode()).hexdigest()[:8], 16) / 2**32
+        (val if bucket < fraction else train).append(i)
+    if not train or (fraction > 0 and not val):
+        raise ValueError('Empty training/validation split; use more labels or --val-fraction 0 for a smoke test')
+    return train, val
+
+
+def training_loss(model, x, y, values, criterion, value_weight):
+    logits, predicted = model(x)
+    loss = criterion(logits, y)
+    observed = torch.isfinite(values)
+    if observed.any() and value_weight:
+        loss = loss + value_weight * nn.functional.mse_loss(predicted.squeeze(-1)[observed], values[observed])
+    return loss, logits
+
+
+def main(argv=None):
     import argparse
-
-    parser = argparse.ArgumentParser(description='Stockfish Trainer')
-    parser.add_argument("--model-path", default="danibot.pth")
-    parser.add_argument("--labels-path", default="stockfish_labels.json")
-    parser.add_argument("--device", choices=("auto", "cpu", "mps", "cuda"), default="auto")
-    parser.add_argument('--epochs', type=int, default=5, help='Number of training epochs')
-    parser.add_argument('--batch-size', type=int, default=512, help='Batch size')
-    parser.add_argument('--lr', type=float, default=1e-3, help='Learning rate')
-    args = parser.parse_args()
-
-    # ===== Parameters =====
-    batch_size = args.batch_size
-    epochs = args.epochs
-    lr = args.lr
-    engine_path = stockfish_path()
-    model_path = args.model_path
-    labels_path = args.labels_path
-
-    # ===== Choose dataset: pre-computed (fast) or live (slow) =====
-    if os.path.exists(labels_path):
-        print("🚀 Using pre-computed Stockfish labels (FAST mode)")
-        dataset = PrecomputedDataset(labels_path=labels_path)
-    else:
-        print("🐌 Pre-computed labels not found. Using live Stockfish (SLOW mode)")
-        print("   Run 'python precompute_stockfish.py' first for 10-50x faster training!")
-        fens = load_fens_from_files("generated_games.json")
-        if len(fens) == 0:
-            raise ValueError("generated_games.json is empty or does not exist!")
-        dataset = LiveStockfishDataset(fens, engine_path=engine_path)
-
-    dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=True, num_workers=0, pin_memory=True)
-
-    # ===== Model, loss, optimizer =====
-    n_moves = dataset.n_moves
+    from torch.utils.data import Subset
+    parser = argparse.ArgumentParser(description='Stockfish policy/value distillation')
+    parser.add_argument('--model-path', default='checkpoints/stockfish_candidate.pth')
+    parser.add_argument('--labels-path', default='stockfish_labels.json')
+    parser.add_argument('--device', choices=('auto', 'cpu', 'mps', 'cuda'), default='auto')
+    parser.add_argument('--epochs', type=int, default=5)
+    parser.add_argument('--batch-size', type=int, default=256)
+    parser.add_argument('--lr', type=float, default=0.0003)
+    parser.add_argument('--value-weight', type=float, default=1.)
+    parser.add_argument('--val-fraction', type=float, default=.1)
+    parser.add_argument('--seed', type=int, default=1234)
+    parser.add_argument('--threads', type=int, default=min(4, os.cpu_count() or 1))
+    parser.add_argument('--resume', action='store_true')
+    args = parser.parse_args(argv)
+    if min(args.epochs, args.batch_size, args.threads) < 1 or args.lr <= 0 or args.value_weight < 0 or not 0 <= args.val_fraction < 1:
+        parser.error('Invalid training parameters')
+    if not Path(args.labels_path).is_file():
+        parser.error('Precompute labels first: python precompute_stockfish.py (live generation is no longer repeated every epoch)')
+    torch.manual_seed(args.seed)
+    torch.set_num_threads(args.threads)
+    dataset = PrecomputedDataset(args.labels_path, include_value=True)
+    train, val = split_indices(dataset, args.val_fraction, args.seed)
     device = choose_device(args.device)
-    print(f"Device: {device}, possible moves: {n_moves}, samples: {len(dataset)}, batches/epoch: {len(dataloader)}")
-
-    model = ChessNet(n_moves).to(device)
-    optimizer = optim.Adam(model.parameters(), lr=lr)
-    scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-5)
+    generator = torch.Generator().manual_seed(args.seed)
+    loader = DataLoader(Subset(dataset, train), batch_size=args.batch_size, shuffle=True,
+                        generator=generator, pin_memory=device.type == 'cuda')
+    validation = DataLoader(Subset(dataset, val), batch_size=args.batch_size)
+    model = ChessNet(dataset.n_moves).to(device)
+    optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-5)
+    scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs, eta_min=min(1e-5,args.lr))
     criterion = nn.CrossEntropyLoss()
-
-    # ===== Load existing model if available =====
-    if os.path.exists(model_path):
-        try:
-            model.load_state_dict(torch.load(model_path, map_location=device))
-            print("✅ Existing model loaded, continuing training.")
-        except (RuntimeError, KeyError) as e:
-            print(f"⚠️ Could not load old model: {e}")
-            print("Architecture changed — training from scratch.")
-
-    # ===== Training =====
-    for epoch in range(epochs):
-        model.train()
-        total_loss = 0
-        correct = 0
-        total_samples = 0
-
-        print(f"===== EPOCH {epoch+1}/{epochs} =====")
-        sys.stdout.flush()
-
-        for i, (X, y) in enumerate(dataloader):
-            X, y = X.to(device), y.to(device)
-
-            optimizer.zero_grad()
-            outputs = model(X)
-            outputs = outputs[0] if isinstance(outputs, tuple) else outputs
-            loss = criterion(outputs, y)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+    output = Path(args.model_path)
+    checkpoint = output.with_suffix('.resume.pt')
+    contract = {'labels': hashlib.sha256(Path(args.labels_path).read_bytes()).hexdigest(),
+                'mapping': hashlib.sha256(Path('move_mapping.json').read_bytes()).hexdigest(),
+                **{k: vars(args)[k] for k in ('epochs','batch_size','lr','value_weight','val_fraction','seed')}}
+    start, best = 0, float('inf')
+    if args.resume:
+        state = torch.load(checkpoint, map_location='cpu', weights_only=False)
+        if state['contract'] != contract:
+            raise ValueError('Resume settings/dataset differ from checkpoint')
+        model.load_state_dict(state['model']); optimizer.load_state_dict(state['optimizer'])
+        scheduler.load_state_dict(state['scheduler']); generator.set_state(state['shuffle_rng'])
+        torch.set_rng_state(state['torch_rng'])
+        start, best = state['epoch'], state['best']
+    elif output.exists():
+        model.load_state_dict(torch.load(output, map_location='cpu', weights_only=True))
+    print(f'Device: {device}; training: {len(train)}; validation: {len(val)}; value labels: {sum(math.isfinite(v) for v in dataset.values)}', flush=True)
+    for epoch in range(start, args.epochs):
+        model.train(); total = count = correct = 0
+        print(f'Epoch {epoch+1}/{args.epochs}', flush=True)
+        for batch, (x, y, value) in enumerate(loader, 1):
+            x, y, value = x.to(device), y.to(device), value.to(device, dtype=torch.float32)
+            optimizer.zero_grad(set_to_none=True)
+            loss, logits = training_loss(model, x, y, value, criterion, args.value_weight)
+            if not torch.isfinite(loss):
+                raise ValueError('Non-finite training loss; checkpoint not replaced')
+            loss.backward(); torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
             optimizer.step()
-
-            total_loss += loss.item()
-            total_samples += X.size(0)
-
-            # Accuracy tracking
-            _, predicted = outputs.max(1)
-            correct += predicted.eq(y).sum().item()
-
-            if (i + 1) % 10 == 0 or (i + 1) == len(dataloader):
-                acc = 100.0 * correct / total_samples
-                avg_loss = total_loss / (i + 1)
-                print(
-                    f"Batch {i+1}/{len(dataloader)} | "
-                    f"Loss: {loss.item():.4f} | "
-                    f"Avg Loss: {avg_loss:.4f} | "
-                    f"Acc: {acc:.1f}% | "
-                    f"FEN processed: {total_samples}"
-                )
-                sys.stdout.flush()
-
+            total += loss.item() * len(x); count += len(x)
+            correct += logits.argmax(1).eq(y).sum().item()
+            if batch % 10 == 0 or batch == len(loader):
+                print(f'Batch {batch}/{len(loader)} | Avg Loss: {total/count:.4f} | Acc: {100*correct/count:.1f}% | FEN processed: {count}', flush=True)
+        model.eval(); val_loss = val_rows = val_correct = 0
+        with torch.no_grad():
+            for x, y, value in validation:
+                x, y, value = x.to(device), y.to(device), value.to(device, dtype=torch.float32)
+                loss, logits = training_loss(model, x, y, value, criterion, args.value_weight)
+                val_loss += loss.item() * len(x); val_rows += len(x)
+                val_correct += logits.argmax(1).eq(y).sum().item()
+        if val_rows and val_loss / val_rows < best:
+            best = val_loss / val_rows
+            atomic_torch_save(model.state_dict(), output.with_name(output.stem + '_best' + output.suffix))
         scheduler.step()
-        avg_loss = total_loss / len(dataloader)
-        acc = 100.0 * correct / total_samples
-        print(f"Epoch {epoch+1}/{epochs} - Avg Loss: {avg_loss:.4f} - Accuracy: {acc:.1f}%\n")
-        sys.stdout.flush()
+        atomic_torch_save(model.state_dict(), output)
+        atomic_torch_save(dict(contract=contract, model=model.state_dict(), optimizer=optimizer.state_dict(),
+            scheduler=scheduler.state_dict(), shuffle_rng=generator.get_state(), torch_rng=torch.get_rng_state(),
+            epoch=epoch+1, best=best), checkpoint)
+        print(f'Epoch {epoch+1}/{args.epochs} - Avg Loss: {total/count:.4f} - Accuracy: {100*correct/count:.1f}%', flush=True)
+        print(json.dumps(dict(epoch=epoch+1, loss=total/count, accuracy=correct/count,
+            validation_loss=val_loss/val_rows if val_rows else None,
+            validation_accuracy=val_correct/val_rows if val_rows else None)), flush=True)
 
-        # Save after each epoch
-        atomic_torch_save(model.state_dict(), Path(model_path))
-        print(f"💾 Model saved after epoch {epoch+1}")
-        sys.stdout.flush()
 
-    print(f"✅ Training complete! Model saved to '{model_path}'")
-    sys.stdout.flush()
+if __name__ == '__main__':
+    main()

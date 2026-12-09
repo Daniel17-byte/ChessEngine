@@ -115,3 +115,17 @@ inferența ChessAI; nu schimbă configurarea antrenorului CSV. Valoarea implicit
 UI folosește implicit `/api/...` pe aceeași origine, către gateway prin proxy-ul
 Docker. Socket.IO folosește tot aceeași origine publică. Instrucțiuni de pornire,
 porturi și verificare: [deploy/README.md](../deploy/README.md).
+
+### Move review and history
+
+The play screen shows each side's latest move grade and grades in the clickable
+move list. History buttons show the initial position, previous/next ply, or live
+play; historical positions are read-only and use the recorded FEN/check state.
+
+Grades are local estimates, not Chess.com classifications. A small explicit
+opening repertoire supplies book moves. Other moves use equal, bounded Stockfish
+analysis before/after the move: losses up to 50 centipawns are good, 51–199 are
+average, and 200+ are blunders. Brilliant is a conservative heuristic for a
+uniquely strong move offering valuable material, with at most 15 centipawns lost;
+it is not a proof of a sound sacrifice. Missing/failed analysis is shown as
+unavailable. Results are cached; fresh analysis adds latency to move responses.
