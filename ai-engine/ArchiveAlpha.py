@@ -524,7 +524,7 @@ def main():
     p.add_argument('--device', choices=['auto', 'cpu', 'mps', 'cuda'], default='auto')
     p.add_argument('--threads', type=int, default=min(4, os.cpu_count() or 1))
     p.add_argument('--min-elo', type=int, default=0, help='Minimum rating of BOTH players; unrated games excluded when >0')
-    p.add_argument('--no-promotion-match', action='store_true', help='Skip final 50-game evaluation/promotion')
+    p.add_argument('--no-promotion-match', action='store_true', help='Skip the 50-game evaluation/promotion after each epoch')
     p.add_argument('--champion-path', default='danibot.pth')
     p.add_argument('--promotion-simulations', type=int, default=64)
     p.add_argument('--promotion-max-plies', type=int, default=400)
@@ -935,17 +935,18 @@ def main():
 
         # Save after each epoch
         atomic_torch_save((model._orig_mod if hasattr(model, '_orig_mod') else model).state_dict(), Path(args.model_path))
+        # Commit the next epoch only after evaluation has finished. An interrupted
+        # match resumes from the latest training checkpoint and retries evaluation.
+        if not args.no_promotion_match:
+            from archive_promotion import evaluate_and_promote
+            evaluate_and_promote(args.model_path, args.champion_path,
+                                 args.promotion_simulations, args.promotion_max_plies,
+                                 args.seed + epoch, epoch=epoch + 1)
         save_resume_state(args.checkpoint_path, model, optimizer, epoch + 1, 0,
                           global_step, best_val_loss, args, scaler)
         print(f"💾 Model saved to {args.model_path}")
         sys.stdout.flush()
         resume_chunks = 0
-
-    if not args.no_promotion_match:
-        from archive_promotion import evaluate_and_promote
-        selected = best_model_path if best_val_loss < float('inf') else args.model_path
-        evaluate_and_promote(selected, args.champion_path,
-                             args.promotion_simulations, args.promotion_max_plies, args.seed)
 
     print(f"✅ Training complete! Model saved to '{args.model_path}'")
     if best_val_loss < float('inf'):

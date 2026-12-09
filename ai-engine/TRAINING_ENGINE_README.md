@@ -135,19 +135,20 @@ Aceste variante necesită validare pe runtime-ul acceleratorului folosit; în Do
 pe Mac se utilizează CPU. `--threads` controlează PyTorch, iar `--prefetch` numărul
 de chunk-uri pregătite în avans, nu numărul de procese de antrenare.
 
-### Promovare ArchiveAlpha după antrenare
+### Promovare ArchiveAlpha după fiecare epocă
 
-La final, ArchiveAlpha evaluează automat modelul `_best.pth` (sau modelul final
-când validarea este dezactivată) contra `danibot.pth`, în **50 de partide**.
+După fiecare epocă, ArchiveAlpha evaluează modelul candidat al epocii curente
+contra versiunii curente din `danibot.pth`, în **50 de partide**. Modelul `_best.pth`
+rămâne o selecție separată după validare.
 Fiecare model joacă 25 de partide cu fiecare culoare, cu deschideri pereche și
 același buget MCTS: implicit 64 de simulări/mutare, maximum 400 de semimutări.
-Doar **minimum 38 de victorii din 50** permite înlocuirea: remizele și partidele
+Doar **minimum 30 de victorii din 50** permite înlocuirea: remizele și partidele
 oprite la limită nu contează ca victorii și nu reduc numitorul de 50.
 
 La promovare se păstrează o copie `danibot.before_archive_<hash>.pth`, apoi
 `danibot.pth` este înlocuit atomic. Dacă fișierul adversarului s-a modificat în
 timpul evaluării, promovarea este refuzată. Rezultatul este scris lângă candidatul
-evaluat în fișierul `.promotion.json`. Modelele deja încărcate de un backend în
+evaluat în fișierul `.epoch-N.promotion.json`. Modelele deja încărcate de un backend în
 execuție nu sunt reîncărcate de acest script; registrul de modele al aplicației
 poate selecta separat un snapshot activ.
 
@@ -155,5 +156,8 @@ Comanda de 2350+ de mai sus include automat acest pas. Opțiuni:
 `--champion-path danibot.pth --promotion-simulations 64 --promotion-max-plies 400`.
 `--no-promotion-match` îl dezactivează pentru teste sau antrenări fără promovare.
 Ieșirile de training/checkpoint trebuie să fie distincte de campion pentru a nu-l
-suprascrie înainte de evaluare. Rularea din nou a unei comenzi deja terminate
-reia evaluarea finală; nu sunt pornite alte epoci dacă checkpoint-ul le-a terminat.
+suprascrie înainte de evaluare. Checkpoint-ul marchează epoca drept terminată
+după evaluare. O evaluare întreruptă se reia de la ultimul checkpoint de training;
+o rulare deja terminată nu repetă evaluările. Evaluarea păstrează starea aleatoare
+a antrenării. Procesele deja pornite trebuie relansate cu aceeași comandă și
+`--resume` pentru a încărca acest comportament.

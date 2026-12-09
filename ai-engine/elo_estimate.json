@@ -5,35 +5,41 @@
   "results": {
     "0": {
       "wins": 3,
-      "draws": 2,
-      "losses": 5,
-      "win_rate": 0.4
+      "draws": 1,
+      "losses": 6,
+      "win_rate": 0.35
     },
     "1": {
-      "wins": 4,
-      "draws": 0,
-      "losses": 6,
-      "win_rate": 0.4
+      "wins": 2,
+      "draws": 3,
+      "losses": 5,
+      "win_rate": 0.35
     },
     "2": {
-      "wins": 1,
-      "draws": 2,
-      "losses": 7,
+      "wins": 2,
+      "draws": 0,
+      "losses": 8,
       "win_rate": 0.2
     },
     "3": {
-      "wins": 3,
+      "wins": 1,
       "draws": 0,
-      "losses": 7,
-      "win_rate": 0.3
+      "losses": 9,
+      "win_rate": 0.1
     },
     "4": {
-      "wins": 1,
+      "wins": 0,
       "draws": 1,
-      "losses": 8,
-      "win_rate": 0.15
+      "losses": 9,
+      "win_rate": 0.05
     },
     "5": {
+      "wins": 1,
+      "draws": 0,
+      "losses": 9,
+      "win_rate": 0.1
+    },
+    "6": {
       "wins": 0,
       "draws": 0,
       "losses": 10,
