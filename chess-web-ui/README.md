@@ -116,6 +116,25 @@ UI folosește implicit `/api/...` pe aceeași origine, către gateway prin proxy
 Docker. Socket.IO folosește tot aceeași origine publică. Instrucțiuni de pornire,
 porturi și verificare: [deploy/README.md](../deploy/README.md).
 
+### Puzzle-uri, spectatori și guest
+
+`/play` permite jocul fără cont; identitatea guest se păstrează în browser,
+inclusiv pe HTTP în LAN. Rezultatele guest nu se trimit către statisticile unui cont.
+Profilul și statisticile personale necesită autentificare.
+
+`/puzzles` citește aleator poziții din `ai-engine/training-data/lichess_db_puzzle.csv`,
+fără a încărca întregul CSV în memorie. Poți filtra ratingul, cere un indiciu și
+rezolva continuarea; adversarul răspunde automat. Sesiunea expiră după o oră.
+Validarea urmărește linia soluției din CSV, nu analizează alternative echivalente.
+
+`/watch` afișează partidele PvP active și permite pornirea Danibot–Stockfish cu
+nivel selectabil 800–3200. Nivelurile acceptate de motor folosesc UCI Elo;
+în afara intervalului nativ, eticheta `~` indică o aproximare prin Skill Level.
+Tabla de spectator este doar pentru vizionare. Creatorul poate opri partida AI.
+Se pot rula maximum două transmisiuni AI simultan, fiecare limitată la 15 minute
+sau 240 de semimutări. Sesiunile sunt în memorie și dispar la repornirea API-ului.
+Toate cererile UI folosesc `/api/game/...` prin proxy-ul către gateway.
+
 ### Move review and history
 
 The play screen shows each side's latest move grade and grades in the clickable

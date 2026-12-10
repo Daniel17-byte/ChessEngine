@@ -83,6 +83,7 @@ export default function LoginPage() {
                 </form>
 
                 <div className={styles.footer}>
+                    <p><Link href="/play" className={styles.link}>Joacă fără cont →</Link></p>
                     <p>
                         Don't have an account?{" "}
                         <Link href="/register" className={styles.link}>

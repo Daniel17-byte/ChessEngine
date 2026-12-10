@@ -407,6 +407,10 @@ def ai_reply():
                     'is_insufficient_material': game.board.is_insufficient_material()})
 
 
+from study_routes import register_study_routes
+register_study_routes(app, lambda: game_sessions, session_lock)
+
+
 @app.route('/api/game/reset', methods=['POST'])
 @synchronized_game
 def reset():

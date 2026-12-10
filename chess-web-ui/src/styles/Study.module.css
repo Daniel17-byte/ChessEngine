@@ -1,0 +1,23 @@
+.page { max-width:1100px; margin:auto; padding:24px; color:#eeece7; background:#24231f; border-radius:12px; min-height:70vh; }
+.page h1 { font-size:2rem; margin-bottom:8px; }
+.page p { color:#bdbbb4; margin:10px 0; }
+.grid { display:grid; grid-template-columns:minmax(0,600px) minmax(240px,1fr); gap:24px; align-items:start; margin-top:24px; }
+.panel { background:#292722; border:1px solid #444039; border-radius:12px; padding:20px; }
+.controls { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin:16px 0; }
+.page button:not(.square), .page select, .page input { background:#403c34; border:1px solid #696353; border-radius:6px; color:#fff; padding:10px 14px; }
+.page button:not(.square) { cursor:pointer; }
+.page button:disabled { opacity:.5; cursor:default; }
+.page input { width:95px; }
+.page .primary { background:#739944; border-color:#90b461; }
+.board { display:grid; grid-template-columns:repeat(8,1fr); width:100%; aspect-ratio:1; border-radius:6px; overflow:hidden; }
+.square { position:relative; border:0; display:flex; align-items:center; justify-content:center; font-size:clamp(22px,6vw,52px); aspect-ratio:1; cursor:pointer; padding:0; }
+.board .square:disabled { opacity:1; cursor:default; }
+.square small { position:absolute; bottom:1px; left:3px; font-size:10px; color:#222a; }
+.light { background:#ebecd0; }.dark { background:#779556; }.last { background:#c3ca60; }
+.square[aria-pressed=true] { box-shadow:inset 0 0 0 5px #edbd43; }
+.white { color:#fff; text-shadow:1px 1px 1px #222,-1px -1px 1px #222; }.black { color:#222; text-shadow:0 1px 1px #eee; }
+.promotion { display:block; margin-top:12px; }.promotion select { margin-left:12px; }
+.error { color:#ff9890!important; }.success { color:#b8df80!important; }
+.list { display:flex; flex-direction:column; gap:8px; }.list button { text-align:left; }.list button[aria-pressed=true] { border-color:#b8df80; }
+.moves { display:flex; flex-wrap:wrap; gap:8px; max-height:220px; overflow:auto; margin-top:16px; }
+@media(max-width:760px){.grid{grid-template-columns:1fr}.page{padding:12px}.square{font-size:clamp(22px,8vw,48px)}}

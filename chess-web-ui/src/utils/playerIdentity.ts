@@ -1,3 +1,5 @@
+let memoryGuestId: string | undefined;
+
 export const getPlayerIdentity = (): { playerId: string; playerName: string } => {
     try {
         const stored = sessionStorage.getItem("user");
@@ -11,8 +13,16 @@ export const getPlayerIdentity = (): { playerId: string; playerName: string } =>
     }
 
     const key = "guest_matchmaking_player_id";
-    const existing = localStorage.getItem(key);
-    const playerId = existing || `guest-${crypto.randomUUID()}`;
-    if (!existing) localStorage.setItem(key, playerId);
-    return { playerId, playerName: playerId };
+    let existing: string | null = null;
+    try { existing = localStorage.getItem(key); } catch { /* Storage may be disabled. */ }
+    // getRandomValues also works on plain HTTP LAN origins, unlike randomUUID.
+    const playerId = existing || memoryGuestId || `guest-${crypto.randomUUID?.() || Array.from(
+        crypto.getRandomValues(new Uint8Array(16)),
+        byte => byte.toString(16).padStart(2, '0'),
+    ).join('')}`;
+    memoryGuestId = playerId;
+    if (!existing) {
+        try { localStorage.setItem(key, playerId); } catch { /* Keep this tab's identity. */ }
+    }
+    return { playerId, playerName: `Guest ${playerId.slice(-6)}` };
 };

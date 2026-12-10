@@ -104,7 +104,7 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     const recordGameResult = useCallback(async (result: GameResult) => {
         const userId = getUserId();
-        if (!userId || !result) return;
+        if (!userId || !result || userId.startsWith("guest-")) return;
         try {
             if (result === "win") await recordWin(userId);
             else if (result === "loss") await recordLoss(userId);
@@ -134,7 +134,7 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const makePlayerMove = async (from: string, to: string, promotion?: string): Promise<boolean> => {
         if (requestInFlight.current || isLoading || !gameStarted || isGameOver) return false;
         const move = from + to + (promotion || "");
-        const playerId = gameType === GameType.PVP ? getPlayerIdentity().playerId : getUserId();
+        const playerId = getPlayerIdentity().playerId;
 
         requestInFlight.current = true;
 
