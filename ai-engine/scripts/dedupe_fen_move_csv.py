@@ -1,45 +1,25 @@
 #!/usr/bin/env python3
-"""Deduplicate a FEN/Move CSV while preserving first-seen order.
-
-Default behavior keeps unique (FEN, Move) pairs.
-If you really want literal unique move strings only, use --dedupe-by move.
-
-Examples:
-  python scripts/dedupe_fen_move_csv.py
-  python scripts/dedupe_fen_move_csv.py --in-place --backup
-  python scripts/dedupe_fen_move_csv.py --dedupe-by move --in-place --backup
-"""
+"""Deduplicate a FEN/Move CSV with low RAM usage using 64-bit blake2b hashes."""
 
 from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import shutil
 import sys
+import time
 from pathlib import Path
-from typing import Iterable, Optional, Tuple
+from typing import Iterable, Optional
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-
-
-def detect_default_input_csv() -> Path:
-    candidates = [
-        PROJECT_ROOT / "lichess_2200plus_fen_move.csv",
-        PROJECT_ROOT / "lichess_2500plus_fen_move.csv",
-    ]
-    for candidate in candidates:
-        if candidate.exists():
-            return candidate
-    return candidates[0]
-
-
-DEFAULT_INPUT_CSV = detect_default_input_csv()
+DEFAULT_INPUT_CSV = PROJECT_ROOT / "lichess_2500plus_fen_move.csv"
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Keep only unique rows from a FEN/Move CSV."
+        description="Keep only unique rows from a FEN/Move CSV (low-memory version)."
     )
     parser.add_argument(
         "--input-csv",
@@ -72,7 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--progress-every",
         type=int,
-        default=100000,
+        default=500_000,
         help="Print progress every N scanned rows (0 disables progress output).",
     )
     parser.add_argument(
@@ -87,66 +67,66 @@ def default_output_path(input_csv: Path) -> Path:
     return input_csv.with_name(f"{input_csv.stem}_unique{input_csv.suffix}")
 
 
-def dedupe_key(row: dict[str, str], mode: str) -> Tuple[str, ...]:
-    fen = row.get("FEN", "")
-    move = row.get("Move", "")
+def hash_key(fen: str, move: str, mode: str) -> int:
+    """Generează un hash întreg de 64 de biți (8 bytes) pentru consum minim de RAM."""
     if mode == "fen":
-        return (fen,)
-    if mode == "move":
-        return (move,)
-    return fen, move
+        payload = fen.encode("utf-8")
+    elif mode == "move":
+        payload = move.encode("utf-8")
+    else:
+        payload = f"{fen}|{move}".encode("utf-8")
+    digest = hashlib.blake2b(payload, digest_size=8).digest()
+    return int.from_bytes(digest, "little")
 
 
-def validate_columns(fieldnames: Optional[Iterable[str]]) -> None:
-    required = {"FEN", "Move"}
-    actual = set(fieldnames or [])
-    if not required.issubset(actual):
-        missing = ", ".join(sorted(required - actual))
-        print(f"Input CSV is missing required columns: {missing}", file=sys.stderr)
+def validate_columns(header: Optional[Iterable[str]]) -> tuple[int, int]:
+    cols = list(header or [])
+    if "FEN" not in cols or "Move" not in cols:
+        print("Input CSV is missing required columns: FEN, Move", file=sys.stderr)
         raise SystemExit(1)
+    return cols.index("FEN"), cols.index("Move")
 
 
 def dedupe_csv(
-    input_csv: Path,
-    output_csv: Path,
-    mode: str,
-    progress_every: int,
-    encoding: str,
+        input_csv: Path,
+        output_csv: Path,
+        mode: str,
+        progress_every: int,
+        encoding: str,
 ) -> tuple[int, int]:
+    start_time = time.time()
     scanned_rows = 0
     kept_rows = 0
-    seen: set[Tuple[str, ...]] = set()
+    seen: set[int] = set()
 
     output_csv.parent.mkdir(parents=True, exist_ok=True)
 
     with input_csv.open("r", newline="", encoding=encoding, errors="replace") as src, output_csv.open(
-        "w", newline="", encoding=encoding
+            "w", newline="", encoding=encoding
     ) as dst:
-        reader = csv.DictReader(src)
-        validate_columns(reader.fieldnames)
-        writer = csv.DictWriter(dst, fieldnames=reader.fieldnames)
-        writer.writeheader()
+        reader = csv.reader(src)
+        header = next(reader, None)
+        fen_idx, move_idx = validate_columns(header)
+
+        writer = csv.writer(dst)
+        writer.writerow(header)
 
         for row in reader:
             scanned_rows += 1
-            key = dedupe_key(row, mode)
-            if key in seen:
-                if progress_every > 0 and scanned_rows % progress_every == 0:
-                    dst.flush()
-                    print(
-                        f"Scanned {scanned_rows} rows | kept {kept_rows} | removed {scanned_rows - kept_rows}",
-                        file=sys.stderr,
-                    )
+            if len(row) <= max(fen_idx, move_idx):
                 continue
 
-            seen.add(key)
-            writer.writerow(row)
-            kept_rows += 1
+            key_hash = hash_key(row[fen_idx], row[move_idx], mode)
+            if key_hash not in seen:
+                seen.add(key_hash)
+                writer.writerow(row)
+                kept_rows += 1
 
             if progress_every > 0 and scanned_rows % progress_every == 0:
-                dst.flush()
+                elapsed = time.time() - start_time
                 print(
-                    f"Scanned {scanned_rows} rows | kept {kept_rows} | removed {scanned_rows - kept_rows}",
+                    f"Scanned {scanned_rows:,} | Kept {kept_rows:,} | "
+                    f"Removed {scanned_rows - kept_rows:,} | {elapsed:.1f}s",
                     file=sys.stderr,
                 )
 
@@ -165,6 +145,7 @@ def main() -> None:
     else:
         output_csv = args.output_csv or default_output_path(args.input_csv)
 
+    t0 = time.time()
     scanned_rows, kept_rows = dedupe_csv(
         input_csv=args.input_csv,
         output_csv=output_csv,
@@ -182,13 +163,14 @@ def main() -> None:
         output_csv.replace(args.input_csv)
         final_output = args.input_csv
 
-    print("Done.")
+    print("-" * 50)
+    print(f"Done in {time.time() - t0:.1f}s!")
     print(f"Input CSV: {args.input_csv}")
     print(f"Output CSV: {final_output}")
     print(f"Dedupe by: {args.dedupe_by}")
-    print(f"Scanned rows: {scanned_rows}")
-    print(f"Kept rows: {kept_rows}")
-    print(f"Removed duplicates: {scanned_rows - kept_rows}")
+    print(f"Scanned rows: {scanned_rows:,}")
+    print(f"Kept rows: {kept_rows:,}")
+    print(f"Removed duplicates: {scanned_rows - kept_rows:,}")
 
 
 if __name__ == "__main__":

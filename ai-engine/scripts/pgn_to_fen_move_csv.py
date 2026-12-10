@@ -1,49 +1,39 @@
 #!/usr/bin/env python3
-"""Export mainline PGN positions to a CSV with columns: FEN, Move, Result.
-
-Each CSV row contains:
-  - FEN: board state before the move
-  - Move: associated move from the PGN mainline
-  - Result: the game's final result ("1-0" / "0-1" / "1/2-1/2"), used as the
-    value-head training target. Use --no-result for the legacy two-column format.
-
-By default the move is written in SAN, because that matches the PGN move text.
-Use --move-format uci if you want machine-friendly moves instead.
-
-Examples:
-  python scripts/pgn_to_fen_move_csv.py
-  python scripts/pgn_to_fen_move_csv.py --max-games 10
-  python scripts/pgn_to_fen_move_csv.py --move-format uci \
-      --output-csv lichess_2500plus_fen_uci.csv
-"""
+"""Export mainline PGN (or .pgn.zst) positions to a CSV with columns: FEN, Move, Result, GameId."""
 
 from __future__ import annotations
 
 import argparse
 import csv
 import hashlib
+import io
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Optional, TextIO
 
 import chess
 import chess.pgn
 
+try:
+    import zstandard as zstd
+except ImportError:
+    zstd = None
+
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_INPUT_PGN = PROJECT_ROOT / "lichess_2350plus.pgn"
-DEFAULT_OUTPUT_CSV = PROJECT_ROOT / "lichess_2350plus_fen_move.csv"
+DEFAULT_INPUT_PGN = PROJECT_ROOT / "lichess_2500plus_no_bullet.pgn.zst"
+DEFAULT_OUTPUT_CSV = PROJECT_ROOT / "lichess_2500plus_fen_move.csv"
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Export FEN + move pairs from a PGN file into CSV."
+        description="Export FEN + move pairs from a PGN or .pgn.zst file into CSV."
     )
     parser.add_argument(
         "--input-pgn",
         type=Path,
         default=DEFAULT_INPUT_PGN,
-        help=f"Input PGN path (default: {DEFAULT_INPUT_PGN})",
+        help=f"Input PGN or .pgn.zst path (default: {DEFAULT_INPUT_PGN})",
     )
     parser.add_argument(
         "--output-csv",
@@ -54,8 +44,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--move-format",
         choices=["san", "uci"],
-        default="san",
-        help="Move format written to CSV: san = PGN-style move, uci = engine-friendly move",
+        default="uci",
+        help="Move format written to CSV: uci (default, fast) or san",
     )
     parser.add_argument(
         "--max-games",
@@ -66,7 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--progress-every",
         type=int,
-        default=100,
+        default=2000,
         help="Print progress every N valid games (0 disables progress output)",
     )
     parser.add_argument(
@@ -84,7 +74,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--skip-unfinished",
         action="store_true",
-        help="Skip games whose Result is not 1-0, 0-1 or 1/2-1/2",
+        default=True,
+        help="Skip games whose Result is not 1-0, 0-1 or 1/2-1/2 (default: True)",
+    )
+    parser.add_argument(
+        "--winner-only",
+        action="store_true",
+        help="Keep only moves made by the winning side (or both sides on a draw)",
+    )
+    parser.add_argument(
+        "--skip-plies",
+        type=int,
+        default=0,
+        help="Skip the first N half-moves (plies) of each game (e.g., 6 or 8)",
     )
     parser.add_argument(
         "--encoding",
@@ -95,6 +97,17 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def open_pgn_stream(path: Path, encoding: str) -> TextIO:
+    if path.suffix == ".zst":
+        if zstd is None:
+            raise RuntimeError("zstandard is required to read .zst files (pip install zstandard)")
+        fh = path.open("rb")
+        dctx = zstd.ZstdDecompressor()
+        reader = dctx.stream_reader(fh)
+        return io.TextIOWrapper(reader, encoding=encoding, errors="replace")
+    return path.open("r", encoding=encoding, errors="replace")
+
+
 def move_to_text(board: chess.Board, move: chess.Move, move_format: str) -> str:
     if move_format == "uci":
         return move.uci()
@@ -102,14 +115,16 @@ def move_to_text(board: chess.Board, move: chess.Move, move_format: str) -> str:
 
 
 def export_fen_moves(
-    input_pgn: Path,
-    output_csv: Path,
-    move_format: str,
-    max_games: Optional[int],
-    progress_every: int,
-    encoding: str,
-    with_result: bool = True,
-    skip_unfinished: bool = False,
+        input_pgn: Path,
+        output_csv: Path,
+        move_format: str,
+        max_games: Optional[int],
+        progress_every: int,
+        encoding: str,
+        with_result: bool = True,
+        skip_unfinished: bool = True,
+        winner_only: bool = False,
+        skip_plies: int = 0,
 ) -> tuple[int, int, int]:
     scanned_games = 0
     written_games = 0
@@ -118,8 +133,8 @@ def export_fen_moves(
 
     output_csv.parent.mkdir(parents=True, exist_ok=True)
 
-    with input_pgn.open("r", encoding=encoding, errors="replace") as pgn_file, output_csv.open(
-        "w", newline="", encoding=encoding
+    with open_pgn_stream(input_pgn, encoding) as pgn_file, output_csv.open(
+            "w", newline="", encoding=encoding
     ) as csv_file:
         writer = csv.writer(csv_file)
         writer.writerow(["FEN", "Move", "Result", "GameId"] if with_result else ["FEN", "Move", "GameId"])
@@ -143,16 +158,34 @@ def export_fen_moves(
                 continue
 
             board = game.board()
-            # Same game keeps its identity across exports and source files.
-            signature = board.fen() + "|" + " ".join(m.uci() for m in game.mainline_moves())
+            moves = list(game.mainline_moves())
+            if len(moves) <= skip_plies:
+                skipped_games += 1
+                continue
+
+            signature = board.fen() + "|" + " ".join(m.uci() for m in moves)
             game_id = hashlib.sha256(signature.encode()).hexdigest()
             game_rows: list[tuple[str, ...]] = []
 
             try:
-                for move in game.mainline_moves():
-                    fen = board.fen()
-                    move_text = move_to_text(board, move, move_format)
-                    game_rows.append((fen, move_text, result, game_id) if with_result else (fen, move_text, game_id))
+                for ply_idx, move in enumerate(moves):
+                    keep_move = True
+
+                    if ply_idx < skip_plies:
+                        keep_move = False
+                    elif winner_only:
+                        if result == "1-0" and board.turn != chess.WHITE:
+                            keep_move = False
+                        elif result == "0-1" and board.turn != chess.BLACK:
+                            keep_move = False
+
+                    if keep_move:
+                        fen = board.fen()
+                        move_text = move_to_text(board, move, move_format)
+                        game_rows.append(
+                            (fen, move_text, result, game_id) if with_result else (fen, move_text, game_id)
+                        )
+
                     board.push(move)
             except Exception as exc:
                 skipped_games += 1
@@ -162,14 +195,15 @@ def export_fen_moves(
                 )
                 continue
 
-            writer.writerows(game_rows)
-            written_games += 1
-            written_rows += len(game_rows)
+            if game_rows:
+                writer.writerows(game_rows)
+                written_games += 1
+                written_rows += len(game_rows)
 
-            if progress_every > 0 and written_games % progress_every == 0:
+            if progress_every > 0 and written_games > 0 and written_games % progress_every == 0:
                 csv_file.flush()
                 print(
-                    f"Processed {scanned_games} games | written {written_games} games | rows {written_rows}",
+                    f"Scanned {scanned_games:,} | Written {written_games:,} games | Rows {written_rows:,}",
                     file=sys.stderr,
                 )
 
@@ -192,16 +226,18 @@ def main() -> None:
         encoding=args.encoding,
         with_result=args.result,
         skip_unfinished=args.skip_unfinished,
+        winner_only=args.winner_only,
+        skip_plies=args.skip_plies,
     )
 
     print("Done.")
     print(f"Input PGN: {args.input_pgn}")
     print(f"Output CSV: {args.output_csv}")
     print(f"Move format: {args.move_format}")
-    print(f"Result column: {args.result}")
-    print(f"Written games: {written_games}")
-    print(f"Written rows: {written_rows}")
-    print(f"Skipped malformed games: {skipped_games}")
+    print(f"Winner only: {args.winner_only} | Skip plies: {args.skip_plies}")
+    print(f"Written games: {written_games:,}")
+    print(f"Written rows: {written_rows:,}")
+    print(f"Skipped games: {skipped_games:,}")
 
 
 if __name__ == "__main__":
