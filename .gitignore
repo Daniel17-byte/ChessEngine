@@ -90,3 +90,4 @@ ai-engine/*.archive.csv
 ai-engine/*.archive.csv.meta.json
 /ai-engine/training-logs/
 /ai-engine/chess-models/
+/ai-engine/lichess_2500plus_no_bullet.pgn.zst

@@ -1,15 +1,6 @@
 """
 ============================================================================
-  DaniBot MCTS — Monte Carlo Tree Search
-============================================================================
-
-MCTS simplu care folosește ChessNet (policy + value) pentru a explora
-linii de joc. Exact ca AlphaZero, dar mai mic/rapid.
-
-Usage în ChessAI:
-    from mcts import MCTS
-    mcts = MCTS(model, device, move_to_idx, idx_to_move, encode_fn)
-    best_move = mcts.search(board, simulations=200)
+  DaniBot Batched MCTS — Monte Carlo Tree Search (Apple Silicon MPS Optimized)
 ============================================================================
 """
 
@@ -17,11 +8,14 @@ import math
 import random
 import numpy as np
 import torch
-import torch.nn.functional as F
 import chess
 
+try:
+    from ArchiveAlpha import HAS_CYTHON_BATCH, cy_encode_board_batch
+except ImportError:
+    HAS_CYTHON_BATCH = False
+    cy_encode_board_batch = None
 
-# ── Dirichlet noise (exploration la root) ─────────────────────────────────
 
 def _add_dirichlet_noise(priors: dict, alpha=0.3, epsilon=0.25):
     """Adaugă noise Dirichlet la root node (AlphaZero-style)."""
@@ -36,21 +30,18 @@ def _add_dirichlet_noise(priors: dict, alpha=0.3, epsilon=0.25):
 
 
 def _terminal_value(board: chess.Board) -> float:
-    """Valoarea unei poziții terminale din perspectiva jucătorului LA MUTARE.
-
-    Dacă e mat, cel la mutare a pierdut => -1. Orice altă terminare e remiză.
-    """
+    """Valoarea unei poziții terminale din perspectiva jucătorului LA MUTARE."""
     if board.is_checkmate():
         return -1.0
     return 0.0
 
 
-# ── MCTS Node ─────────────────────────────────────────────────────────────
-
 class _Node:
-    """Un nod în arborele MCTS."""
-    __slots__ = ('parent', 'move', 'children', 'visit_count', 'total_value',
-                 'prior', 'is_expanded')
+    """Un nod în arborele MCTS (cu suport pentru Virtual Loss la batching)."""
+    __slots__ = (
+        'parent', 'move', 'children', 'visit_count', 'total_value',
+        'virtual_loss', 'prior', 'is_expanded'
+    )
 
     def __init__(self, parent=None, move=None, prior=0.0):
         self.parent = parent
@@ -58,90 +49,79 @@ class _Node:
         self.children = []
         self.visit_count = 0
         self.total_value = 0.0
+        self.virtual_loss = 0
         self.prior = prior
         self.is_expanded = False
 
     @property
     def q_value(self):
-        """Mean value (exploitation)."""
-        if self.visit_count == 0:
+        effective_visits = self.visit_count + self.virtual_loss
+        if effective_visits == 0:
             return 0.0
-        return self.total_value / self.visit_count
+        # Virtual loss penalizează temporar nodurile aflate deja în evaluare în batch-ul curent
+        return (self.total_value - self.virtual_loss) / effective_visits
 
     def ucb_score(self, c_puct=1.5):
-        """Upper Confidence Bound = Q + c_puct * P * sqrt(N_parent) / (1 + N)."""
         if self.parent is None:
             return 0.0
-        exploration = c_puct * self.prior * math.sqrt(self.parent.visit_count) / (1 + self.visit_count)
+        parent_visits = self.parent.visit_count + self.parent.virtual_loss
+        effective_visits = self.visit_count + self.virtual_loss
+        exploration = c_puct * self.prior * math.sqrt(max(parent_visits, 1)) / (1 + effective_visits)
         return self.q_value + exploration
 
     def best_child(self, c_puct=1.5):
-        """Selectează copilul cu cel mai mare UCB score."""
         return max(self.children, key=lambda c: c.ucb_score(c_puct))
 
     def best_move_by_visits(self):
-        """Returnează mutarea cu cele mai multe vizite (mai robust decât Q)."""
         if not self.children:
             return None
         return max(self.children, key=lambda c: c.visit_count).move
 
 
-# ── MCTS Engine ───────────────────────────────────────────────────────────
-
 class MCTS:
     """
-    Monte Carlo Tree Search folosind ChessNet (policy + value).
-
-    Args:
-        model:       ChessNet cu forward() → (policy, value)
-        device:      torch device
-        move_to_idx: dict UCI string → index
-        idx_to_move: list index → UCI string
-        encode_fn:   board → numpy array [18, 8, 8]
-        c_puct:      exploration constant (default 1.5)
+    Batched Monte Carlo Tree Search folosind ChessNet (policy + value).
     """
 
-    def __init__(self, model, device, move_to_idx, idx_to_move, encode_fn,
-                 c_puct=1.5, cache_size=200_000, reuse_tree=False):
+    def __init__(
+            self,
+            model,
+            device,
+            move_to_idx,
+            idx_to_move,
+            encode_fn,
+            c_puct=1.5,
+            cache_size=300_000,
+            reuse_tree=True,
+            batch_size=16,
+    ):
         self.model = model
         self.device = device
         self.move_to_idx = move_to_idx
         self.idx_to_move = idx_to_move
         self.encode_fn = encode_fn
         self.c_puct = c_puct
+        self.batch_size = batch_size
 
-        # Pre-allocate buffer for single-board inference
-        self._buf = torch.zeros(1, 18, 8, 8, dtype=torch.float32)
-
-        # Profiling shows ~90% of search time is the network forward pass, and the
-        # same position recurs constantly both within one search and across moves
-        # of a game. Caching evaluations is the single cheapest win available.
         self._cache = {}
         self._cache_size = cache_size
         self.cache_hits = 0
         self.cache_misses = 0
 
-        # Optional tree reuse between consecutive moves of a game.
         self.reuse_tree = reuse_tree
         self._root = None
         self._root_key = None
 
-        # model.eval() used to run on every evaluation, walking every submodule.
         self.model.eval()
 
     @staticmethod
-    def _position_key(board):
-        """Key covering exactly the fields the encoder reads.
-
-        Not board.fen(): that includes move counters the network never sees, which
-        would split cache entries that encode identically. Not _transposition_key()
-        either — it drops ep_square when no en-passant capture is legal, but the
-        encoder always writes an ep plane, so it would merge entries that differ.
-        """
-        return (board.pawns, board.knights, board.bishops, board.rooks,
-                board.queens, board.kings,
-                board.occupied_co[True], board.occupied_co[False],
-                board.turn, board.castling_rights, board.ep_square)
+    def _position_key(board: chess.Board):
+        return (
+            board.pawns, board.knights, board.bishops, board.rooks,
+            board.queens, board.kings,
+            board.occupied_co[True], board.occupied_co[False],
+            board.turn, board.castling_rights, board.ep_square,
+        )
 
     def clear_cache(self):
         self._cache.clear()
@@ -149,184 +129,98 @@ class MCTS:
         self.cache_misses = 0
 
     def reset_tree(self):
-        """Drop the retained tree (call when starting a new game)."""
         self._root = None
         self._root_key = None
 
     def advance(self, move):
-        """Descend the retained tree into `move`, keeping its accumulated stats."""
         if not self.reuse_tree or self._root is None:
             return
         for child in self._root.children:
             if child.move == move:
                 child.parent = None
                 self._root = child
-                self._root_key = None  # re-checked against the board on next search
+                self._root_key = None
                 return
         self.reset_tree()
 
-    def search(self, board: chess.Board, simulations: int = 200,
-               add_noise: bool = True) -> chess.Move:
+    def _apply_virtual_loss(self, node: _Node):
+        curr = node
+        while curr is not None:
+            curr.virtual_loss += 1
+            curr = curr.parent
+
+    def _revert_virtual_loss(self, node: _Node):
+        curr = node
+        while curr is not None:
+            curr.virtual_loss = max(0, curr.virtual_loss - 1)
+            curr = curr.parent
+
+    def _evaluate_batch(self, items: list[tuple[chess.Board, tuple]]):
         """
-        Rulează MCTS cu N simulări și returnează cea mai bună mutare.
-
-        Args:
-            board:       poziția curentă
-            simulations: câte simulări (noduri de explorat)
-            add_noise:   adaugă Dirichlet noise la root (mai multă explorare)
-
-        Returns:
-            chess.Move — cea mai bună mutare găsită
+        Evaluează o listă de poziții necunoscute într-un singur forward pass pe GPU/CPU.
+        items: listă de (board, position_key)
         """
-        root = self._acquire_root(board, add_noise=add_noise)
+        if not items:
+            return
 
-        # Rulează simulări
-        for _ in range(simulations):
-            node = root
-            sim_board = board.copy()
+        boards = [b for b, _ in items]
+        if HAS_CYTHON_BATCH and cy_encode_board_batch is not None:
+            arr = cy_encode_board_batch(boards)
+        else:
+            arr = np.stack([self.encode_fn(b) for b in boards], axis=0)
 
-            # 1. SELECT — coboară în arbore urmărind UCB
-            while node.is_expanded and node.children:
-                node = node.best_child(self.c_puct)
-                sim_board.push(node.move)
+        inp = torch.from_numpy(arr).to(self.device, non_blocking=(self.device.type == "cuda"))
 
-            # 2. EXPAND & EVALUATE
-            if not sim_board.is_game_over():
-                value = self._expand(node, sim_board)
-            else:
-                value = _terminal_value(sim_board)
-
-            # 3. BACKPROPAGATE — propagă valoarea înapoi
-            self._backpropagate(node, value)
-
-        # Alege mutarea cu cele mai multe vizite
-        best = root.best_move_by_visits()
-        if best is None:
-            legal = list(board.legal_moves)
-            return random.choice(legal) if legal else None
-        return best
-
-    def _acquire_root(self, board: chess.Board, add_noise: bool = True) -> _Node:
-        """Return the root for this search, reusing the retained subtree if valid.
-
-        After `advance(move)` the retained node already carries visit counts from
-        the previous search, so those simulations are not repeated.
-        """
-        key = self._position_key(board)
-
-        if self.reuse_tree and self._root is not None:
-            if self._root_key is None or self._root_key == key:
-                root = self._root
-                self._root_key = key
-                if not root.is_expanded:
-                    self._expand(root, board, add_noise=add_noise)
-                elif add_noise:
-                    # Re-apply root exploration noise to the reused priors.
-                    priors = {c.move: c.prior for c in root.children}
-                    noisy = _add_dirichlet_noise(priors)
-                    for c in root.children:
-                        c.prior = noisy.get(c.move, c.prior)
-                return root
-            self.reset_tree()
-
-        root = _Node()
-        self._expand(root, board, add_noise=add_noise)
-        if self.reuse_tree:
-            self._root = root
-            self._root_key = key
-        return root
-
-    def _expand(self, node: _Node, board: chess.Board,
-                add_noise: bool = False) -> float:
-        """
-        Expandează un nod: evaluează cu rețeaua, creează copii.
-        Returnează value-ul din perspectiva jucătorului la mutare.
-        """
-        # Forward pass prin rețea
-        policy_probs, value = self._evaluate(board)
-
-        # Adaugă noise la root
-        if add_noise:
-            policy_probs = _add_dirichlet_noise(policy_probs)
-
-        # Creează copiii
-        for move, prior in policy_probs.items():
-            child = _Node(parent=node, move=move, prior=prior)
-            node.children.append(child)
-
-        node.is_expanded = True
-        return value
-
-    def _evaluate(self, board: chess.Board):
-        """
-        Rulează rețeaua pe o poziție.
-        Returnează (policy_probs: dict[Move→float], value: float).
-        """
-        key = self._position_key(board)
-        cached = self._cache.get(key)
-        if cached is not None:
-            self.cache_hits += 1
-            return cached
-        self.cache_misses += 1
-
-        # Encode
-        arr = self.encode_fn(board)
-        buf = self._buf
-        buf_np = buf.numpy()
-        buf_np[0] = arr
-
-        # Inference
         with torch.inference_mode():
-            inp = buf.to(self.device)
             output = self.model(inp)
-            # Suportă atât (policy, value) cât și doar policy
             if isinstance(output, tuple):
                 policy_logits, value_tensor = output
-                value = value_tensor.item()
+                values = value_tensor.squeeze(-1).cpu().tolist()
             else:
                 policy_logits = output
-                value = 0.0  # fallback dacă nu are value head
+                values = [0.0] * len(boards)
 
-        # Softmax pe mutările legale
-        legal_moves = list(board.legal_moves)
-        if not legal_moves:
-            result = ({}, value)
-            self._store(key, result)
-            return result
+        logits_cpu = policy_logits.cpu()
+        n_classes = logits_cpu.shape[1]
 
-        logits = policy_logits.squeeze(0).cpu()
-        # Subtract the maximum before exponentiation: preserve relative scores
-        # even when every legal logit is very large or very negative.
-        indices = [self.move_to_idx.get(move.uci(), -1) for move in legal_moves]
-        legal_logits = torch.tensor([logits[idx].item() if 0 <= idx < logits.shape[0]
-                                     else float('-inf') for idx in indices])
-        if not torch.isfinite(legal_logits).any():
-            raise ValueError('MCTS has no finite policy score for any legal move')
-        if torch.isnan(legal_logits).any() or torch.isposinf(legal_logits).any():
-            raise ValueError('MCTS policy contains non-finite logits')
-        probabilities = torch.softmax(legal_logits, dim=0).tolist()
-        move_probs = dict(zip(legal_moves, probabilities))
+        for i, (board, key) in enumerate(items):
+            val = float(values[i])
+            legal_moves = list(board.legal_moves)
+            if not legal_moves:
+                self._store(key, ({}, val))
+                continue
 
-        result = (move_probs, value)
-        self._store(key, result)
-        return result
+            row_logits = logits_cpu[i]
+            indices = [self.move_to_idx.get(m.uci(), -1) for m in legal_moves]
+            legal_logits = torch.tensor(
+                [row_logits[idx].item() if 0 <= idx < n_classes else float("-inf") for idx in indices],
+                dtype=torch.float32,
+            )
+            if not torch.isfinite(legal_logits).any():
+                probs = [1.0 / len(legal_moves)] * len(legal_moves)
+            else:
+                probs = torch.softmax(legal_logits, dim=0).tolist()
+
+            self._store(key, (dict(zip(legal_moves, probs)), val))
+
+    def _expand_from_cached(self, node: _Node, move_probs: dict, add_noise: bool = False):
+        if node.is_expanded:
+            return
+        if add_noise:
+            move_probs = _add_dirichlet_noise(move_probs)
+        for move, prior in move_probs.items():
+            node.children.append(_Node(parent=node, move=move, prior=prior))
+        node.is_expanded = True
 
     def _store(self, key, result):
         if len(self._cache) >= self._cache_size:
-            self._cache.clear()  # cheap bounded-memory policy; hit rate recovers fast
+            # Ștergem primele 25% intrări vechi în loc să golim tot cache-ul
+            keys_to_drop = list(self._cache.keys())[: self._cache_size // 4]
+            for k in keys_to_drop:
+                del self._cache[k]
         self._cache[key] = result
 
     def _backpropagate(self, node: _Node, value: float):
-        """Propagă valoarea înapoi prin arbore, alternând perspectiva.
-
-        Convenție: X.total_value acumulează valoarea din perspectiva jucătorului
-        care a mutat ÎN X (adică cel la mutare în X.parent). Doar așa are sens ca
-        `best_child` să maximizeze q_value-ul copiilor: părintele își alege mutarea
-        care e cea mai bună pentru EL.
-
-        `value` vine din perspectiva jucătorului la mutare în `node`, deci pentru
-        `node` însuși semnul se inversează.
-        """
         current = node
         sign = -1.0
         while current is not None:
@@ -335,41 +229,123 @@ class MCTS:
             current = current.parent
             sign = -sign
 
+    def _acquire_root(self, board: chess.Board, add_noise: bool = False) -> _Node:
+        key = self._position_key(board)
+
+        if self.reuse_tree and self._root is not None:
+            if self._root_key == key:
+                root = self._root
+                if not root.is_expanded:
+                    self._evaluate_batch([(board, key)])
+                    probs, _ = self._cache[key]
+                    self._expand_from_cached(root, probs, add_noise=add_noise)
+                elif add_noise:
+                    priors = {c.move: c.prior for c in root.children}
+                    noisy = _add_dirichlet_noise(priors)
+                    for c in root.children:
+                        c.prior = noisy.get(c.move, c.prior)
+                return root
+            self.reset_tree()
+
+        root = _Node()
+        cached = self._cache.get(key)
+        if cached is None:
+            self.cache_misses += 1
+            self._evaluate_batch([(board, key)])
+            cached = self._cache[key]
+        else:
+            self.cache_hits += 1
+
+        probs, _ = cached
+        self._expand_from_cached(root, probs, add_noise=add_noise)
+
+        if self.reuse_tree:
+            self._root = root
+            self._root_key = key
+        return root
+
+    def _run_simulations(self, root: _Node, board: chess.Board, simulations: int):
+        completed = 0
+        while completed < simulations:
+            current_batch = min(self.batch_size, simulations - completed)
+            pending_leaves = []       # (node, key)
+            to_evaluate_map = {}      # key -> sim_board (evită duplicate în același batch)
+
+            for _ in range(current_batch):
+                node = root
+                sim_board = board.copy()
+
+                # 1. SELECT cu UCB
+                while node.is_expanded and node.children:
+                    node = node.best_child(self.c_puct)
+                    sim_board.push(node.move)
+
+                # 2. Verificăm dacă e poziție terminală
+                if sim_board.is_game_over():
+                    val = _terminal_value(sim_board)
+                    self._backpropagate(node, val)
+                    completed += 1
+                    continue
+
+                key = self._position_key(sim_board)
+                cached = self._cache.get(key)
+                if cached is not None:
+                    self.cache_hits += 1
+                    probs, val = cached
+                    self._expand_from_cached(node, probs, add_noise=False)
+                    self._backpropagate(node, val)
+                    completed += 1
+                    continue
+
+                # Nod necunoscut: aplicăm Virtual Loss și îl adăugăm în lotul de evaluare
+                self.cache_misses += 1
+                self._apply_virtual_loss(node)
+                pending_leaves.append((node, key))
+                if key not in to_evaluate_map:
+                    to_evaluate_map[key] = sim_board
+
+            # Evaluăm toate frunzele noi dintr-un singur apel GPU/CPU
+            if to_evaluate_map:
+                self._evaluate_batch([(b, k) for k, b in to_evaluate_map.items()])
+
+            # Expandăm și facem backpropagate pentru frunzele din batch
+            for node, key in pending_leaves:
+                self._revert_virtual_loss(node)
+                probs, val = self._cache[key]
+                self._expand_from_cached(node, probs, add_noise=False)
+                self._backpropagate(node, val)
+                completed += 1
+
+    def search(
+            self,
+            board: chess.Board,
+            simulations: int = 200,
+            add_noise: bool = False,
+    ) -> chess.Move | None:
+        """
+        Rulează Batched MCTS cu N simulări și returnează cea mai bună mutare.
+        """
+        root = self._acquire_root(board, add_noise=add_noise)
+        self._run_simulations(root, board, simulations)
+
+        best = root.best_move_by_visits()
+        if best is None:
+            legal = list(board.legal_moves)
+            return random.choice(legal) if legal else None
+
+        # Pregătește automat sub-arborele pentru mutarea jucată
+        if self.reuse_tree:
+            self.advance(best)
+
+        return best
+
     def get_policy_and_value(self, board: chess.Board, simulations: int = 200):
         """
-        Rulează MCTS și returnează distribuția de vizite + valoare estimată.
-        Util pentru training — poți folosi visit counts ca target policy.
-
-        Returns:
-            (move_visits: dict[Move→int], root_value: float)
+        Rulează Batched MCTS (cu explorare) și returnează distribuția de vizite + valoare.
         """
-        root = self._acquire_root(board)
+        root = self._acquire_root(board, add_noise=True)
+        self._run_simulations(root, board, simulations)
 
-        for _ in range(simulations):
-            node = root
-            sim_board = board.copy()
-
-            while node.is_expanded and node.children:
-                node = node.best_child(self.c_puct)
-                sim_board.push(node.move)
-
-            if not sim_board.is_game_over():
-                value = self._expand(node, sim_board)
-            else:
-                value = _terminal_value(sim_board)
-
-            self._backpropagate(node, value)
-
-        # Colectează visit counts
-        move_visits = {}
-        total_visits = 0
-        for child in root.children:
-            move_visits[child.move] = child.visit_count
-            total_visits += child.visit_count
-
-        # root.total_value e în perspectiva jucătorului care a mutat în root,
-        # adică adversarul celui la mutare — inversăm ca să returnăm valoarea
-        # din perspectiva jucătorului la mutare, cum se așteaptă apelantul.
+        move_visits = {child.move: child.visit_count for child in root.children}
         root_value = -root.q_value
         return move_visits, root_value
-

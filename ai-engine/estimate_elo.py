@@ -3,16 +3,6 @@ Danibot ELO Estimator
 
 Calculates an approximate ELO rating for the Danibot model by playing
 matches against Stockfish at various known skill levels.
-
-Stockfish Skill Level → approximate ELO mapping:
-  Level  0 → ~800    Level  5 → ~1200   Level 10 → ~1700
-  Level  1 → ~900    Level  6 → ~1300   Level 15 → ~2200
-  Level  2 → ~1000   Level  7 → ~1400   Level 20 → ~3200
-  Level  3 → ~1050   Level  8 → ~1500
-  Level  4 → ~1100   Level  9 → ~1600
-
-Usage:
-    python estimate_elo.py [--games 20] [--max-moves 150] [--verbose]
 """
 
 import sys
@@ -51,7 +41,22 @@ SKILL_TO_ELO = {
 ENGINE_PATH = "/opt/homebrew/bin/stockfish"
 
 
-def play_match(danibot, engine, skill_level, num_games, max_moves, verbose=False):
+def choose_danibot_move(danibot, board: chess.Board, strategy: str, simulations: int = 50):
+    if strategy == "mcts" and hasattr(danibot, "mcts") and danibot.mcts is not None:
+        return danibot.mcts.search(board, simulations=simulations, add_noise=False)
+    return danibot.get_best_move_from_model(board)
+
+
+def play_match(
+        danibot,
+        engine,
+        skill_level,
+        num_games,
+        max_moves,
+        strategy="model",
+        simulations=50,
+        verbose=False,
+):
     """
     Play num_games between Danibot and Stockfish at a given skill level.
     Danibot alternates white/black each game.
@@ -69,18 +74,17 @@ def play_match(danibot, engine, skill_level, num_games, max_moves, verbose=False
     for g in range(num_games):
         board = chess.Board()
         danibot_is_white = (g % 2 == 0)
+        danibot.is_white = danibot_is_white
         move_count = 0
 
         while not board.is_game_over() and move_count < max_moves:
             move_count += 1
 
             if (board.turn == chess.WHITE) == danibot_is_white:
-                # Danibot's turn
-                move = danibot.get_best_move_from_model(board)
+                move = choose_danibot_move(danibot, board, strategy, simulations=simulations)
                 if move is None or move not in board.legal_moves:
                     move = list(board.legal_moves)[0] if board.legal_moves else None
             else:
-                # Stockfish's turn
                 result = engine.play(board, chess.engine.Limit(time=0.01))
                 move = result.move
 
@@ -88,7 +92,6 @@ def play_match(danibot, engine, skill_level, num_games, max_moves, verbose=False
                 break
             board.push(move)
 
-        # Determine result
         result = board.result()
         if result == "1-0":
             if danibot_is_white:
@@ -104,10 +107,13 @@ def play_match(danibot, engine, skill_level, num_games, max_moves, verbose=False
             draws += 1
 
         if verbose:
-            outcome = "WIN" if ((result == "1-0" and danibot_is_white) or
-                                (result == "0-1" and not danibot_is_white)) else \
-                      "LOSS" if ((result == "0-1" and danibot_is_white) or
-                                 (result == "1-0" and not danibot_is_white)) else "DRAW"
+            outcome = (
+                "WIN"
+                if ((result == "1-0" and danibot_is_white) or (result == "0-1" and not danibot_is_white))
+                else "LOSS"
+                if ((result == "0-1" and danibot_is_white) or (result == "1-0" and not danibot_is_white))
+                else "DRAW"
+            )
             color = "White" if danibot_is_white else "Black"
             print(f"  Game {g+1}: Danibot ({color}) vs Stockfish L{skill_level} → {outcome} ({move_count} moves)")
             sys.stdout.flush()
@@ -116,7 +122,6 @@ def play_match(danibot, engine, skill_level, num_games, max_moves, verbose=False
 
 
 def compute_win_rate(wins, draws, losses):
-    """Win rate using: wins count 1.0, draws count 0.5"""
     total = wins + draws + losses
     if total == 0:
         return 0.5
@@ -124,13 +129,8 @@ def compute_win_rate(wins, draws, losses):
 
 
 def estimate_elo_from_results(results):
-    """
-    Estimate Danibot ELO based on win rates against various Stockfish levels.
-    Uses the level where Danibot wins ~50% as the anchor point.
-    """
-    # Find the skill level where win rate is closest to 50%
     best_level = None
-    best_diff = float('inf')
+    best_diff = float("inf")
 
     for level, (wins, draws, losses) in sorted(results.items()):
         wr = compute_win_rate(wins, draws, losses)
@@ -140,15 +140,13 @@ def estimate_elo_from_results(results):
             best_level = level
 
     if best_level is None:
-        return 800  # fallback
+        return 800
 
-    # Interpolate: if win rate > 50% at this level, ELO is between this and next level
     wr = compute_win_rate(*results[best_level])
     base_elo = SKILL_TO_ELO.get(best_level, 800)
 
     if wr > 0.5 and best_level + 1 in SKILL_TO_ELO:
         next_elo = SKILL_TO_ELO[best_level + 1]
-        # Linear interpolation
         estimated = base_elo + (next_elo - base_elo) * (wr - 0.5) * 2
     elif wr < 0.5 and best_level - 1 in SKILL_TO_ELO:
         prev_elo = SKILL_TO_ELO[best_level - 1]
@@ -160,26 +158,45 @@ def estimate_elo_from_results(results):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Estimate Danibot ELO rating')
-    parser.add_argument('--games', type=int, default=10, help='Games per skill level')
-    parser.add_argument('--max-moves', type=int, default=200, help='Max moves per game')
-    parser.add_argument('--min-level', type=int, default=0, help='Minimum Stockfish skill level to test')
-    parser.add_argument('--max-level', type=int, default=10, help='Maximum Stockfish skill level to test')
-    parser.add_argument('--verbose', action='store_true', help='Print individual game results')
+    parser = argparse.ArgumentParser(description="Estimate Danibot ELO rating")
+    parser.add_argument("--games", type=int, default=10, help="Games per skill level")
+    parser.add_argument("--max-moves", type=int, default=200, help="Max moves per game")
+    parser.add_argument("--min-level", type=int, default=0, help="Minimum Stockfish skill level to test")
+    parser.add_argument("--max-level", type=int, default=15, help="Maximum Stockfish skill level to test")
+    parser.add_argument("--model-path", type=str, default="danibot2500.pth", help="Path to model weights (.pth)")
+    parser.add_argument(
+        "--strategy",
+        choices=["model", "mcts"],
+        default="model",
+        help="Evaluation strategy: model (raw policy top-1) or mcts (tree search)",
+    )
+    parser.add_argument("--verbose", action="store_true", help="Print individual game results")
+    parser.add_argument("--simulations", type=int, default=50, help="MCTS simulations per move (default: 50)")
     args = parser.parse_args()
 
     print("=" * 60)
     print("🧠 DANIBOT ELO ESTIMATOR")
     print("=" * 60)
+    print(f"Model: {args.model_path}")
+    print(f"Strategy: {args.strategy}")
     print(f"Games per level: {args.games}")
     print(f"Max moves/game: {args.max_moves}")
     print(f"Skill levels: {args.min_level} → {args.max_level}")
     print()
     sys.stdout.flush()
 
-    # Initialize Danibot (model strategy, no random)
-    danibot = ChessAI(is_white=True, default_strategy='model')
-    danibot.epsilon = 0.0  # No random moves during evaluation
+    import torch
+
+    if not os.path.exists(args.model_path):
+        print(f"❌ Model not found: {args.model_path}")
+        sys.exit(1)
+
+    danibot = ChessAI(is_white=True, default_strategy=args.strategy, load_model_from_disk=False)
+    danibot.epsilon = 0.0
+    danibot.model.load_state_dict(torch.load(args.model_path, map_location=danibot.device))
+    danibot.model.eval()
+    print(f"✅ Loaded weights from {args.model_path} on {danibot.device}\n")
+    sys.stdout.flush()
 
     if not os.path.exists(ENGINE_PATH):
         print(f"❌ Stockfish not found at {ENGINE_PATH}")
@@ -188,7 +205,6 @@ def main():
     engine = chess.engine.SimpleEngine.popen_uci(ENGINE_PATH)
 
     results = {}
-    stop_testing = False
 
     for level in range(args.min_level, args.max_level + 1):
         elo = SKILL_TO_ELO.get(level, "?")
@@ -196,10 +212,13 @@ def main():
         sys.stdout.flush()
 
         wins, draws, losses = play_match(
-            danibot, engine, level,
+            danibot,
+            engine,
+            level,
             num_games=args.games,
             max_moves=args.max_moves,
-            verbose=args.verbose
+            strategy=args.strategy,
+            verbose=args.verbose,
         )
 
         wr = compute_win_rate(wins, draws, losses)
@@ -209,19 +228,15 @@ def main():
         print()
         sys.stdout.flush()
 
-        # Stop early only on a strict collapse score at one level: 0W/0D/10L.
-        if wins == 0 and draws == 0 and losses >= 10:
-            print(f"   ⏹ Stopping early at level {level} — reached 0W/0D/10L")
-            stop_testing = True
+        if wins == 0 and draws == 0 and losses >= args.games:
+            print(f"   ⏹ Stopping early at level {level} — reached 0W/0D/{args.games}L")
             break
 
     engine.quit()
 
-    # Cleanup Danibot's Stockfish engine if it has one
-    if hasattr(danibot, 'engine') and danibot.engine:
+    if hasattr(danibot, "engine") and danibot.engine:
         danibot.engine.quit()
 
-    # Calculate ELO
     estimated_elo = estimate_elo_from_results(results)
 
     print("=" * 60)
@@ -237,18 +252,19 @@ def main():
         print(f"  L{level:>3}  {elo:>5}  {w:>3}  {d:>3}  {l:>3}  {wr*100:>6.1f}%  {bar}")
 
     print()
-    print(f"🧠 Estimated Danibot ELO: {estimated_elo}")
+    print(f"🧠 Estimated Danibot ELO ({args.model_path} | {args.strategy}): {estimated_elo}")
     print("=" * 60)
 
-    # Save results to file
     output = {
+        "model_path": args.model_path,
+        "strategy": args.strategy,
         "estimated_elo": estimated_elo,
         "games_per_level": args.games,
         "max_moves": args.max_moves,
         "results": {
             str(level): {"wins": w, "draws": d, "losses": l, "win_rate": round(compute_win_rate(w, d, l), 3)}
             for level, (w, d, l) in results.items()
-        }
+        },
     }
 
     with open("elo_estimate.json", "w") as f:
@@ -257,6 +273,5 @@ def main():
     sys.stdout.flush()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
-

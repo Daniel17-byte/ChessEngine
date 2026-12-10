@@ -44,7 +44,7 @@ RESULT_VALUES = {"1-0": 1.0, "0-1": -1.0, "1/2-1/2": 0.0}
 
 
 def detect_default_csv() -> Path:
-    return PROJECT_ROOT / "lichess_2500plus_fen_move.csv"
+    return PROJECT_ROOT / "lichess_2500plus_sf_labeled.csv"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -55,13 +55,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--json-metrics", action="store_true", help="Emit structured progress for the admin UI")
     parser.add_argument("--csv", type=Path, default=detect_default_csv(), help="Input FEN/Move CSV path")
     parser.add_argument("--mapping", type=Path, default=PROJECT_ROOT / "move_mapping.json", help="move_mapping.json path")
-    parser.add_argument("--model-path", type=Path, default=PROJECT_ROOT / "danibot2500.pth", help="Output DaniBot 2500 model path")
-    parser.add_argument(
-        "--checkpoint-path",
-        type=Path,
-        default=CHECKPOINTS_DIR / "danibot2500_csv_resume.pt",
-        help="Resume checkpoint path",
-    )
+    parser.add_argument("--model-path", type=Path, default=PROJECT_ROOT / "danibot2500_sf.pth", help="Output model path")
+    parser.add_argument("--checkpoint-path", type=Path, default=CHECKPOINTS_DIR / "danibot2500_sf_resume.pt", help="Resume checkpoint path")
     parser.add_argument("--epochs", type=int, default=4, help="Number of epochs (3-5 is ideal for 17M rows)")
     parser.add_argument("--batch-size", type=int, default=None, help="Mini-batch size")
     parser.add_argument("--chunk-size", type=int, default=16384, help="CSV samples encoded per chunk")
@@ -244,7 +239,8 @@ def validate_csv_columns(fieldnames) -> None:
 def csv_has_result_column(csv_path: Path, encoding: str) -> bool:
     with csv_path.open("r", newline="", encoding=encoding, errors="replace") as f:
         reader = csv.DictReader(f)
-        return "Result" in (reader.fieldnames or [])
+        fields = reader.fieldnames or []
+        return "StockfishValue" in fields or "Result" in fields
 
 
 def fen_ply(fen: str) -> int:
@@ -324,6 +320,7 @@ def iterate_csv_chunks(
         values: list[float] = []
         explicit_ids = "GameId" in reader.fieldnames
         prepared_split = "Split" in reader.fieldnames
+        has_sf_value = "StockfishValue" in (reader.fieldnames or [])
         if prepared_split and not explicit_ids:
             raise ValueError("Prepared splits require GameId")
         game_id = -1
@@ -380,10 +377,26 @@ def iterate_csv_chunks(
                 stats["unmapped_move"] += 1
                 continue
 
-            result = (row.get("Result") or "").strip()
-            if use_result and result not in RESULT_VALUES:
-                stats["invalid_result"] += 1
-                continue
+            value = 0.0
+            if use_result:
+                if has_sf_value:
+                    sf_raw = (row.get("StockfishValue") or "").strip()
+                    try:
+                        value = float(sf_raw)
+                        if not (-1.0 <= value <= 1.0):
+                            stats["invalid_result"] += 1
+                            continue
+                    except ValueError:
+                        stats["invalid_result"] += 1
+                        continue
+                else:
+                    result = (row.get("Result") or "").strip()
+                    if result not in RESULT_VALUES:
+                        stats["invalid_result"] += 1
+                        continue
+                    value = RESULT_VALUES[result]
+                    if board.turn == chess.BLACK:
+                        value = -value
 
             stats["valid_rows_seen"] += 1
 
@@ -392,14 +405,6 @@ def iterate_csv_chunks(
 
             if max_rows is not None and (stats["valid_rows_seen"] - skip_valid_rows) > max_rows:
                 break
-
-            if use_result:
-                result = (row.get("Result") or "").strip()
-                value = RESULT_VALUES[result]
-                if board.turn == chess.BLACK:
-                    value = -value
-            else:
-                value = 0.0
 
             boards.append(board)
             labels.append(move_idx)

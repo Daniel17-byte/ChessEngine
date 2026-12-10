@@ -269,7 +269,7 @@ class ChessAI:
     def _top_legal_model_moves(self, board: chess.Board, prediction: torch.Tensor, top_n: int):
         return self._get_legal_and_top_model_moves(board, prediction, top_n, cache={})
 
-    def get_best_move_from_model(self, board: chess.Board, top_n: int = 1, depth: int = 1) -> Optional[chess.Move]:
+    def get_best_move_from_model(self, board: chess.Board, top_n: int = 4, depth: int = 1) -> Optional[chess.Move]:
         self.board = board
 
         prediction_cache = {}
@@ -282,11 +282,15 @@ class ChessAI:
             return None
         if not top_moves:
             return random.choice(legal_moves)
+        if depth <= 1 or len(top_moves) == 1:
+            return top_moves[0]
+
+        root_turn = board.turn
 
         def nn_eval(b):
-            """Use neural network value head for position evaluation."""
+            """Use neural network value head from root player's perspective."""
             _, val = self._predict_policy_and_value(b, prediction_cache)
-            return val
+            return val if b.turn == root_turn else -val
 
         def model_minimax(board_, depth_, alpha, beta, maximizing):
             key = (self._board_cache_key(board_), depth_, maximizing)
@@ -295,7 +299,14 @@ class ChessAI:
                 return cached_eval
 
             if depth_ == 0 or board_.is_game_over():
-                result = (nn_eval(board_), None)
+                if board_.is_checkmate():
+                    # Evită matul imediat și preferă matul rapid
+                    score = -10.0 - depth_ if board_.turn == root_turn else 10.0 + depth_
+                    result = (score, None)
+                elif board_.is_stalemate() or board_.is_insufficient_material():
+                    result = (0.0, None)
+                else:
+                    result = (nn_eval(board_), None)
                 eval_cache[key] = result
                 return result
 
@@ -334,8 +345,7 @@ class ChessAI:
             eval_cache[key] = result
             return result
 
-        maximizing = board.turn == (chess.WHITE if self.is_white else chess.BLACK)
-        _, best_move = model_minimax(board, depth, float('-inf'), float('inf'), maximizing)
+        _, best_move = model_minimax(board, depth, float('-inf'), float('inf'), True)
         if best_move and best_move in legal_moves:
             return best_move
 

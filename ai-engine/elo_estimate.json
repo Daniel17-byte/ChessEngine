@@ -1,49 +1,39 @@
 {
-  "estimated_elo": 800,
-  "games_per_level": 10,
-  "max_moves": 200,
+  "model_path": "danibot2500_best.pth",
+  "strategy": "mcts",
+  "estimated_elo": 1050,
+  "games_per_level": 4,
+  "max_moves": 120,
   "results": {
-    "0": {
-      "wins": 3,
-      "draws": 1,
-      "losses": 6,
-      "win_rate": 0.35
-    },
-    "1": {
-      "wins": 2,
-      "draws": 3,
-      "losses": 5,
-      "win_rate": 0.35
-    },
-    "2": {
-      "wins": 2,
-      "draws": 0,
-      "losses": 8,
-      "win_rate": 0.2
-    },
     "3": {
       "wins": 1,
-      "draws": 0,
-      "losses": 9,
-      "win_rate": 0.1
+      "draws": 2,
+      "losses": 1,
+      "win_rate": 0.5
     },
     "4": {
       "wins": 0,
       "draws": 1,
-      "losses": 9,
-      "win_rate": 0.05
+      "losses": 3,
+      "win_rate": 0.125
     },
     "5": {
-      "wins": 1,
-      "draws": 0,
-      "losses": 9,
-      "win_rate": 0.1
+      "wins": 0,
+      "draws": 1,
+      "losses": 3,
+      "win_rate": 0.125
     },
     "6": {
       "wins": 0,
-      "draws": 0,
-      "losses": 10,
-      "win_rate": 0.0
+      "draws": 1,
+      "losses": 3,
+      "win_rate": 0.125
+    },
+    "7": {
+      "wins": 1,
+      "draws": 1,
+      "losses": 2,
+      "win_rate": 0.375
     }
   }
 }
