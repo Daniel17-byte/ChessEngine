@@ -1,0 +1,41 @@
+./venv/bin/python ArchiveAlpha.py \
+  --pgn lichess_2500plus.pgn \
+  --init-model norisor.pth \
+  --model-path checkpoints/norisor_alpha_candidate.pth \
+  --checkpoint-path checkpoints/norisor_alpha_resume.pt \
+  --no-promotion-match \
+  --lr 1e-4 \
+  --min-lr 1e-5 \
+  --warmup-steps 200 \
+  --value-weight 0.25 \
+  --epochs 3 \
+  --threads 8 \
+  --data-workers 6 \
+  --prefetch 4 \
+  --no-resume
+
+
+./venv/bin/python estimate_elo.py \
+  --model-path danibot2500_sf_best.pth \
+  --strategy mcts \
+  --simulations 300 \
+  --c-puct 0.75 \
+  --games 6 \
+  --max-moves 140
+
+cp danibot2500_sf_best.pth norisor.pth && ls -lh norisor.pth
+
+./venv/bin/python MirrorMatch.py \
+  --model-path norisor.pth \
+  --buffer-path checkpoints/norisor_rl_buffer.pt \
+  --epochs 10 \
+  --games-per-epoch 60 \
+  --simulations 128 \
+  --gating-games 20 \
+  --gating-threshold 0.55 \
+  --gating-simulations 150 \
+  --lr 5e-5 \
+  --value-weight 0.5 \
+  --workers 10 \
+  --worker-threads 1
+

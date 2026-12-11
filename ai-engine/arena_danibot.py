@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Arena: DaniBot 2500 vs DaniBot vechi cu epsilon configurabil."""
+"""Arena: Duel automat între două modele DaniBot / Norisor (suportă atât V1 cât și V2)."""
 
 import argparse
 import math
@@ -8,18 +8,28 @@ import random
 import sys
 import time
 import chess
-import torch
 from ChessAI import ChessAI
+from ChessNet import load_chessnet_auto
 
-def load_bot(model_path: str, strategy: str) -> ChessAI:
+def load_bot(model_path: str, strategy: str, c_puct: float | None = None) -> ChessAI:
     if not os.path.exists(model_path):
         print(f"❌ Modelul nu a fost găsit: {model_path}", file=sys.stderr)
         sys.exit(1)
 
     bot = ChessAI(is_white=True, default_strategy=strategy, load_model_from_disk=False)
     bot.epsilon = 0.0
-    bot.model.load_state_dict(torch.load(model_path, map_location=bot.device))
+    bot.model = load_chessnet_auto(model_path, bot.model.n_moves, bot.device)
     bot.model.eval()
+
+    if hasattr(bot, "mcts") and bot.mcts is not None:
+        bot.mcts.model = bot.model
+        if c_puct is not None:
+            bot.mcts.c_puct = c_puct
+        else:
+            # Modelele calibrate pe Stockfish / V2 folosesc c_puct=0.75
+            name = os.path.basename(model_path).lower()
+            bot.mcts.c_puct = 0.75 if ("sf" in name or "norisor" in name or "v2" in name) else 1.5
+
     return bot
 
 def get_move(
@@ -51,31 +61,33 @@ def elo_difference(win_rate: float) -> str:
     return f"{sign}{diff:.0f} Elo"
 
 def main():
-    parser = argparse.ArgumentParser(description="Arena: DaniBot 2500 vs DaniBot vechi")
-    parser.add_argument("--model-new", default="danibot2500_best.pth", help="Calea către modelul nou (2500+)")
-    parser.add_argument("--model-old", default="danibot.pth", help="Calea către modelul vechi")
+    parser = argparse.ArgumentParser(description="Arena: Norisor / DaniBot (suportă V1 și V2)")
+    parser.add_argument("--model-new", default="norisorV2_best.pth", help="Calea către modelul nou")
+    parser.add_argument("--model-old", default="norisor.pth", help="Calea către modelul vechi")
     parser.add_argument("--games", type=int, default=100, help="Număr total de meciuri (default: 100)")
     parser.add_argument("--strategy", choices=["model", "mcts"], default="model", help="Strategia de joc")
-    parser.add_argument("--simulations", type=int, default=50, help="Simulări MCTS (dacă strategy=mcts)")
-    parser.add_argument("--epsilon", type=float, default=0.10, help="Probabilitate mutare aleatorie (default: 0.10)")
-    parser.add_argument("--max-moves", type=int, default=120, help="Limită semi-mutări per partidă (default: 120)")
-    parser.add_argument("--progress-every", type=int, default=50, help="Afișează progresul la fiecare N meciuri")
+    parser.add_argument("--simulations", type=int, default=150, help="Simulări MCTS (dacă strategy=mcts)")
+    parser.add_argument("--c-puct-new", type=float, default=None, help="c_puct explicit pentru modelul nou")
+    parser.add_argument("--c-puct-old", type=float, default=None, help="c_puct explicit pentru modelul vechi")
+    parser.add_argument("--epsilon", type=float, default=0.01, help="Probabilitate mutare aleatorie (default: 0.10)")
+    parser.add_argument("--max-moves", type=int, default=160, help="Limită semi-mutări per partidă (default: 160)")
+    parser.add_argument("--progress-every", type=int, default=20, help="Afișează progresul la fiecare N meciuri")
     parser.add_argument("--seed", type=int, default=42, help="Seed RNG")
     args = parser.parse_args()
 
     rng = random.Random(args.seed)
 
-    print("=" * 66)
-    print(f"⚔️  ARENA ({args.games} MECIURI): DANIBOT 2500 vs DANIBOT VECHI")
-    print("=" * 66)
+    print("=" * 68)
+    print(f"⚔️  ARENA ({args.games} MECIURI): {args.model_new} vs {args.model_old}")
+    print("=" * 68)
     print(f"Model Nou : {args.model_new}")
     print(f"Model Vechi: {args.model_old}")
     print(f"Strategie : {args.strategy}" + (f" ({args.simulations} sim)" if args.strategy == "mcts" else ""))
     print(f"Epsilon   : {args.epsilon * 100:.0f}% | Max mutări: {args.max_moves} semi-mutări")
-    print("=" * 66)
+    print("=" * 68)
 
-    bot_new = load_bot(args.model_new, args.strategy)
-    bot_old = load_bot(args.model_old, args.strategy)
+    bot_new = load_bot(args.model_new, args.strategy, args.c_puct_new)
+    bot_old = load_bot(args.model_old, args.strategy, args.c_puct_old)
 
     wins_new = 0
     draws = 0
@@ -123,7 +135,7 @@ def main():
             elapsed = time.time() - start_time
             print(
                 f"[{played:>4}/{args.games}] "
-                f"2500+: {wins_new}W / {draws}D / {losses_new}L  |  "
+                f"Nou: {wins_new}W / {draws}D / {losses_new}L  |  "
                 f"Scor: {score:.1f}/{played} ({wr*100:.1f}%)  |  "
                 f"Diff: {elo_difference(wr)}  |  {elapsed:.1f}s"
             )
@@ -132,13 +144,13 @@ def main():
     total_score = wins_new + 0.5 * draws
     final_wr = total_score / args.games
 
-    print("\n" + "=" * 66)
+    print("\n" + "=" * 68)
     print(f"🏆 REZULTAT FINAL ({args.games} MECIURI)")
-    print("=" * 66)
-    print(f"DaniBot 2500 ({args.model_new}): {wins_new} Victorii | {draws} Remize | {losses_new} Înfrângeri")
+    print("=" * 68)
+    print(f"{args.model_new}: {wins_new} Victorii | {draws} Remize | {losses_new} Înfrângeri")
     print(f"Scor total   : {total_score:.1f} / {args.games} ({final_wr*100:.1f}%)")
     print(f"Diferență Elo: {elo_difference(final_wr)} în favoarea {args.model_new}")
-    print("=" * 66)
+    print("=" * 68)
 
 if __name__ == "__main__":
     main()

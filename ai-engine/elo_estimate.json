@@ -1,39 +1,17 @@
 {
-  "model_path": "danibot2500_best.pth",
+  "model_path": "norisor.pth",
   "strategy": "mcts",
-  "estimated_elo": 1050,
-  "games_per_level": 4,
-  "max_moves": 120,
+  "simulations": 15000,
+  "c_puct": 0.75,
+  "estimated_elo": 2200,
+  "games_per_level": 1,
+  "max_moves": 160,
   "results": {
-    "3": {
-      "wins": 1,
-      "draws": 2,
-      "losses": 1,
+    "15": {
+      "wins": 0,
+      "draws": 1,
+      "losses": 0,
       "win_rate": 0.5
-    },
-    "4": {
-      "wins": 0,
-      "draws": 1,
-      "losses": 3,
-      "win_rate": 0.125
-    },
-    "5": {
-      "wins": 0,
-      "draws": 1,
-      "losses": 3,
-      "win_rate": 0.125
-    },
-    "6": {
-      "wins": 0,
-      "draws": 1,
-      "losses": 3,
-      "win_rate": 0.125
-    },
-    "7": {
-      "wins": 1,
-      "draws": 1,
-      "losses": 2,
-      "win_rate": 0.375
     }
   }
 }

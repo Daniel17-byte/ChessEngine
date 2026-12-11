@@ -90,7 +90,7 @@ class MCTS:
             move_to_idx,
             idx_to_move,
             encode_fn,
-            c_puct=1.5,
+            c_puct=0.75,
             cache_size=300_000,
             reuse_tree=True,
             batch_size=16,

@@ -11,6 +11,7 @@ import json
 import argparse
 import chess
 import chess.engine
+import math
 from ChessAI import ChessAI
 
 # Stockfish Skill Level → approximate ELO
@@ -128,33 +129,41 @@ def compute_win_rate(wins, draws, losses):
     return (wins + 0.5 * draws) / total
 
 
-def estimate_elo_from_results(results):
-    best_level = None
-    best_diff = float("inf")
-
-    for level, (wins, draws, losses) in sorted(results.items()):
-        wr = compute_win_rate(wins, draws, losses)
-        diff = abs(wr - 0.5)
-        if diff < best_diff:
-            best_diff = diff
-            best_level = level
-
-    if best_level is None:
+def estimate_elo_from_results(results: dict[int, tuple[int, int, int]]) -> int:
+    """
+    Estimează ratingul ELO prin Maximum Likelihood (curba logistică standard FIDE/Elo),
+    folosind simultan toate meciurile jucate împotriva tuturor nivelelor Stockfish.
+    """
+    if not results:
         return 800
 
-    wr = compute_win_rate(*results[best_level])
-    base_elo = SKILL_TO_ELO.get(best_level, 800)
+    best_elo = 800
+    best_log_likelihood = float("-inf")
 
-    if wr > 0.5 and best_level + 1 in SKILL_TO_ELO:
-        next_elo = SKILL_TO_ELO[best_level + 1]
-        estimated = base_elo + (next_elo - base_elo) * (wr - 0.5) * 2
-    elif wr < 0.5 and best_level - 1 in SKILL_TO_ELO:
-        prev_elo = SKILL_TO_ELO[best_level - 1]
-        estimated = base_elo - (base_elo - prev_elo) * (0.5 - wr) * 2
-    else:
-        estimated = base_elo
+    # Căutăm ratingul ELO (între 400 și 3500) care maximizează probabilitatea rezultatelor observate
+    for candidate_elo in range(400, 3501, 5):
+        log_likelihood = 0.0
+        for level, (wins, draws, losses) in results.items():
+            opp_elo = SKILL_TO_ELO.get(level)
+            if opp_elo is None:
+                continue
 
-    return round(estimated)
+            # Scorul așteptat conform formulei standard Elo
+            expected = 1.0 / (1.0 + 10.0 ** ((opp_elo - candidate_elo) / 400.0))
+            expected = min(max(expected, 1e-6), 1.0 - 1e-6)
+
+            # Puncte obținute vs. partide jucate (1 punct = victorie, 0.5 = remiză)
+            games = wins + draws + losses
+            points = wins + 0.5 * draws
+
+            log_likelihood += points * math.log(expected) + (games - points) * math.log(1.0 - expected)
+
+        if log_likelihood > best_log_likelihood:
+            best_log_likelihood = log_likelihood
+            best_elo = candidate_elo
+
+    return best_elo
+
 
 
 def main():
@@ -172,13 +181,14 @@ def main():
     )
     parser.add_argument("--verbose", action="store_true", help="Print individual game results")
     parser.add_argument("--simulations", type=int, default=50, help="MCTS simulations per move (default: 50)")
+    parser.add_argument("--c-puct", type=float, default=1.5, help="MCTS exploration constant (default: 1.5; try 0.75 for SF models)")
     args = parser.parse_args()
 
     print("=" * 60)
     print("🧠 DANIBOT ELO ESTIMATOR")
     print("=" * 60)
     print(f"Model: {args.model_path}")
-    print(f"Strategy: {args.strategy}")
+    print(f"Strategy: {args.strategy}" + (f" (sim={args.simulations}, c_puct={args.c_puct})" if args.strategy == "mcts" else ""))
     print(f"Games per level: {args.games}")
     print(f"Max moves/game: {args.max_moves}")
     print(f"Skill levels: {args.min_level} → {args.max_level}")
@@ -195,6 +205,10 @@ def main():
     danibot.epsilon = 0.0
     danibot.model.load_state_dict(torch.load(args.model_path, map_location=danibot.device))
     danibot.model.eval()
+
+    if hasattr(danibot, "mcts") and danibot.mcts is not None:
+        danibot.mcts.c_puct = args.c_puct
+
     print(f"✅ Loaded weights from {args.model_path} on {danibot.device}\n")
     sys.stdout.flush()
 
@@ -218,6 +232,7 @@ def main():
             num_games=args.games,
             max_moves=args.max_moves,
             strategy=args.strategy,
+            simulations=args.simulations,
             verbose=args.verbose,
         )
 
@@ -258,6 +273,8 @@ def main():
     output = {
         "model_path": args.model_path,
         "strategy": args.strategy,
+        "simulations": args.simulations if args.strategy == "mcts" else None,
+        "c_puct": args.c_puct if args.strategy == "mcts" else None,
         "estimated_elo": estimated_elo,
         "games_per_level": args.games,
         "max_moves": args.max_moves,

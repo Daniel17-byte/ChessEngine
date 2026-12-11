@@ -189,7 +189,7 @@ def make_mcts(model, reuse_tree=False):
     accumulate across moves) rather than throughput, so it is opt-in.
     """
     return MCTS(model, torch.device('cpu'), move_to_idx, move_list,
-                encode_board_array, reuse_tree=reuse_tree)
+                encode_board_array, c_puct=0.75, reuse_tree=reuse_tree)
 
 
 # ── self-play ────────────────────────────────────────────────────────────────
@@ -328,38 +328,67 @@ def play_match_game(mcts_a, mcts_b, game, simulations, a_is_white, opening_plies
     return result if result in RESULT_VALUE else '*'
 
 
+def _init_gating_worker(cand_state, champ_state, worker_threads, settings):
+    global _gate_mcts_c, _gate_mcts_h, _gate_settings
+    torch.set_num_threads(worker_threads)
+    torch.set_num_interop_threads(1)
+
+    cand_model = ChessNet(N_MOVES)
+    cand_model.load_state_dict(cand_state)
+    champ_model = ChessNet(N_MOVES)
+    champ_model.load_state_dict(champ_state)
+
+    reuse_tree = settings[3]
+    _gate_mcts_c = make_mcts(freeze_for_inference(cand_model.eval()), reuse_tree=reuse_tree)
+    _gate_mcts_h = make_mcts(freeze_for_inference(champ_model.eval()), reuse_tree=reuse_tree)
+    _gate_settings = settings
+
+
+def _gating_worker(job):
+    pair_idx, game_offset, base_seed = job
+    simulations, opening_plies, max_plies, _ = _gate_settings
+    cand_is_white = (game_offset == 0)
+
+    # Aceeași deschidere aleatorie pentru ambele partide din pereche (alb / negru)
+    pair_seed = base_seed + pair_idx * 9973
+    random.seed(pair_seed)
+    np.random.seed(pair_seed)
+    torch.manual_seed(pair_seed)
+
+    result = play_match_game(
+        _gate_mcts_c, _gate_mcts_h, TrainingGame(),
+        simulations, cand_is_white, opening_plies, max_plies
+    )
+    return cand_is_white, result
+
+
 def gating_match(candidate, champion, games, simulations, opening_plies, max_plies,
-                 reuse_tree=False):
-    """Score the candidate against the champion. Returns (score, wins, draws, losses).
+                 reuse_tree=False, workers=None, worker_threads=1, seed=1234):
+    """Score the candidate against the champion în paralel pe toate nucleele CPU."""
+    num_workers = min(workers or available_cpus(), games)
+    cand_state = {k: v.detach().cpu() for k, v in candidate.state_dict().items()}
+    champ_state = {k: v.detach().cpu() for k, v in champion.state_dict().items()}
+    settings = (simulations, opening_plies, max_plies, reuse_tree)
 
-    Score counts a draw as half a point, so 0.5 means "no better than the
-    incumbent". Colors alternate so an opening advantage cannot decide it.
-    """
-    mcts_c = make_mcts(freeze_for_inference(candidate), reuse_tree=reuse_tree)
-    mcts_h = make_mcts(freeze_for_inference(champion), reuse_tree=reuse_tree)
-    game = TrainingGame()
+    jobs = [(i // 2, i % 2, seed) for i in range(games)]
     wins = draws = losses = capped = 0
-    opening_rng = None
 
-    for i in range(games):
-        # Both colors receive exactly the same random opening in each pair.
-        if i % 2 == 0:
-            opening_rng = random.getstate()
-        else:
-            random.setstate(opening_rng)
-        cand_is_white = (i % 2 == 0)
-        result = play_match_game(mcts_c, mcts_h, game, simulations, cand_is_white,
-                                 opening_plies, max_plies)
-        if result == '*':
-            capped += 1
-        elif result == '1/2-1/2':
-            draws += 1
-        elif (result == '1-0') == cand_is_white:
-            wins += 1
-        else:
-            losses += 1
-        emit(gating_progress={"played": i + 1, "of": games,
-                              "w": wins, "d": draws, "l": losses, "capped": capped})
+    with mp.get_context('spawn').Pool(
+            num_workers,
+            initializer=_init_gating_worker,
+            initargs=(cand_state, champ_state, worker_threads, settings),
+    ) as pool:
+        for idx, (cand_is_white, result) in enumerate(pool.imap_unordered(_gating_worker, jobs, chunksize=1), start=1):
+            if result == '*':
+                capped += 1
+            elif result == '1/2-1/2':
+                draws += 1
+            elif (result == '1-0') == cand_is_white:
+                wins += 1
+            else:
+                losses += 1
+            emit(gating_progress={"played": idx, "of": games,
+                                  "w": wins, "d": draws, "l": losses, "capped": capped})
 
     scored = wins + draws + losses
     score = (wins + 0.5 * draws) / scored if scored else None
@@ -591,6 +620,9 @@ def main():
                     opening_plies=args.random_opening_plies,
                     max_plies=args.max_plies,
                     reuse_tree=args.reuse_tree,
+                    workers=workers,
+                    worker_threads=args.worker_threads,
+                    seed=args.seed + epoch * 100000,
                 )
                 # A truncated match is inconclusive, even if its completed subset looks good.
                 promoted = score is not None and w + d + l == args.gating_games and score >= args.gating_threshold
