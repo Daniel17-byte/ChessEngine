@@ -228,19 +228,29 @@ def parse_csv_move(board: chess.Board, move_text: str, move_format: str) -> ches
     raise ValueError(f"Could not parse move '{move_text}' as {move_format}")
 
 
+def _resolve_col(fieldnames, *candidates) -> str | None:
+    if not fieldnames:
+        return None
+    mapping = {c.lower(): c for c in fieldnames}
+    for cand in candidates:
+        if cand.lower() in mapping:
+            return mapping[cand.lower()]
+    return None
+
+
 def validate_csv_columns(fieldnames) -> None:
-    required = {"FEN", "Move"}
-    actual = set(fieldnames or [])
-    if not required.issubset(actual):
-        missing = ", ".join(sorted(required - actual))
-        print(f"CSV is missing required columns: {missing}", file=sys.stderr)
+    if _resolve_col(fieldnames, "FEN") is None or _resolve_col(fieldnames, "Move") is None:
+        print("CSV is missing required columns: FEN, Move (or fen, move)", file=sys.stderr)
         raise SystemExit(1)
 
 def csv_has_result_column(csv_path: Path, encoding: str) -> bool:
     with csv_path.open("r", newline="", encoding=encoding, errors="replace") as f:
         reader = csv.DictReader(f)
         fields = reader.fieldnames or []
-        return "StockfishValue" in fields or "Result" in fields
+        return any(
+            _resolve_col(fields, col) is not None
+            for col in ("sf_value", "StockfishValue", "Result", "result")
+        )
 
 
 def fen_ply(fen: str) -> int:
@@ -315,12 +325,18 @@ def iterate_csv_chunks(
         reader = csv.DictReader(f)
         validate_csv_columns(reader.fieldnames)
 
+        fen_col = _resolve_col(reader.fieldnames, "FEN", "fen")
+        move_col = _resolve_col(reader.fieldnames, "Move", "move")
+        game_col = _resolve_col(reader.fieldnames, "GameId", "game_id")
+        split_col = _resolve_col(reader.fieldnames, "Split", "split")
+        sf_col = _resolve_col(reader.fieldnames, "sf_value", "StockfishValue")
+        res_col = _resolve_col(reader.fieldnames, "Result", "result")
+
         boards: list[chess.Board] = []
         labels: list[int] = []
         values: list[float] = []
-        explicit_ids = "GameId" in reader.fieldnames
-        prepared_split = "Split" in reader.fieldnames
-        has_sf_value = "StockfishValue" in (reader.fieldnames or [])
+        explicit_ids = game_col is not None
+        prepared_split = split_col is not None
         if prepared_split and not explicit_ids:
             raise ValueError("Prepared splits require GameId")
         game_id = -1
@@ -330,18 +346,18 @@ def iterate_csv_chunks(
         for row in reader:
             stats["csv_rows_seen"] += 1
 
-            fen = (row.get("FEN") or "").strip()
-            move_text = (row.get("Move") or "").strip()
+            fen = (row.get(fen_col) or "").strip()
+            move_text = (row.get(move_col) or "").strip()
             if not fen or not move_text:
                 stats["invalid_move"] += 1
                 continue
 
             if explicit_ids:
-                explicit_id = (row.get("GameId") or "").strip()
+                explicit_id = (row.get(game_col) or "").strip()
                 if not explicit_id:
                     raise ValueError("GameId is empty; regenerate the dataset before training")
                 if prepared_split:
-                    assigned = (row.get("Split") or "").strip()
+                    assigned = (row.get(split_col) or "").strip()
                     if assigned not in {"train", "validation", "test"}:
                         raise ValueError("Invalid prepared Split; expected train, validation or test")
                     skip_game = assigned != ("train" if split == "train" else "validation")
@@ -379,8 +395,8 @@ def iterate_csv_chunks(
 
             value = 0.0
             if use_result:
-                if has_sf_value:
-                    sf_raw = (row.get("StockfishValue") or "").strip()
+                if sf_col is not None:
+                    sf_raw = (row.get(sf_col) or "").strip()
                     try:
                         value = float(sf_raw)
                         if not (-1.0 <= value <= 1.0):
@@ -389,8 +405,8 @@ def iterate_csv_chunks(
                     except ValueError:
                         stats["invalid_result"] += 1
                         continue
-                else:
-                    result = (row.get("Result") or "").strip()
+                elif res_col is not None:
+                    result = (row.get(res_col) or "").strip()
                     if result not in RESULT_VALUES:
                         stats["invalid_result"] += 1
                         continue
