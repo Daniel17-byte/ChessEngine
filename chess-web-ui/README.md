@@ -128,10 +128,10 @@ rezolva continuarea; adversarul răspunde automat. Sesiunea expiră după o oră
 Validarea urmărește linia soluției din CSV, nu analizează alternative echivalente.
 
 `/watch` afișează partidele PvP active și permite configurarea separată a albului și negrului: oricare dintre cele patru
-modele de producție cu strategie Model/MCTS, sau Stockfish cu nivel 800–3200.
+modele de producție cu strategie Model/MCTS, sau Stockfish cu ținte UCI Elo din intervalul raportat de motor.
 Sunt acceptate model–model, model–Stockfish și Stockfish–Stockfish, inclusiv
-același model cu strategii diferite. Butonul de inversare schimbă culorile. Nivelurile acceptate de motor folosesc UCI Elo;
-în afara intervalului nativ, eticheta `~` indică o aproximare prin Skill Level.
+același model cu strategii diferite. Butonul de inversare schimbă culorile. Nivelurile sunt citite din motor prin `/api/game/live/options`. Valorile din afara
+intervalului nativ sunt respinse; nu se mai aproximează Elo prin Skill Level.
 Tabla de spectator este doar pentru vizionare. Creatorul poate opri partida AI.
 Se pot rula maximum două transmisiuni AI simultan, fiecare limitată la 15 minute
 sau 240 de semimutări. Sesiunile sunt în memorie și dispar la repornirea API-ului.
@@ -164,3 +164,14 @@ modelul activ și strategia. `POST /api/game/models` primește `matchId`, `model
 este locală partidei și păstrează poziția. Actualizează referința MCTS, setează
 c_puct la 1.5 pentru DaniBot / 0.75 pentru celelalte modele și golește arborele
 și cache-ul de evaluări. Greutățile se încarcă prin `load_chessnet_auto`.
+
+### Estimare Elo comparabilă cu Live
+
+`estimate_elo.py` folosește ținte `--min-elo`, `--max-elo`, `--elo-step`,
+în locul vechilor `--min-level`/`--max-level`. Stockfish rulează implicit cu
+1 thread și 0.1 secunde/mutare, ca în Live; `--threads 8` se aplică PyTorch.
+MCTS folosește implicit 200 de simulări și calibrarea modelului. Partidele
+neterminate la limita de semimutări sunt raportate separat, excluse din scor.
+Rezultatele schema_version=2 folosesc ținte UCI Elo drept chei și nu sunt
+comparabile direct cu vechiul tabel Skill Level. Estimarea este relativă la
+aceste ținte și condiții de calcul, nu un rating FIDE sau Chess.com garantat.

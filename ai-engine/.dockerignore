@@ -33,3 +33,12 @@ training-data/
 !norisor.pth
 !norisorV2_best.pth
 !miguelV2_best.pth
+
+# Local Lichess credential
+token_lichess.txt
+
+tools/cutechess/
+
+cutechess_runs/
+
+!cutechess_openings.pgn

@@ -1,0 +1,412 @@
+[
+  {
+    "schema_version": 2,
+    "rating_scale": "Stockfish UCI_Elo targets",
+    "engine": "Stockfish 17.1",
+    "model_path": "miguelV2_best.pth",
+    "strategy": "mcts",
+    "threads": 2,
+    "stockfish_threads": 1,
+    "move_time": 0.1,
+    "simulations": 200,
+    "c_puct": 0.75,
+    "estimated_elo": 2375,
+    "games_per_level": 8,
+    "max_moves": 300,
+    "results": {
+      "1400": {
+        "wins": 8,
+        "draws": 0,
+        "losses": 0,
+        "unfinished": 0,
+        "score_rate": 1.0
+      },
+      "1600": {
+        "wins": 7,
+        "draws": 1,
+        "losses": 0,
+        "unfinished": 0,
+        "score_rate": 0.9375
+      },
+      "1800": {
+        "wins": 6,
+        "draws": 1,
+        "losses": 1,
+        "unfinished": 0,
+        "score_rate": 0.8125
+      },
+      "2000": {
+        "wins": 8,
+        "draws": 0,
+        "losses": 0,
+        "unfinished": 0,
+        "score_rate": 1.0
+      },
+      "2200": {
+        "wins": 5,
+        "draws": 2,
+        "losses": 1,
+        "unfinished": 0,
+        "score_rate": 0.75
+      },
+      "2400": {
+        "wins": 2,
+        "draws": 3,
+        "losses": 3,
+        "unfinished": 0,
+        "score_rate": 0.4375
+      },
+      "2600": {
+        "wins": 1,
+        "draws": 2,
+        "losses": 5,
+        "unfinished": 0,
+        "score_rate": 0.25
+      },
+      "2800": {
+        "wins": 0,
+        "draws": 2,
+        "losses": 6,
+        "unfinished": 0,
+        "score_rate": 0.125
+      },
+      "3000": {
+        "wins": 0,
+        "draws": 1,
+        "losses": 7,
+        "unfinished": 0,
+        "score_rate": 0.0625
+      }
+    },
+    "ok": true,
+    "duration_s": 829.8
+  },
+  {
+    "schema_version": 2,
+    "rating_scale": "Stockfish UCI_Elo targets",
+    "engine": "Stockfish 17.1",
+    "model_path": "miguel_best.pth",
+    "strategy": "mcts",
+    "threads": 2,
+    "stockfish_threads": 1,
+    "move_time": 0.1,
+    "simulations": 200,
+    "c_puct": 0.75,
+    "estimated_elo": 2110,
+    "games_per_level": 8,
+    "max_moves": 300,
+    "results": {
+      "1400": {
+        "wins": 6,
+        "draws": 1,
+        "losses": 1,
+        "unfinished": 0,
+        "score_rate": 0.8125
+      },
+      "1600": {
+        "wins": 5,
+        "draws": 2,
+        "losses": 1,
+        "unfinished": 0,
+        "score_rate": 0.75
+      },
+      "1800": {
+        "wins": 4,
+        "draws": 4,
+        "losses": 0,
+        "unfinished": 0,
+        "score_rate": 0.75
+      },
+      "2000": {
+        "wins": 5,
+        "draws": 0,
+        "losses": 3,
+        "unfinished": 0,
+        "score_rate": 0.625
+      },
+      "2200": {
+        "wins": 0,
+        "draws": 7,
+        "losses": 1,
+        "unfinished": 0,
+        "score_rate": 0.4375
+      },
+      "2400": {
+        "wins": 0,
+        "draws": 3,
+        "losses": 5,
+        "unfinished": 0,
+        "score_rate": 0.1875
+      },
+      "2600": {
+        "wins": 0,
+        "draws": 3,
+        "losses": 5,
+        "unfinished": 0,
+        "score_rate": 0.1875
+      },
+      "2800": {
+        "wins": 0,
+        "draws": 2,
+        "losses": 6,
+        "unfinished": 0,
+        "score_rate": 0.125
+      },
+      "3000": {
+        "wins": 0,
+        "draws": 3,
+        "losses": 5,
+        "unfinished": 0,
+        "score_rate": 0.1875
+      }
+    },
+    "ok": true,
+    "duration_s": 936.9
+  },
+  {
+    "schema_version": 2,
+    "rating_scale": "Stockfish UCI_Elo targets",
+    "engine": "Stockfish 17.1",
+    "model_path": "norisor.pth",
+    "strategy": "mcts",
+    "threads": 2,
+    "stockfish_threads": 1,
+    "move_time": 0.1,
+    "simulations": 200,
+    "c_puct": 0.75,
+    "estimated_elo": 1995,
+    "games_per_level": 8,
+    "max_moves": 300,
+    "results": {
+      "1400": {
+        "wins": 6,
+        "draws": 2,
+        "losses": 0,
+        "unfinished": 0,
+        "score_rate": 0.875
+      },
+      "1600": {
+        "wins": 6,
+        "draws": 2,
+        "losses": 0,
+        "unfinished": 0,
+        "score_rate": 0.875
+      },
+      "1800": {
+        "wins": 2,
+        "draws": 1,
+        "losses": 5,
+        "unfinished": 0,
+        "score_rate": 0.3125
+      },
+      "2000": {
+        "wins": 3,
+        "draws": 2,
+        "losses": 3,
+        "unfinished": 0,
+        "score_rate": 0.5
+      },
+      "2200": {
+        "wins": 1,
+        "draws": 3,
+        "losses": 4,
+        "unfinished": 0,
+        "score_rate": 0.3125
+      },
+      "2400": {
+        "wins": 0,
+        "draws": 3,
+        "losses": 5,
+        "unfinished": 0,
+        "score_rate": 0.1875
+      },
+      "2600": {
+        "wins": 0,
+        "draws": 3,
+        "losses": 5,
+        "unfinished": 0,
+        "score_rate": 0.1875
+      },
+      "2800": {
+        "wins": 0,
+        "draws": 2,
+        "losses": 6,
+        "unfinished": 0,
+        "score_rate": 0.125
+      },
+      "3000": {
+        "wins": 0,
+        "draws": 2,
+        "losses": 6,
+        "unfinished": 0,
+        "score_rate": 0.125
+      }
+    },
+    "ok": true,
+    "duration_s": 670.7
+  },
+  {
+    "schema_version": 2,
+    "rating_scale": "Stockfish UCI_Elo targets",
+    "engine": "Stockfish 17.1",
+    "model_path": "norisorV2_best.pth",
+    "strategy": "mcts",
+    "threads": 2,
+    "stockfish_threads": 1,
+    "move_time": 0.1,
+    "simulations": 200,
+    "c_puct": 0.75,
+    "estimated_elo": 1960,
+    "games_per_level": 8,
+    "max_moves": 300,
+    "results": {
+      "1400": {
+        "wins": 6,
+        "draws": 2,
+        "losses": 0,
+        "unfinished": 0,
+        "score_rate": 0.875
+      },
+      "1600": {
+        "wins": 4,
+        "draws": 2,
+        "losses": 2,
+        "unfinished": 0,
+        "score_rate": 0.625
+      },
+      "1800": {
+        "wins": 2,
+        "draws": 4,
+        "losses": 2,
+        "unfinished": 0,
+        "score_rate": 0.5
+      },
+      "2000": {
+        "wins": 3,
+        "draws": 1,
+        "losses": 4,
+        "unfinished": 0,
+        "score_rate": 0.4375
+      },
+      "2200": {
+        "wins": 0,
+        "draws": 3,
+        "losses": 5,
+        "unfinished": 0,
+        "score_rate": 0.1875
+      },
+      "2400": {
+        "wins": 0,
+        "draws": 2,
+        "losses": 6,
+        "unfinished": 0,
+        "score_rate": 0.125
+      },
+      "2600": {
+        "wins": 0,
+        "draws": 4,
+        "losses": 4,
+        "unfinished": 0,
+        "score_rate": 0.25
+      },
+      "2800": {
+        "wins": 0,
+        "draws": 5,
+        "losses": 3,
+        "unfinished": 0,
+        "score_rate": 0.3125
+      },
+      "3000": {
+        "wins": 0,
+        "draws": 0,
+        "losses": 8,
+        "unfinished": 0,
+        "score_rate": 0.0
+      }
+    },
+    "ok": true,
+    "duration_s": 891.9
+  },
+  {
+    "schema_version": 2,
+    "rating_scale": "Stockfish UCI_Elo targets",
+    "engine": "Stockfish 17.1",
+    "model_path": "danibot.pth",
+    "strategy": "mcts",
+    "threads": 2,
+    "stockfish_threads": 1,
+    "move_time": 0.1,
+    "simulations": 200,
+    "c_puct": 1.5,
+    "estimated_elo": 1775,
+    "games_per_level": 8,
+    "max_moves": 300,
+    "results": {
+      "1400": {
+        "wins": 5,
+        "draws": 1,
+        "losses": 2,
+        "unfinished": 0,
+        "score_rate": 0.6875
+      },
+      "1600": {
+        "wins": 4,
+        "draws": 3,
+        "losses": 1,
+        "unfinished": 0,
+        "score_rate": 0.6875
+      },
+      "1800": {
+        "wins": 0,
+        "draws": 3,
+        "losses": 5,
+        "unfinished": 0,
+        "score_rate": 0.1875
+      },
+      "2000": {
+        "wins": 2,
+        "draws": 2,
+        "losses": 4,
+        "unfinished": 0,
+        "score_rate": 0.375
+      },
+      "2200": {
+        "wins": 0,
+        "draws": 1,
+        "losses": 7,
+        "unfinished": 0,
+        "score_rate": 0.0625
+      },
+      "2400": {
+        "wins": 1,
+        "draws": 2,
+        "losses": 5,
+        "unfinished": 0,
+        "score_rate": 0.25
+      },
+      "2600": {
+        "wins": 0,
+        "draws": 0,
+        "losses": 8,
+        "unfinished": 0,
+        "score_rate": 0.0
+      },
+      "2800": {
+        "wins": 0,
+        "draws": 2,
+        "losses": 6,
+        "unfinished": 0,
+        "score_rate": 0.125
+      },
+      "3000": {
+        "wins": 0,
+        "draws": 1,
+        "losses": 7,
+        "unfinished": 0,
+        "score_rate": 0.0625
+      }
+    },
+    "ok": true,
+    "duration_s": 650.2
+  }
+]

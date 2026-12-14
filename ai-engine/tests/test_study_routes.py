@@ -8,6 +8,7 @@ import study_routes as study
 
 @pytest.fixture
 def client(tmp_path,monkeypatch):
+    monkeypatch.setattr(study, 'installed_elo_options', lambda: {'min':1320,'max':3190,'ratings':[1320,1600,2000,2200,3190],'default':2000})
     path=tmp_path/'puzzles.csv'
     with path.open('w') as stream:
         writer=csv.writer(stream);writer.writerow(['PuzzleId','FEN','Moves','Rating','Themes','GameUrl'])
@@ -56,8 +57,8 @@ def test_stockfish_level_is_explicit_when_elo_unavailable():
         options={'UCI_Elo':SimpleNamespace(min=1320,max=3190),'UCI_LimitStrength':True,'Skill Level':True}
         def configure(self,opts):self.config=opts
     engine=Engine()
-    assert '~1200' in study.configure_strength(engine,1200)
-    assert 'Skill Level' in engine.config
+    with pytest.raises(ValueError):
+        study.configure_strength(engine,1200)
     assert 'UCI Elo' in study.configure_strength(engine,1600)
     assert engine.config['UCI_Elo']==1600
 
