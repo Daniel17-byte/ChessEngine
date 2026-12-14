@@ -2,7 +2,7 @@
 Danibot ELO Estimator
 
 Calculates an approximate ELO rating for the Danibot model by playing
-matches against Stockfish at various known skill levels.
+matches against Stockfish configured with explicit UCI Elo targets.
 """
 
 import sys
@@ -14,32 +14,11 @@ import chess.engine
 import math
 from ChessAI import ChessAI
 
-# Stockfish Skill Level → approximate ELO
-SKILL_TO_ELO = {
-    0: 800,
-    1: 900,
-    2: 1000,
-    3: 1050,
-    4: 1100,
-    5: 1200,
-    6: 1300,
-    7: 1400,
-    8: 1500,
-    9: 1600,
-    10: 1700,
-    11: 1800,
-    12: 1900,
-    13: 2000,
-    14: 2100,
-    15: 2200,
-    16: 2400,
-    17: 2600,
-    18: 2800,
-    19: 3000,
-    20: 3200,
-}
-
-ENGINE_PATH = "/opt/homebrew/bin/stockfish"
+from pathlib import Path
+from ChessNet import load_chessnet_auto
+from production_models import DEFAULT_MODEL, MODELS
+from stockfish_path import stockfish_path
+from stockfish_strength import configure_elo, elo_bounds
 
 
 def choose_danibot_move(danibot, board: chess.Board, strategy: str, simulations: int = 50):
@@ -51,34 +30,35 @@ def choose_danibot_move(danibot, board: chess.Board, strategy: str, simulations:
 def play_match(
         danibot,
         engine,
-        skill_level,
+        opponent_elo,
         num_games,
         max_moves,
         strategy="model",
         simulations=50,
         verbose=False,
+        move_time=0.1,
+        stockfish_threads=1,
 ):
     """
-    Play num_games between Danibot and Stockfish at a given skill level.
+    Play num_games between Danibot and Stockfish at a given UCI Elo target.
     Danibot alternates white/black each game.
-    Returns (wins, draws, losses) from Danibot's perspective.
+    Returns (wins, draws, losses, unfinished) from the model's perspective.
     """
-    try:
-        engine.configure({"Skill Level": skill_level})
-    except Exception:
-        pass  # Some builds don't support Skill Level
-
+    configure_elo(engine, opponent_elo, stockfish_threads)
+    unfinished = 0
     wins = 0
     draws = 0
     losses = 0
 
     for g in range(num_games):
         board = chess.Board()
+        danibot.mcts.reset_tree()
+        danibot.mcts.clear_cache()
         danibot_is_white = (g % 2 == 0)
         danibot.is_white = danibot_is_white
         move_count = 0
 
-        while not board.is_game_over() and move_count < max_moves:
+        while not board.is_game_over(claim_draw=True) and move_count < max_moves:
             move_count += 1
 
             if (board.turn == chess.WHITE) == danibot_is_white:
@@ -86,14 +66,18 @@ def play_match(
                 if move is None or move not in board.legal_moves:
                     move = list(board.legal_moves)[0] if board.legal_moves else None
             else:
-                result = engine.play(board, chess.engine.Limit(time=0.01))
+                result = engine.play(board, chess.engine.Limit(time=move_time))
                 move = result.move
 
             if move is None:
                 break
             board.push(move)
 
-        result = board.result()
+        result = board.result(claim_draw=True)
+        if result == "*":
+            unfinished += 1
+            if verbose: print(f"  Game {g+1}: unfinished at {move_count} plies; excluded", flush=True)
+            continue
         if result == "1-0":
             if danibot_is_white:
                 wins += 1
@@ -116,10 +100,10 @@ def play_match(
                 else "DRAW"
             )
             color = "White" if danibot_is_white else "Black"
-            print(f"  Game {g+1}: Danibot ({color}) vs Stockfish L{skill_level} → {outcome} ({move_count} moves)")
+            print(f"  Game {g+1}: Danibot ({color}) vs Stockfish UCI Elo {opponent_elo} → {outcome} ({move_count} moves)")
             sys.stdout.flush()
 
-    return wins, draws, losses
+    return wins, draws, losses, unfinished
 
 
 def compute_win_rate(wins, draws, losses):
@@ -134,8 +118,8 @@ def estimate_elo_from_results(results: dict[int, tuple[int, int, int]]) -> int:
     Estimează ratingul ELO prin Maximum Likelihood (curba logistică standard FIDE/Elo),
     folosind simultan toate meciurile jucate împotriva tuturor nivelelor Stockfish.
     """
-    if not results:
-        return 800
+    if not results or not sum(sum(scores) for scores in results.values()):
+        return None
 
     best_elo = 800
     best_log_likelihood = float("-inf")
@@ -144,9 +128,7 @@ def estimate_elo_from_results(results: dict[int, tuple[int, int, int]]) -> int:
     for candidate_elo in range(400, 3501, 5):
         log_likelihood = 0.0
         for level, (wins, draws, losses) in results.items():
-            opp_elo = SKILL_TO_ELO.get(level)
-            if opp_elo is None:
-                continue
+            opp_elo = level
 
             # Scorul așteptat conform formulei standard Elo
             expected = 1.0 / (1.0 + 10.0 ** ((opp_elo - candidate_elo) / 400.0))
@@ -167,128 +149,77 @@ def estimate_elo_from_results(results: dict[int, tuple[int, int, int]]) -> int:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Estimate Danibot ELO rating")
-    parser.add_argument("--games", type=int, default=10, help="Games per skill level")
-    parser.add_argument("--max-moves", type=int, default=200, help="Max moves per game")
-    parser.add_argument("--min-level", type=int, default=0, help="Minimum Stockfish skill level to test")
-    parser.add_argument("--max-level", type=int, default=15, help="Maximum Stockfish skill level to test")
-    parser.add_argument("--model-path", type=str, default="danibot2500.pth", help="Path to model weights (.pth)")
-    parser.add_argument(
-        "--strategy",
-        choices=["model", "mcts"],
-        default="model",
-        help="Evaluation strategy: model (raw policy top-1) or mcts (tree search)",
-    )
-    parser.add_argument("--verbose", action="store_true", help="Print individual game results")
-    parser.add_argument("--simulations", type=int, default=50, help="MCTS simulations per move (default: 50)")
-    parser.add_argument("--c-puct", type=float, default=1.5, help="MCTS exploration constant (default: 1.5; try 0.75 for SF models)")
+    parser = argparse.ArgumentParser(description="Estimate strength relative to Stockfish UCI Elo targets")
+    parser.add_argument('--games', type=int, default=10, help='Games per Elo target')
+    parser.add_argument('--threads', type=int, default=8, help='PyTorch CPU threads (default: 8)')
+    parser.add_argument('--stockfish-threads', type=int, default=1, help='Stockfish threads (default: 1, same as live UI)')
+    parser.add_argument('--move-time', type=float, default=.1, help='Stockfish seconds per move (default: .1, same as live UI)')
+    parser.add_argument('--max-moves', type=int, default=400, help='Maximum plies; unfinished games are excluded')
+    parser.add_argument('--min-elo', type=int, default=None, help='Default: engine minimum')
+    parser.add_argument('--max-elo', type=int, default=None, help='Default: min(2600, engine maximum)')
+    parser.add_argument('--elo-step', type=int, default=200)
+    parser.add_argument('--model-path', default=DEFAULT_MODEL)
+    parser.add_argument('--strategy', choices=['model','mcts'], default='model')
+    parser.add_argument('--simulations', type=int, default=200, help='MCTS simulations (same default as UI)')
+    parser.add_argument('--c-puct', type=float, default=None, help='Default: production model calibration')
+    parser.add_argument('--verbose', action='store_true')
+    parser.add_argument('--output', type=Path, default=Path('elo_estimate.json'))
     args = parser.parse_args()
-
-    print("=" * 60)
-    print("🧠 DANIBOT ELO ESTIMATOR")
-    print("=" * 60)
-    print(f"Model: {args.model_path}")
-    print(f"Strategy: {args.strategy}" + (f" (sim={args.simulations}, c_puct={args.c_puct})" if args.strategy == "mcts" else ""))
-    print(f"Games per level: {args.games}")
-    print(f"Max moves/game: {args.max_moves}")
-    print(f"Skill levels: {args.min_level} → {args.max_level}")
-    print()
-    sys.stdout.flush()
+    if min(args.games,args.threads,args.stockfish_threads,args.max_moves,args.elo_step,args.simulations)<1:
+        parser.error('Counts, threads and Elo step must be positive')
+    if not math.isfinite(args.move_time) or args.move_time<=0:
+        parser.error('--move-time must be positive and finite')
+    if args.c_puct is None:
+        args.c_puct = MODELS.get(Path(args.model_path).name, ('','',.75))[2]
+    if not math.isfinite(args.c_puct) or args.c_puct<=0:
+        parser.error('--c-puct must be positive and finite')
+    if not Path(args.model_path).is_file():
+        parser.error('Model file not found: '+args.model_path)
 
     import torch
+    torch.set_num_threads(args.threads)
+    torch.set_num_interop_threads(1)
+    results = {}; unfinished = {}
+    with chess.engine.SimpleEngine.popen_uci(stockfish_path(), timeout=10) as engine:
+        low, high = elo_bounds(engine)
+        minimum = low if args.min_elo is None else args.min_elo
+        maximum = min(high,2600) if args.max_elo is None else args.max_elo
+        if not low<=minimum<=maximum<=high:
+            parser.error(f'This engine supports UCI Elo {low}–{high}; select a range inside it')
+        targets = sorted({*range(minimum,maximum+1,args.elo_step),maximum})
+        engine_name = engine.id.get('name','Stockfish')
+        print(f'{engine_name}: UCI Elo {low}–{high}; targets: {targets}', flush=True)
+        print(f'Model: {args.model_path} | {args.strategy} | CPU threads: {args.threads}', flush=True)
+        print(f'Stockfish: {args.stockfish_threads} thread(s), {args.move_time}s/move', flush=True)
+        print('Estimate relative to UCI Elo targets at these settings; not a FIDE/Chess.com rating.', flush=True)
+        bot = ChessAI(default_strategy=args.strategy, load_model_from_disk=False)
+        bot.model = load_chessnet_auto(args.model_path, len(bot.idx_to_move), bot.device)
+        bot.model.eval()
+        bot.mcts.model = bot.model
+        bot.mcts.c_puct = args.c_puct
+        bot.epsilon = 0.0
+        for target in targets:
+            print(f'── Stockfish UCI Elo {target} ──', flush=True)
+            w,d,l,u = play_match(bot,engine,target,args.games,args.max_moves,
+                                strategy=args.strategy, simulations=args.simulations,verbose=args.verbose,
+                                move_time=args.move_time,stockfish_threads=args.stockfish_threads)
+            results[target]=(w,d,l);unfinished[target]=u
+            print(f'{w}W / {d}D / {l}L | {u} unfinished (excluded)', flush=True)
 
-    if not os.path.exists(args.model_path):
-        print(f"❌ Model not found: {args.model_path}")
-        sys.exit(1)
-
-    danibot = ChessAI(is_white=True, default_strategy=args.strategy, load_model_from_disk=False)
-    danibot.epsilon = 0.0
-    danibot.model.load_state_dict(torch.load(args.model_path, map_location=danibot.device))
-    danibot.model.eval()
-
-    if hasattr(danibot, "mcts") and danibot.mcts is not None:
-        danibot.mcts.c_puct = args.c_puct
-
-    print(f"✅ Loaded weights from {args.model_path} on {danibot.device}\n")
-    sys.stdout.flush()
-
-    if not os.path.exists(ENGINE_PATH):
-        print(f"❌ Stockfish not found at {ENGINE_PATH}")
-        sys.exit(1)
-
-    engine = chess.engine.SimpleEngine.popen_uci(ENGINE_PATH)
-
-    results = {}
-
-    for level in range(args.min_level, args.max_level + 1):
-        elo = SKILL_TO_ELO.get(level, "?")
-        print(f"── Stockfish Level {level} (ELO ~{elo}) ──")
-        sys.stdout.flush()
-
-        wins, draws, losses = play_match(
-            danibot,
-            engine,
-            level,
-            num_games=args.games,
-            max_moves=args.max_moves,
-            strategy=args.strategy,
-            simulations=args.simulations,
-            verbose=args.verbose,
-        )
-
-        wr = compute_win_rate(wins, draws, losses)
-        results[level] = (wins, draws, losses)
-
-        print(f"   Results: {wins}W / {draws}D / {losses}L  (Win rate: {wr*100:.1f}%)")
-        print()
-        sys.stdout.flush()
-
-        if wins == 0 and draws == 0 and losses >= args.games:
-            print(f"   ⏹ Stopping early at level {level} — reached 0W/0D/{args.games}L")
-            break
-
-    engine.quit()
-
-    if hasattr(danibot, "engine") and danibot.engine:
-        danibot.engine.quit()
-
-    estimated_elo = estimate_elo_from_results(results)
-
-    print("=" * 60)
-    print("📊 RESULTS SUMMARY")
-    print("=" * 60)
-    print(f"{'Level':>6} {'ELO':>6} {'W':>4} {'D':>4} {'L':>4} {'WinRate':>8}")
-    print("-" * 40)
-
-    for level, (w, d, l) in sorted(results.items()):
-        elo = SKILL_TO_ELO.get(level, "?")
-        wr = compute_win_rate(w, d, l)
-        bar = "█" * int(wr * 20) + "░" * (20 - int(wr * 20))
-        print(f"  L{level:>3}  {elo:>5}  {w:>3}  {d:>3}  {l:>3}  {wr*100:>6.1f}%  {bar}")
-
-    print()
-    print(f"🧠 Estimated Danibot ELO ({args.model_path} | {args.strategy}): {estimated_elo}")
-    print("=" * 60)
-
-    output = {
-        "model_path": args.model_path,
-        "strategy": args.strategy,
-        "simulations": args.simulations if args.strategy == "mcts" else None,
-        "c_puct": args.c_puct if args.strategy == "mcts" else None,
-        "estimated_elo": estimated_elo,
-        "games_per_level": args.games,
-        "max_moves": args.max_moves,
-        "results": {
-            str(level): {"wins": w, "draws": d, "losses": l, "win_rate": round(compute_win_rate(w, d, l), 3)}
-            for level, (w, d, l) in results.items()
-        },
-    }
-
-    with open("elo_estimate.json", "w") as f:
-        json.dump(output, f, indent=2)
-    print(f"💾 Results saved to elo_estimate.json")
-    sys.stdout.flush()
+    estimate = estimate_elo_from_results(results)
+    output = dict(schema_version=2, rating_scale='Stockfish UCI_Elo targets', engine=engine_name,
+                  model_path=args.model_path, strategy=args.strategy, threads=args.threads,
+                  stockfish_threads=args.stockfish_threads,move_time=args.move_time,
+                  simulations=args.simulations if args.strategy=='mcts' else None,
+                  c_puct=args.c_puct if args.strategy=='mcts' else None,
+                  estimated_elo=estimate,games_per_level=args.games,max_moves=args.max_moves,
+                  results={str(elo):dict(wins=w,draws=d,losses=l,unfinished=unfinished[elo],
+                           score_rate=compute_win_rate(w,d,l) if w+d+l else None)
+                           for elo,(w,d,l) in results.items()})
+    args.output.write_text(json.dumps(output,indent=2)+'\n')
+    print(f'Estimated strength: {estimate if estimate is not None else "insufficient completed games"}')
+    print(f'Results saved to {args.output}')
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()

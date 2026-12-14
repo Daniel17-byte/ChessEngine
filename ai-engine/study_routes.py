@@ -10,6 +10,7 @@ import chess
 import chess.engine
 from flask import request, jsonify
 from stockfish_path import stockfish_path
+from stockfish_strength import configure_elo, installed_elo_options
 from production_models import DEFAULT_MODEL, MODELS, model_path, available_models
 
 
@@ -34,16 +35,7 @@ def puzzle_row(path, low, high):
 
 
 def configure_strength(engine, rating):
-    option=engine.options.get('UCI_Elo')
-    if option and option.min <= rating <= option.max and 'UCI_LimitStrength' in engine.options:
-        engine.configure({'UCI_LimitStrength':True,'UCI_Elo':rating,'Threads':1})
-        return f'Stockfish {rating} (UCI Elo)'
-    if 'Skill Level' not in engine.options: raise ValueError('Stockfish does not support adjustable strength')
-    level=max(0,min(20,round((rating-800)/100)))
-    settings={'Skill Level':level,'Threads':1}
-    if 'UCI_LimitStrength' in engine.options: settings['UCI_LimitStrength']=False
-    engine.configure(settings)
-    return f'Stockfish ~{rating} (nivel {level}, estimat)'
+    return configure_elo(engine, rating, threads=1)
 
 
 def participant_config(value):
@@ -51,9 +43,10 @@ def participant_config(value):
         raise ValueError('Each participant must be an object')
     identifier = value.get('modelId', DEFAULT_MODEL)
     if identifier == 'stockfish':
-        rating = value.get('rating', 1200)
-        if type(rating) is not int or not 800 <= rating <= 3200:
-            raise ValueError('Stockfish rating must be between 800 and 3200')
+        rating = value.get('rating', 2000)
+        bounds = installed_elo_options()
+        if type(rating) is not int or not bounds['min'] <= rating <= bounds['max']:
+            raise ValueError(f"Stockfish UCI Elo must be between {bounds['min']} and {bounds['max']}")
         return dict(modelId='stockfish', strategy='stockfish', rating=rating)
     model_path(identifier)
     strategy = value.get('strategy', 'model')
@@ -64,7 +57,7 @@ def participant_config(value):
 
 def participant_label(config):
     if config['modelId'] == 'stockfish':
-        return f"Stockfish ~{config['rating']}"
+        return f"Stockfish {config['rating']} (UCI Elo)"
     return f"{MODELS[config['modelId']][0]} · {config['strategy'].upper()}"
 
 
@@ -174,7 +167,11 @@ def register_study_routes(app, current_sessions, session_lock):
 
     @app.get('/api/game/live/options')
     def live_options():
-        return jsonify(models=available_models(), defaultModel=DEFAULT_MODEL, strategies=['model','mcts'])
+        try:
+            stockfish = installed_elo_options()
+        except Exception:
+            stockfish = None
+        return jsonify(models=available_models(), defaultModel=DEFAULT_MODEL, strategies=['model','mcts'], stockfish=stockfish)
 
     @app.post('/api/game/live/create')
     def create_broadcast():
@@ -183,10 +180,12 @@ def register_study_routes(app, current_sessions, session_lock):
         try:
             participants = {
                 'white': participant_config(data.get('white', {'modelId': DEFAULT_MODEL})),
-                'black': participant_config(data.get('black', {'modelId': 'stockfish', 'rating': data.get('rating', 1200)})),
+                'black': participant_config(data.get('black', {'modelId': 'stockfish', 'rating': data.get('rating', 2000)})),
             }
         except (ValueError, TypeError) as exc:
             return jsonify(error=str(exc)), 400
+        except Exception:
+            return jsonify(error='Cannot read Stockfish Elo options'), 503
         if any(c['modelId']=='stockfish' for c in participants.values()) and not stockfish_path():
             return jsonify(error='Stockfish is unavailable'),503
         with lock:

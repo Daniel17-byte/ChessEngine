@@ -1,107 +1,59 @@
 {
+  "schema_version": 2,
+  "rating_scale": "Stockfish UCI_Elo targets",
+  "engine": "Stockfish 17.1",
   "model_path": "miguelV2_best.pth",
   "strategy": "model",
+  "threads": 8,
+  "stockfish_threads": 1,
+  "move_time": 0.1,
   "simulations": null,
   "c_puct": null,
-  "estimated_elo": 1535,
+  "estimated_elo": 1810,
   "games_per_level": 10,
-  "max_moves": 160,
+  "max_moves": 400,
   "results": {
-    "0": {
-      "wins": 10,
-      "draws": 0,
-      "losses": 0,
-      "win_rate": 1.0
-    },
-    "1": {
-      "wins": 9,
-      "draws": 0,
+    "1320": {
+      "wins": 7,
+      "draws": 2,
       "losses": 1,
-      "win_rate": 0.9
+      "unfinished": 0,
+      "score_rate": 0.8
     },
-    "2": {
-      "wins": 9,
+    "1520": {
+      "wins": 5,
+      "draws": 3,
+      "losses": 2,
+      "unfinished": 0,
+      "score_rate": 0.65
+    },
+    "1720": {
+      "wins": 4,
       "draws": 1,
-      "losses": 0,
-      "win_rate": 0.95
+      "losses": 5,
+      "unfinished": 0,
+      "score_rate": 0.45
     },
-    "3": {
-      "wins": 10,
-      "draws": 0,
-      "losses": 0,
-      "win_rate": 1.0
-    },
-    "4": {
-      "wins": 9,
-      "draws": 1,
-      "losses": 0,
-      "win_rate": 0.95
-    },
-    "5": {
-      "wins": 8,
-      "draws": 2,
-      "losses": 0,
-      "win_rate": 0.9
-    },
-    "6": {
-      "wins": 8,
-      "draws": 2,
-      "losses": 0,
-      "win_rate": 0.9
-    },
-    "7": {
+    "1920": {
       "wins": 2,
-      "draws": 4,
+      "draws": 5,
+      "losses": 3,
+      "unfinished": 0,
+      "score_rate": 0.45
+    },
+    "2120": {
+      "wins": 4,
+      "draws": 2,
       "losses": 4,
-      "win_rate": 0.4
+      "unfinished": 0,
+      "score_rate": 0.5
     },
-    "8": {
-      "wins": 0,
-      "draws": 5,
-      "losses": 5,
-      "win_rate": 0.25
-    },
-    "9": {
-      "wins": 0,
-      "draws": 5,
-      "losses": 5,
-      "win_rate": 0.25
-    },
-    "10": {
-      "wins": 0,
-      "draws": 4,
-      "losses": 6,
-      "win_rate": 0.2
-    },
-    "11": {
-      "wins": 1,
-      "draws": 4,
-      "losses": 5,
-      "win_rate": 0.3
-    },
-    "12": {
+    "2200": {
       "wins": 0,
       "draws": 3,
       "losses": 7,
-      "win_rate": 0.15
-    },
-    "13": {
-      "wins": 0,
-      "draws": 5,
-      "losses": 5,
-      "win_rate": 0.25
-    },
-    "14": {
-      "wins": 1,
-      "draws": 2,
-      "losses": 7,
-      "win_rate": 0.2
-    },
-    "15": {
-      "wins": 1,
-      "draws": 2,
-      "losses": 7,
-      "win_rate": 0.2
+      "unfinished": 0,
+      "score_rate": 0.15
     }
   }
 }
