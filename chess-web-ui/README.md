@@ -127,8 +127,10 @@ fără a încărca întregul CSV în memorie. Poți filtra ratingul, cere un ind
 rezolva continuarea; adversarul răspunde automat. Sesiunea expiră după o oră.
 Validarea urmărește linia soluției din CSV, nu analizează alternative echivalente.
 
-`/watch` afișează partidele PvP active și permite pornirea Danibot–Stockfish cu
-nivel selectabil 800–3200. Nivelurile acceptate de motor folosesc UCI Elo;
+`/watch` afișează partidele PvP active și permite configurarea separată a albului și negrului: oricare dintre cele patru
+modele de producție cu strategie Model/MCTS, sau Stockfish cu nivel 800–3200.
+Sunt acceptate model–model, model–Stockfish și Stockfish–Stockfish, inclusiv
+același model cu strategii diferite. Butonul de inversare schimbă culorile. Nivelurile acceptate de motor folosesc UCI Elo;
 în afara intervalului nativ, eticheta `~` indică o aproximare prin Skill Level.
 Tabla de spectator este doar pentru vizionare. Creatorul poate opri partida AI.
 Se pot rula maximum două transmisiuni AI simultan, fiecare limitată la 15 minute

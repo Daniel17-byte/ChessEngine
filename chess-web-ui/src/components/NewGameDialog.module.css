@@ -214,3 +214,20 @@
     font-weight: 600;
 }
 
+
+.overlay { padding:16px; background:#0009; backdrop-filter:blur(5px); }
+.dialog { background:#292822; color:#eeeae1; border:1px solid #514e42; width:100%; max-width:560px; max-height:calc(100dvh - 32px); overflow-y:auto; padding:26px; }
+.dialog h2,.section h3 { color:#eeeae1; }
+.colorBtn,.opponentBtn,.aiBtn { background:#36342d; color:#eeeae1; border-color:#575346; min-width:0; }
+.colorBtn:hover:not(:disabled),.opponentBtn:hover:not(:disabled),.aiBtn:hover:not(:disabled) { background:#444336; border-color:#a5c975; }
+.aiBtnName { color:#eeeae1; }.aiBtnDesc { color:#c1bcae; }
+.section { margin-bottom:20px; }
+@media(max-width:480px) { .dialog{padding:18px}.colorBtn,.opponentBtn{padding:12px 8px;font-size:14px}.colorOptions,.opponentOptions{gap:8px} }
+.selectedDanibot,.selectedStockfish { border-color:#a3c775; background:#a3c77516; box-shadow:inset 0 0 0 1px #a3c775; }
+.selectedDanibot .aiBtnName,.selectedStockfish .aiBtnName { color:#c6e6a3; }
+.colorBtn.selected,.opponentBtn.selected { background:#789d49; border-color:#a3c775; }
+.actions { position:sticky; bottom:-26px; background:#292822; padding:16px 0; margin-top:12px; z-index:1; }
+.startBtn { background:#8caf56; color:#15210c; }
+.cancelBtn { background:#3d3932; color:#eeeae1; }
+.dialog h2 { margin-bottom:18px; }.section h3 { margin-bottom:10px; }
+@media(max-width:480px) { .actions{bottom:-18px}.startBtn,.cancelBtn{padding:12px 8px;font-size:14px} }

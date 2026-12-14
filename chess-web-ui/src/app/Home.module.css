@@ -1,0 +1,19 @@
+.home { color:#eeeae0; }
+.hero { display:grid; grid-template-columns:1.15fr 1fr; gap:40px; align-items:center; padding:clamp(24px,5vw,64px); border:1px solid #ffffff0e; border-radius:18px; background:radial-gradient(ellipse at top right,#3d493126,transparent 70%),#282722; overflow:hidden; }
+.eyebrow { font-size:11px; letter-spacing:2px; color:#b5d68c; font-weight:750; }
+.hero h1 { font-size:clamp(36px,4.6vw,62px); line-height:1.08; letter-spacing:-2px; margin:22px 0; }
+.hero p { font-size:17px; color:#bfbbae; line-height:1.75; max-width:42ch; }
+.primary { display:inline-flex; align-items:center; justify-content:space-between; gap:40px; background:#a7cd73; color:#1b2810; padding:17px 24px; border-radius:9px; font-weight:800; margin:28px 0 18px; box-shadow:0 4px #5d7c3d; }
+.primary:hover { background:#bcdf8d; }
+.hero small { display:block; font-size:12px; color:#ada99c; line-height:1.7; }
+.art { position:relative; aspect-ratio:1; display:grid; place-items:center; isolation:isolate; }
+.chessPattern { position:absolute; inset:12%; transform:rotate(-12deg); border:8px solid #535745; border-radius:12px; background:conic-gradient(#77865f 25%,#c9ccb6 0 50%,#77865f 0 75%,#c9ccb6 0); background-size:25% 25%; box-shadow:0 30px 60px #0005; opacity:.65; }
+.art > span { position:relative; font-size:clamp(150px,22vw,270px); color:#f1eddb; text-shadow:6px 12px 0 #252b21,0 30px 30px #0007; transform:rotate(-8deg); }
+.note { position:absolute; bottom:0; font-size:11px; letter-spacing:.8px; color:#bbb6a9; }
+.cards { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:18px; margin-top:24px; }
+.card { display:flex; flex-direction:column; padding:28px; background:#292822; border:1px solid #ffffff0d; border-radius:12px; transition:background .15s,transform .15s; }
+.card:hover { background:#323129; transform:translateY(-3px); border-color:#a7cd7355; }
+.icon { font-size:38px; color:#bad794; margin-bottom:22px; }.tag { font-size:10px; letter-spacing:1.5px; color:#aaa695; font-weight:700; }
+.card h2 { font-size:21px; margin:10px 0; letter-spacing:-.4px; }.card p { font-size:14px; line-height:1.8; color:#bcb7a9; margin-bottom:24px; }.card strong { margin-top:auto; font-size:13px; color:#c0dd9e; }
+.account { text-align:center; color:#aaa697; font-size:13px; line-height:1.8; padding:26px 12px; }.account a { color:#d5e9bb; text-decoration:underline; text-underline-offset:3px; }
+@media(max-width:850px) { .hero{grid-template-columns:1fr}.art{display:none}.cards{grid-template-columns:1fr}.card{padding:24px}.hero h1{letter-spacing:-1.3px}.hero small{max-width:30ch} }

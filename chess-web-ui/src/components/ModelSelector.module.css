@@ -1,0 +1,6 @@
+.selector { min-width:0; margin:16px; padding:16px; border:1px solid #545043; border-radius:10px; background:#302e27; color:#ebe8de; }
+.selector legend { padding:0 6px; font-size:12px; font-weight:700; color:#bcd992; letter-spacing:.5px; }
+.selector label { display:grid; gap:7px; margin:8px 0 14px; font-size:12px; font-weight:650; color:#bbb6a9; }
+.selector select { width:100%; min-width:0; padding:11px 9px; border:1px solid #625c4e; border-radius:7px; background:#24231f; color:#f2eee3; font-size:14px; }
+.selector p { font-size:13px; line-height:1.5; color:#c8dcb2; }
+.selector [role=alert] { color:#ffb5a8; }.selector:disabled { opacity:.65; }

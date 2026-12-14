@@ -60,3 +60,82 @@ def test_stockfish_level_is_explicit_when_elo_unavailable():
     assert 'Skill Level' in engine.config
     assert 'UCI Elo' in study.configure_strength(engine,1600)
     assert engine.config['UCI_Elo']==1600
+
+
+def test_live_models_have_independent_strategies(client, monkeypatch):
+    import ChessAI as ai
+    calls=[]
+    jobs=[]
+    class Bot:
+        def __init__(self, **config): self.config=config;calls.append(('load',config))
+        def select_move(self, board, strategy):
+            calls.append(('move',self.config['model_id'],strategy,board.turn))
+            if len(board.move_stack)>=2: raise RuntimeError('test finished')
+            return next(iter(board.legal_moves))
+    class Thread:
+        def __init__(self,target,args,**kwargs):jobs.append(lambda:target(*args))
+        def start(self):pass
+    monkeypatch.setattr(ai,'ChessAI',Bot)
+    monkeypatch.setattr(study.threading,'Thread',Thread)
+    monkeypatch.setattr(study.time,'sleep',lambda _:None)
+    monkeypatch.setattr(study,'model_path',lambda name:name)
+    monkeypatch.setattr(study,'stockfish_path',lambda:None)
+    response=client.post('/api/game/live/create',json={
+        'white':{'modelId':'miguelV2_best.pth','strategy':'mcts'},
+        'black':{'modelId':'norisor.pth','strategy':'model'}})
+    assert response.status_code==200
+    jobs[0]()
+    assert calls[2]==('move','miguelV2_best.pth','mcts',True)
+    assert calls[3]==('move','norisor.pth','model',False)
+    state=client.get('/api/game/live/'+response.json['id']).json
+    assert len(state['moves'])==2
+    assert state['white']=='Miguel V2 · MCTS'
+    assert state['black']=='Norisor V1 · MODEL'
+    assert state['participants']['white']['strategy']=='mcts'
+
+
+@pytest.mark.parametrize('side',[
+    {'modelId':'../secret'}, {'modelId':'danibot.pth','strategy':'invalid'},
+    {'modelId':'stockfish','rating':True}, {'modelId':'stockfish','rating':9999}, []
+])
+def test_live_rejects_invalid_participants(client,side):
+    assert client.post('/api/game/live/create',json={'white':side}).status_code==400
+
+
+def test_live_stop_requires_creator_and_limits_active_games(client,monkeypatch):
+    monkeypatch.setattr(study.threading.Thread,'start',lambda self:None)
+    monkeypatch.setattr(study,'model_path',lambda name:name)
+    config={'white':{'modelId':'danibot.pth'},'black':{'modelId':'danibot.pth','strategy':'mcts'}}
+    first=client.post('/api/game/live/create',json=config).json
+    assert client.post('/api/game/live/create',json=config).status_code==200
+    assert client.post('/api/game/live/create',json=config).status_code==409
+    url='/api/game/live/'+first['id']+'/stop'
+    assert client.post(url,json={'stopToken':'wrong'}).status_code==403
+    assert client.post(url,json={'stopToken':first['stopToken']}).status_code==200
+
+
+def test_two_stockfish_instances_keep_separate_levels_and_close(client,monkeypatch):
+    jobs=[]; engines=[]
+    class Engine:
+        options={'UCI_Elo':SimpleNamespace(min=1320,max=3190),'UCI_LimitStrength':True}
+        def __init__(self):self.closed=False;engines.append(self)
+        def configure(self,config):self.config=config
+        def play(self,board,limit):
+            if len(board.move_stack)>=2:raise RuntimeError('test finished')
+            return SimpleNamespace(move=next(iter(board.legal_moves)))
+        def quit(self):self.closed=True
+    class Thread:
+        def __init__(self,target,args,**kwargs):jobs.append(lambda:target(*args))
+        def start(self):pass
+    monkeypatch.setattr(study.threading,'Thread',Thread)
+    monkeypatch.setattr(study.time,'sleep',lambda _:None)
+    monkeypatch.setattr(study,'stockfish_path',lambda:'/test/stockfish')
+    monkeypatch.setattr(study.chess.engine.SimpleEngine,'popen_uci',lambda *a,**k:Engine())
+    result=client.post('/api/game/live/create',json={'white':{'modelId':'stockfish','rating':1600},'black':{'modelId':'stockfish','rating':2200}})
+    assert result.status_code==200
+    jobs[0]()
+    assert [e.config['UCI_Elo'] for e in engines]==[1600,2200]
+    assert all(e.closed for e in engines)
+    state=client.get('/api/game/live/'+result.json['id']).json
+    assert len(state['moves'])==2
+    assert state['white']=='Stockfish 1600 (UCI Elo)'

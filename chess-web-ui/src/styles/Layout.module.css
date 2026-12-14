@@ -1,138 +1,19 @@
-.container {
-    display: flex;
-    flex-direction: column;
-    min-height: 100vh;
-}
 
-.navbar {
-    background-color: #2c3e50;
-    color: white;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-    position: sticky;
-    top: 0;
-    z-index: 100;
-}
-
-.navContent {
-    max-width: 1200px;
-    margin: 0 auto;
-    padding: 0 20px;
-    height: 70px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-}
-
-.logo {
-    font-size: 24px;
-    font-weight: bold;
-    text-decoration: none;
-    color: white;
-    transition: color 0.3s ease;
-}
-
-.logo:hover {
-    color: #4CAF50;
-}
-
-.navLinks {
-    display: flex;
-    gap: 30px;
-    align-items: center;
-    flex: 1;
-    justify-content: flex-end;
-}
-
-.link {
-    color: white;
-    text-decoration: none;
-    font-weight: 500;
-    transition: color 0.3s ease;
-    cursor: pointer;
-}
-
-.link:hover {
-    color: #4CAF50;
-}
-
-.logoutBtn {
-    padding: 8px 16px;
-    background-color: #e74c3c;
-    color: white;
-    border: none;
-    border-radius: 4px;
-    cursor: pointer;
-    font-weight: 500;
-    transition: background-color 0.3s ease;
-}
-
-.logoutBtn:hover {
-    background-color: #c0392b;
-}
-
-.mobileMenuBtn {
-    display: none;
-    background: none;
-    border: none;
-    color: white;
-    font-size: 24px;
-    cursor: pointer;
-}
-
-.mobileMenu {
-    display: none;
-}
-
-.mobileLink {
-    display: block;
-    color: white;
-    text-decoration: none;
-    padding: 10px 20px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-}
-
-.mobileLogoutBtn {
-    width: 100%;
-    padding: 10px 20px;
-    background-color: #e74c3c;
-    color: white;
-    border: none;
-    cursor: pointer;
-}
-
-@media (max-width: 768px) {
-    .navLinks {
-        display: none;
-    }
-
-    .mobileMenuBtn {
-        display: block;
-    }
-
-    .mobileMenu {
-        display: block;
-        background-color: #34495e;
-    }
-}
-
-.main {
-    flex: 1;
-    max-width: 1200px;
-    margin: 0 auto;
-    width: 100%;
-    padding: 20px;
-}
-
-.footer {
-    background-color: #2c3e50;
-    color: rgba(255, 255, 255, 0.6);
-    text-align: center;
-    padding: 8px 10px;
-    margin-top: auto;
-}
-
-.footer p {
-    margin: 0;
-    font-size: 11px;
-}
-
+.container { display:flex; flex-direction:column; min-height:100dvh; }
+.navbar { background:#272622; color:#f3f1eb; border-bottom:1px solid #ffffff0f; position:sticky; top:0; z-index:100; }
+.navContent { max-width:1360px; margin:auto; padding:0 28px; min-height:76px; display:flex; align-items:center; justify-content:space-between; gap:24px; }
+.logo { font-size:22px; font-weight:800; letter-spacing:-.7px; white-space:nowrap; }
+.navLinks { display:flex; gap:6px; align-items:center; }
+.link,.mobileLink { padding:11px 14px; border-radius:8px; font-size:14px; color:#c8c6be; font-weight:600; transition:background .15s,color .15s; }
+.link:hover,.mobileLink:hover { background:#ffffff08; color:white; }
+.link[aria-current=page],.mobileLink[aria-current=page] { color:#c4e79e; background:#91b65a1c; box-shadow:inset 0 -2px #91b65a; }
+.logoutBtn { border:1px solid #58564d; background:transparent; color:#ddd9d0; border-radius:8px; padding:9px 13px; cursor:pointer; }
+.mobileMenuBtn { display:none; border:1px solid #4d4b43; background:#34332d; color:#fff; border-radius:8px; min-width:44px; min-height:44px; font-size:21px; }
+.mobileMenu { padding:8px 18px 18px; border-top:1px solid #ffffff0c; }
+.mobileLink { display:block; }
+.main { flex:1; width:100%; max-width:1320px; padding:28px; margin:auto; min-width:0; }
+.footer { padding:20px; color:#a5a298; text-align:center; font-size:12px; border-top:1px solid #ffffff0c; }
+.skipLink { position:fixed; top:-100px; left:16px; background:#c4e79e; color:#20251a; padding:12px; z-index:2000; border-radius:8px; }
+.skipLink:focus { top:10px; }
+@media(max-width:1050px) { .navLinks{display:none}.mobileMenuBtn{display:block} }
+@media(max-width:600px) { .main{padding:12px}.navContent{padding:0 16px;min-height:64px}.logo{font-size:20px}.footer{padding:16px} }

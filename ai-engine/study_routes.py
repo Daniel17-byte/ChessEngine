@@ -10,6 +10,7 @@ import chess
 import chess.engine
 from flask import request, jsonify
 from stockfish_path import stockfish_path
+from production_models import DEFAULT_MODEL, MODELS, model_path, available_models
 
 
 def puzzle_row(path, low, high):
@@ -43,6 +44,28 @@ def configure_strength(engine, rating):
     if 'UCI_LimitStrength' in engine.options: settings['UCI_LimitStrength']=False
     engine.configure(settings)
     return f'Stockfish ~{rating} (nivel {level}, estimat)'
+
+
+def participant_config(value):
+    if not isinstance(value, dict):
+        raise ValueError('Each participant must be an object')
+    identifier = value.get('modelId', DEFAULT_MODEL)
+    if identifier == 'stockfish':
+        rating = value.get('rating', 1200)
+        if type(rating) is not int or not 800 <= rating <= 3200:
+            raise ValueError('Stockfish rating must be between 800 and 3200')
+        return dict(modelId='stockfish', strategy='stockfish', rating=rating)
+    model_path(identifier)
+    strategy = value.get('strategy', 'model')
+    if strategy not in ('model', 'mcts'):
+        raise ValueError('Model strategy must be model or mcts')
+    return dict(modelId=identifier, strategy=strategy)
+
+
+def participant_label(config):
+    if config['modelId'] == 'stockfish':
+        return f"Stockfish ~{config['rating']}"
+    return f"{MODELS[config['modelId']][0]} · {config['strategy'].upper()}"
 
 
 def board_view(board):
@@ -112,38 +135,60 @@ def register_study_routes(app, current_sessions, session_lock):
             return jsonify(square=state['line'][state['index']][:2])
 
     def play_broadcast(identifier):
-        engine=None
+        engines=[]
         try:
             from ChessAI import ChessAI
             with lock: state=broadcasts[identifier]
-            model=ChessAI(default_strategy='model', model_id='danibot.pth')
-            engine=chess.engine.SimpleEngine.popen_uci(stockfish_path(),timeout=5)
-            label=configure_strength(engine,state['rating'])
-            with lock:state['black']=label
+            players = {}
+            for color, side in ((chess.WHITE, 'white'), (chess.BLACK, 'black')):
+                config = state['participants'][side]
+                if config['modelId'] == 'stockfish':
+                    engine = chess.engine.SimpleEngine.popen_uci(stockfish_path(), timeout=5)
+                    engines.append(engine)
+                    label = configure_strength(engine, config['rating'])
+                    players[color] = engine
+                    with lock: state[side] = label
+                else:
+                    players[color] = ChessAI(is_white=color, default_strategy=config['strategy'], model_id=config['modelId'])
             for _ in range(240):
                 with lock:
                     if state['stop'] or time.time()-state['created']>900:break
                     board=state['board'].copy()
                 if board.is_game_over(claim_draw=True):break
-                move=model.select_move(board,'model') if board.turn else engine.play(board,chess.engine.Limit(time=.1)).move
+                player = players[board.turn]
+                config = state['participants']['white' if board.turn else 'black']
+                move = (player.play(board, chess.engine.Limit(time=.1)).move
+                        if config['modelId'] == 'stockfish' else player.select_move(board, config['strategy']))
                 if move is None or move not in board.legal_moves:raise ValueError('Engine returned no legal move')
-                with lock:state['board'].push(move)
+                with lock:
+                    if state['stop']: break
+                    state['board'].push(move)
                 time.sleep(.35)
             with lock:state['status']='finished' if state['board'].is_game_over(claim_draw=True) else 'stopped'
         except Exception as exc:
             with lock:broadcasts[identifier].update(status='error',error=str(exc))
         finally:
-            if engine is not None:
+            for engine in engines:
                 try:engine.quit()
                 except Exception:pass
+
+    @app.get('/api/game/live/options')
+    def live_options():
+        return jsonify(models=available_models(), defaultModel=DEFAULT_MODEL, strategies=['model','mcts'])
 
     @app.post('/api/game/live/create')
     def create_broadcast():
         data=request.get_json(silent=True) or {}
         if not isinstance(data,dict):return jsonify(error='Expected object'),400
-        rating=data.get('rating',1200)
-        if type(rating) is not int or not 800 <= rating <= 3200:return jsonify(error='Unsupported level'),400
-        if not stockfish_path():return jsonify(error='Stockfish is unavailable'),503
+        try:
+            participants = {
+                'white': participant_config(data.get('white', {'modelId': DEFAULT_MODEL})),
+                'black': participant_config(data.get('black', {'modelId': 'stockfish', 'rating': data.get('rating', 1200)})),
+            }
+        except (ValueError, TypeError) as exc:
+            return jsonify(error=str(exc)), 400
+        if any(c['modelId']=='stockfish' for c in participants.values()) and not stockfish_path():
+            return jsonify(error='Stockfish is unavailable'),503
         with lock:
             clean()
             if sum(s['status']=='playing' for s in broadcasts.values())>=2:return jsonify(error='Two AI broadcasts are already running. Watch an existing game.'),409
@@ -151,7 +196,7 @@ def register_study_routes(app, current_sessions, session_lock):
                 oldest=next((k for k,s in broadcasts.items() if s['status']!='playing'),None)
                 if oldest:broadcasts.pop(oldest)
             identifier='ai-'+secrets.token_hex(8);token=secrets.token_urlsafe(24)
-            broadcasts[identifier]=dict(board=chess.Board(),status='playing',white='Danibot',black=f'Stockfish ~{rating}',rating=rating,created=time.time(),stop=False,token=token)
+            broadcasts[identifier]=dict(board=chess.Board(),status='playing',white=participant_label(participants['white']),black=participant_label(participants['black']),participants=participants,created=time.time(),stop=False,token=token)
             threading.Thread(target=play_broadcast,args=(identifier,),daemon=True).start()
         return jsonify(id=identifier,stopToken=token)
 
@@ -183,7 +228,7 @@ def register_study_routes(app, current_sessions, session_lock):
     def watch_live(identifier):
         with lock:
             state=broadcasts.get(identifier)
-            if state is not None:return jsonify(**board_view(state['board']),id=identifier,white=state['white'],black=state['black'],status=state['status'],error=state.get('error'))
+            if state is not None:return jsonify(**board_view(state['board']),id=identifier,white=state['white'],black=state['black'],status=state['status'],participants=state['participants'],error=state.get('error'))
         with session_lock:state=current_sessions().get(identifier)
         if state is None or state['game_type']!='pvp':return jsonify(error='Live match not found'),404
         with state['move_lock']:

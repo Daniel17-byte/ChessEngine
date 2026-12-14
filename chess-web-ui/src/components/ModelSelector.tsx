@@ -1,5 +1,6 @@
 "use client";
 import {useEffect, useState} from 'react';
+import styles from './ModelSelector.module.css';
 const base = process.env.NEXT_PUBLIC_API_BASE || '/api/game';
 export const DEFAULT_MODEL = 'miguelV2_best.pth';
 type Model = {id:string; name:string; difficulty:string; available:boolean};
@@ -35,7 +36,7 @@ export default function ModelSelector({matchId, disabled=false, onChange, onName
         }catch(e){setError(e instanceof Error?e.message:'Schimbarea a eșuat');}
         finally{setBusy(false);}
     }
-    return <fieldset disabled={disabled||busy||!models.length} style={{padding:12,margin:'12px 0'}}>
+    return <fieldset disabled={disabled||busy||!models.length} className={styles.selector}>
         <legend>Model AI / dificultate</legend>
         <label>Model <select aria-label="Model AI" value={model} onChange={e=>void change(e.target.value,strategy)}>
             {models.map(m=><option key={m.id} value={m.id} disabled={!m.available}>{m.name} — {m.difficulty}{!m.available?' (indisponibil)':''}</option>)}
