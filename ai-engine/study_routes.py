@@ -116,7 +116,7 @@ def register_study_routes(app, current_sessions, session_lock):
         try:
             from ChessAI import ChessAI
             with lock: state=broadcasts[identifier]
-            model=ChessAI(default_strategy='model')
+            model=ChessAI(default_strategy='model', model_id='danibot.pth')
             engine=chess.engine.SimpleEngine.popen_uci(stockfish_path(),timeout=5)
             label=configure_strength(engine,state['rating'])
             with lock:state['black']=label

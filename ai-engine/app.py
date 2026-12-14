@@ -1,3 +1,4 @@
+from production_models import DEFAULT_MODEL, available_models, model_path
 from functools import wraps
 from admin_auth import allowed_origin, install_admin_auth, admin_authorized
 from model_registry import ModelRegistry
@@ -52,10 +53,10 @@ session_lock = threading.Lock()
 last_session_cleanup_ts = 0.0
 
 
-def create_session(game_type="ai", player_color=chess.WHITE, ai_strategy="model"):
+def create_session(game_type="ai", player_color=chess.WHITE, ai_strategy="model", model_id=DEFAULT_MODEL):
     now = time.time()
-    ai_white = ChessAI(is_white=True, default_strategy=ai_strategy) if game_type == "ai" and player_color == chess.BLACK else None
-    ai_black = ChessAI(is_white=False, default_strategy=ai_strategy) if game_type == "ai" and player_color == chess.WHITE else None
+    ai_white = ChessAI(is_white=True, default_strategy=ai_strategy, model_id=model_id) if game_type == "ai" and player_color == chess.BLACK else None
+    ai_black = ChessAI(is_white=False, default_strategy=ai_strategy, model_id=model_id) if game_type == "ai" and player_color == chess.WHITE else None
     return {
         "game": Game(ai_white, ai_black),
         "move_lock": threading.RLock(),
@@ -433,6 +434,35 @@ def reset():
         'is_insufficient_material': game.board.is_insufficient_material()
     })
 
+@app.route('/api/game/models', methods=['GET', 'POST'])
+def game_models():
+    data = request.get_json(silent=True) or {} if request.method == 'POST' else {}
+    if not isinstance(data, dict):
+        return jsonify(error='Expected object'), 400
+    session = get_session(resolve_match_id(data))
+    if session is None:
+        return jsonify(error='Game not found'), 404
+    with session['move_lock']:
+        game = session['game']
+        bot = game.ai_white or game.ai_black
+        if request.method == 'POST':
+            if bot is None or session['game_type'] != 'ai':
+                return jsonify(error='Only AI games support model selection'), 400
+            strategy = data.get('strategy', bot.default_strategy)
+            if strategy not in ('model', 'mcts'):
+                return jsonify(error='Invalid strategy'), 400
+            try:
+                bot.change_model(data.get('modelId', bot.model_id))
+            except (ValueError, TypeError):
+                return jsonify(error='Invalid or unavailable model'), 400
+            except Exception:
+                app.logger.exception('Failed to load production model')
+                return jsonify(error='Model could not be loaded; previous model retained'), 503
+            bot.default_strategy = strategy
+        return jsonify(models=available_models(), defaultModel=DEFAULT_MODEL,
+                       activeModel=bot.model_id if bot else None,
+                       strategy=bot.default_strategy if bot else None)
+
 @app.route('/api/game/start_new_game', methods=['POST'])
 def start_new_game():
     """Start a new game with specified settings."""
@@ -442,6 +472,11 @@ def start_new_game():
     ai_strategy = data.get('aiStrategy', 'model')  # "model" = Danibot, "stockfish" = Stockfish
     player_id = data.get('playerId')
     match_id = resolve_match_id(data)
+    model_id = data.get('modelId', DEFAULT_MODEL)
+    try:
+        model_path(model_id)
+    except (ValueError, TypeError):
+        return jsonify(error='Invalid or unavailable model'), 400
 
     if game_type not in ('ai', 'pvp'):
         return jsonify({'error': 'Invalid game type'}), 400
@@ -453,7 +488,7 @@ def start_new_game():
         return jsonify({'error': 'Invalid player color'}), 400
 
     # Validate AI strategy
-    if ai_strategy not in ['model', 'stockfish']:
+    if ai_strategy not in ['model', 'mcts', 'stockfish']:
         ai_strategy = 'model'
 
     # Set player color dynamically based on request
@@ -471,7 +506,7 @@ def start_new_game():
             if any(owner != str(player_id) and seat == player_color for owner, seat in registered.items()):
                 return jsonify({'error': 'Player color is already occupied'}), 409
         else:
-            session = create_session(game_type=game_type, player_color=player_color, ai_strategy=ai_strategy)
+            session = create_session(game_type=game_type, player_color=player_color, ai_strategy=ai_strategy, model_id=model_id)
             game_sessions[match_id] = session
 
         session['game_type'] = game_type

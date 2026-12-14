@@ -24,6 +24,7 @@ export enum AiOpponent {
 export type GameResult = "win" | "loss" | "draw" | null;
 
 interface ChessContextType {
+    aiMatchId: string | null;
     moves: MoveEntry[];
     setMoveHistory: (moves: MoveEntry[]) => void;
     undoPlayerMove: () => Promise<void>;
@@ -352,6 +353,7 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             gameType,
             playerColor,
             aiOpponent,
+            aiMatchId,
             pvpMatchId,
             opponentId,
             setGameSettings,

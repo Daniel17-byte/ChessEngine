@@ -1,17 +1,107 @@
 {
-  "model_path": "norisor.pth",
-  "strategy": "mcts",
-  "simulations": 15000,
-  "c_puct": 0.75,
-  "estimated_elo": 2200,
-  "games_per_level": 1,
+  "model_path": "miguelV2_best.pth",
+  "strategy": "model",
+  "simulations": null,
+  "c_puct": null,
+  "estimated_elo": 1535,
+  "games_per_level": 10,
   "max_moves": 160,
   "results": {
-    "15": {
-      "wins": 0,
+    "0": {
+      "wins": 10,
+      "draws": 0,
+      "losses": 0,
+      "win_rate": 1.0
+    },
+    "1": {
+      "wins": 9,
+      "draws": 0,
+      "losses": 1,
+      "win_rate": 0.9
+    },
+    "2": {
+      "wins": 9,
       "draws": 1,
       "losses": 0,
-      "win_rate": 0.5
+      "win_rate": 0.95
+    },
+    "3": {
+      "wins": 10,
+      "draws": 0,
+      "losses": 0,
+      "win_rate": 1.0
+    },
+    "4": {
+      "wins": 9,
+      "draws": 1,
+      "losses": 0,
+      "win_rate": 0.95
+    },
+    "5": {
+      "wins": 8,
+      "draws": 2,
+      "losses": 0,
+      "win_rate": 0.9
+    },
+    "6": {
+      "wins": 8,
+      "draws": 2,
+      "losses": 0,
+      "win_rate": 0.9
+    },
+    "7": {
+      "wins": 2,
+      "draws": 4,
+      "losses": 4,
+      "win_rate": 0.4
+    },
+    "8": {
+      "wins": 0,
+      "draws": 5,
+      "losses": 5,
+      "win_rate": 0.25
+    },
+    "9": {
+      "wins": 0,
+      "draws": 5,
+      "losses": 5,
+      "win_rate": 0.25
+    },
+    "10": {
+      "wins": 0,
+      "draws": 4,
+      "losses": 6,
+      "win_rate": 0.2
+    },
+    "11": {
+      "wins": 1,
+      "draws": 4,
+      "losses": 5,
+      "win_rate": 0.3
+    },
+    "12": {
+      "wins": 0,
+      "draws": 3,
+      "losses": 7,
+      "win_rate": 0.15
+    },
+    "13": {
+      "wins": 0,
+      "draws": 5,
+      "losses": 5,
+      "win_rate": 0.25
+    },
+    "14": {
+      "wins": 1,
+      "draws": 2,
+      "losses": 7,
+      "win_rate": 0.2
+    },
+    "15": {
+      "wins": 1,
+      "draws": 2,
+      "losses": 7,
+      "win_rate": 0.2
     }
   }
 }

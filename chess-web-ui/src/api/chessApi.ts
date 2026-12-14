@@ -5,6 +5,7 @@ export interface GameRequestContext {
     matchId?: number | string | null;
     playerId?: string | null;
     deferAi?: boolean;
+    modelId?: string;
 }
 
 const withMatchIdQuery = (path: string, context?: GameRequestContext): string => {
@@ -138,6 +139,7 @@ export const startNewGame = async (
                 gameType,
                 playerColor,
                 aiStrategy,
+                modelId: context?.modelId,
                 matchId: context?.matchId,
                 playerId: context?.playerId,
             }),

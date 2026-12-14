@@ -1,4 +1,3 @@
-from model_registry import ModelRegistry
 from pathlib import Path
 import chess
 import chess.engine
@@ -19,7 +18,8 @@ except ImportError:
     _cy_encode = None
 
 from ArchiveAlpha import encode_board_array
-from ChessNet import ChessNet
+from ChessNet import ChessNet, load_chessnet_auto
+from production_models import DEFAULT_MODEL, MODELS, model_path as production_model_path
 from mcts import MCTS
 
 def _fast_encode(board):
@@ -63,7 +63,7 @@ else:
 
 
 class ChessAI:
-    def __init__(self, is_white=True, default_strategy: Optional[str] = None, load_model_from_disk: bool = True):
+    def __init__(self, is_white=True, default_strategy: Optional[str] = None, load_model_from_disk: bool = True, model_id: str = DEFAULT_MODEL):
         self.is_white = is_white
         self.board = chess.Board()
         # Allow CPU inference when an accelerator is unavailable in the server environment.
@@ -79,23 +79,12 @@ class ChessAI:
         else:
             self.device = torch.device('cpu')
 
-        self.model = ChessNet(len(move_list))
-        self.model.to(self.device)
-        registry = ModelRegistry(Path(__file__).resolve().parent)
-        model_path = registry.active_path() if load_model_from_disk else registry.root / "danibot.pth"
-        if load_model_from_disk and os.path.exists(model_path):
-            try:
-                state_dict = torch.load(model_path, map_location=self.device)
-                self.model.load_state_dict(state_dict)
-                print(f"Model loaded successfully from {model_path}")
-            except (RuntimeError, KeyError) as e:
-                print(f"⚠️ Could not load model from {model_path}: {e}")
-                print("Architecture mismatch — training from scratch.")
-                if registry.manifest.exists():
-                    raise RuntimeError("The active registered model could not be loaded") from e
-                # Keep existing files intact; loading a game must not rename model artifacts.
-        elif load_model_from_disk:
-            print(f"Model not found ({model_path}) - training from scratch.")
+        self.model_id = model_id
+        if load_model_from_disk:
+            self.model = load_chessnet_auto(production_model_path(model_id), len(move_list), self.device)
+        else:
+            # Explicit training-only construction; disk weights always use auto detection.
+            self.model = ChessNet(len(move_list)).to(self.device)
 
         # Only load Stockfish if the strategy might need it
         needs_stockfish = default_strategy in (None, 'stockfish')
@@ -131,7 +120,19 @@ class ChessAI:
             move_to_idx=self.move_to_idx,
             idx_to_move=self.idx_to_move,
             encode_fn=_fast_encode,
+            c_puct=MODELS[model_id][2],
         )
+
+    def change_model(self, model_id):
+        # Load fully before replacing the working model; failures leave it intact.
+        model = load_chessnet_auto(production_model_path(model_id), len(move_list), self.device)
+        model.eval()
+        self.model = model
+        self.model_id = model_id
+        self.mcts.model = self.model
+        self.mcts.c_puct = MODELS[model_id][2]
+        self.mcts.reset_tree()
+        self.mcts.clear_cache()
 
     def move_to_index(self, move_uci: str) -> int:
         return self.move_to_idx.get(move_uci, -1)
@@ -269,7 +270,7 @@ class ChessAI:
     def _top_legal_model_moves(self, board: chess.Board, prediction: torch.Tensor, top_n: int):
         return self._get_legal_and_top_model_moves(board, prediction, top_n, cache={})
 
-    def get_best_move_from_model(self, board: chess.Board, top_n: int = 4, depth: int = 1) -> Optional[chess.Move]:
+    def get_best_move_from_model(self, board: chess.Board, top_n: int = 5, depth: int = 1) -> Optional[chess.Move]:
         self.board = board
 
         prediction_cache = {}

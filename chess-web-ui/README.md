@@ -148,3 +148,17 @@ average, and 200+ are blunders. Brilliant is a conservative heuristic for a
 uniquely strong move offering valuable material, with at most 15 centipawns lost;
 it is not a proof of a sound sacrifice. Missing/failed analysis is shown as
 unavailable. Analysis runs on a bounded background queue; responses return pending grades immediately, and board polling refreshes them. Player moves and AI replies use separate requests so the accepted player move is displayed before the AI responds.
+
+### Modele de producție
+
+Jocurile AI pornesc implicit cu Miguel V2 (`miguelV2_best.pth`). Selectorul din
+New Game și din partida activă oferă DaniBot (Începător), Norisor V1 (Mediu),
+Norisor V2 (Avansat) și Miguel V2 (Campion), cu strategii Model/MCTS.
+Nivelurile sunt etichete de dificultate, nu ratinguri Elo măsurate.
+
+`GET /api/game/models?matchId=...` returnează catalogul, disponibilitatea,
+modelul activ și strategia. `POST /api/game/models` primește `matchId`, `modelId`
+(numele unui fișier din catalog) și `strategy` (`model` sau `mcts`). Schimbarea
+este locală partidei și păstrează poziția. Actualizează referința MCTS, setează
+c_puct la 1.5 pentru DaniBot / 0.75 pentru celelalte modele și golește arborele
+și cache-ul de evaluări. Greutățile se încarcă prin `load_chessnet_auto`.

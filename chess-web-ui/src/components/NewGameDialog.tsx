@@ -7,6 +7,8 @@ import { startNewGame } from "../api/chessApi";
 import { getMatchById, getQueueStatus, joinQueue, leaveQueue, QueueStatusResponse } from "../api/matchmakingApi";
 import styles from "./NewGameDialog.module.css";
 
+import ModelSelector, {DEFAULT_MODEL} from "./ModelSelector";
+
 interface NewGameDialogProps {
     isOpen: boolean;
     onClose: () => void;
@@ -17,6 +19,8 @@ const NewGameDialog: React.FC<NewGameDialogProps> = ({ isOpen, onClose }) => {
     const [selectedGameType, setSelectedGameType] = useState<GameType>(GameType.AI);
     const [selectedColor, setSelectedColor] = useState<PlayerColor>(PlayerColor.WHITE);
     const [selectedOpponent, setSelectedOpponent] = useState<AiOpponent>(AiOpponent.DANIBOT);
+    const [modelId,setModelId] = useState(DEFAULT_MODEL);
+    const [modelStrategy,setModelStrategy] = useState('model');
     const [isLoading, setIsLoading] = useState(false);
     const [queueStatus, setQueueStatus] = useState<QueueStatusResponse | null>(null);
     const [queueError, setQueueError] = useState<string | null>(null);
@@ -122,8 +126,8 @@ const NewGameDialog: React.FC<NewGameDialogProps> = ({ isOpen, onClose }) => {
             const responseData = await startNewGame(
                 selectedGameType,
                 backendPlayerColor,
-                selectedOpponent,
-                { matchId: aiMatchId }
+                selectedOpponent === AiOpponent.STOCKFISH ? "stockfish" : modelStrategy,
+                { matchId: aiMatchId, modelId }
             );
 
             if (!responseData.success) {
@@ -227,7 +231,7 @@ const NewGameDialog: React.FC<NewGameDialogProps> = ({ isOpen, onClose }) => {
                                 disabled={isLoading}
                             >
                                 <span className={styles.aiBtnIcon}>🧠</span>
-                                <span className={styles.aiBtnName}>Danibot</span>
+                                <span className={styles.aiBtnName}>Modele AI</span>
                                 <span className={styles.aiBtnDesc}>Custom Neural Network</span>
                             </button>
                             <button
@@ -243,6 +247,7 @@ const NewGameDialog: React.FC<NewGameDialogProps> = ({ isOpen, onClose }) => {
                     </div>
                 )}
 
+                {selectedGameType === GameType.AI && selectedOpponent !== AiOpponent.STOCKFISH && <ModelSelector disabled={isLoading} onChange={(id,mode)=>{setModelId(id);setModelStrategy(mode);}} />}
                 <div className={styles.actions}>
                     <button
                         className={styles.startBtn}

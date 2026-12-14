@@ -2,6 +2,7 @@
 import React, { useState, useEffect } from "react";
 import styles from "../app/play/Play.module.css";
 import ChessBoard from "./ChessBoard";
+import ModelSelector from "./ModelSelector";
 import NewGameDialog from "./NewGameDialog";
 import { GameOverModal } from "./GameOverModal";
 import { MatchStatus } from "./MatchStatus";
@@ -22,6 +23,8 @@ function Quality({ move }: { move?: MoveEntry }) {
 export default function PlayContent() {
     const { toggleBoardFlip, gameType, playerColor, aiOpponent, isGameOver, gameStarted,
         isLoading, moves, undoPlayerMove, opponentId, fen } = useChess();
+    const [modelName,setModelName] = useState("Miguel V2");
+    const {aiMatchId} = useChess();
     const [showNewGameDialog, setShowNewGameDialog] = useState(false);
     const [reviewPly, setReviewPly] = useState<number | null>(null);
     useEffect(() => { setReviewPly(null); }, [gameStarted]);
@@ -38,7 +41,7 @@ export default function PlayContent() {
             +{advantage}
         </span>
     ) : null;
-    const opponent = gameType === "ai" ? (aiOpponent === "model" ? "Danibot" : "Stockfish") : opponentId || "Opponent";
+    const opponent = gameType === "ai" ? (aiOpponent === "model" ? modelName : "Stockfish") : opponentId || "Opponent";
     const status = !gameStarted ? "Choose your next challenge" : isGameOver ? "Game finished" :
         isLoading ? (gameType === "ai" && fen.split(" ")[1] !== (playerColor === "white" ? "w" : "b") ? "AI is thinking…" : "Sending move…") :
         fen.split(" ")[1] === (playerColor === "white" ? "w" : "b") ? "Your turn" : "Opponent’s turn";
@@ -64,6 +67,7 @@ export default function PlayContent() {
                         {gameType === "ai" && <button onClick={() => void undoPlayerMove()} disabled={isLoading || isGameOver || !moves.some(move => move.color === playerColor)} title="Take back your move and the computer reply. Available during an active game.">↶ Undo move</button>}
                     </div>
                     {gameStarted && <MatchStatus />}
+                    {gameStarted && gameType === "ai" && aiOpponent === "model" && <ModelSelector matchId={aiMatchId} disabled={isLoading} onName={setModelName} />}
                     <section className={styles.history} aria-label="Move history"><h2>Moves</h2>
                         <div className={styles.reviewControls} aria-label="Navigare prin istoricul mutărilor">
                             <button aria-label="Poziția inițială" disabled={!moves.length} onClick={() => setReviewPly(0)}>⏮</button>
