@@ -16,3 +16,20 @@ build/
 .admin-token
 
 training_checks/
+
+# Large datasets are runtime inputs, never image layers.
+**/*.csv
+**/*.pgn
+**/*.zst
+**/*.gz
+**/*.zip
+**/*.torrent
+training-data/
+
+# Ship only the four selectable production models.
+**/*.pt
+**/*.pth
+!danibot.pth
+!norisor.pth
+!norisorV2_best.pth
+!miguelV2_best.pth

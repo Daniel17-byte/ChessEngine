@@ -28,6 +28,19 @@ nu trebuie să izoleze clienții între ei (de exemplu unele rețele Guest).
 
 ## Traseul cererilor
 
+Imaginea AI exclude CSV/PGN, arhivele și checkpointurile de antrenare. Include
+cele patru modele de producție: `danibot.pth`, `norisor.pth`,
+`norisorV2_best.pth` și `miguelV2_best.pth`. Folderul local
+`ai-engine/training-data` este montat read-only în `/app/training-data`, inclusiv
+`lichess_db_puzzle.csv` pentru puzzle-uri. Dataseturile de training necesare în
+Docker se pun în acest folder și se referă prin calea din container; CSV-urile
+aflate direct în `ai-engine` nu mai sunt copiate în imagine.
+
+Dacă un build anterior a eșuat cu `no space left on device`, poți elibera cache-ul
+de build nefolosit cu `docker builder prune`, apoi relua `docker compose up --build -d`.
+Comanda de prune cere confirmare și elimină cache-ul nefolosit pentru build-uri,
+fără să șteargă dataseturile locale sau volumele de baze de date.
+
 - Browser → aceeași origine, `/api/...` → Nginx → **gateway-api** → serviciul intern.
 - Browser → aceeași origine, `/socket.io/...` → Nginx → serverul Socket.IO al AI.
   Acesta este canalul live pentru Admin; gateway-ul MVC existent proxy-ează HTTP,
