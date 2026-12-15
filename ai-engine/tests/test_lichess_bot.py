@@ -3,12 +3,12 @@ import chess
 from lichess_bot import policy_move, board_from_state, challenge_allowed
 
 
-def test_policy_never_uses_search():
+def test_model_dispatch_uses_three_candidates_without_mcts():
     bot=Mock()
     board=chess.Board()
     bot.get_best_move_from_model.return_value=chess.Move.from_uci('e2e4')
     assert policy_move(bot,board).uci()=='e2e4'
-    bot.get_best_move_from_model.assert_called_once_with(board,top_n=1,depth=3,deadline=None)
+    bot.get_best_move_from_model.assert_called_once_with(board,top_n=3,depth=3,deadline=None)
     bot.mcts.search.assert_not_called()
 
 
@@ -83,13 +83,13 @@ def test_restores_existing_server_game_instead_of_challenging():
     runner.api.stream.assert_not_called()
 
 
-def test_model_dispatch_matches_depth_one_for_black():
+def test_model_dispatch_for_black():
     from lichess_bot import choose_move
     bot = Mock(last_mate=None)
     board = board_from_state('startpos', {'moves': 'e2e4'})
     choose_move(bot, board, 'model')
     assert bot.is_white is False
-    bot.get_best_move_from_model.assert_called_once_with(board, top_n=1, depth=3, deadline=None)
+    bot.get_best_move_from_model.assert_called_once_with(board, top_n=3, depth=3, deadline=None)
     bot.mcts.search.assert_not_called()
 
 

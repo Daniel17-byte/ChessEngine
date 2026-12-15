@@ -1,4 +1,4 @@
-"""Lichess BOT bridge: MCTS (default 4000 sim on Blitz 3+2) or fast policy inference."""
+"""Lichess BOT bridge: Clock-aware MCTS or neural minimax."""
 import argparse
 import json
 import logging
@@ -63,15 +63,38 @@ def choose_move(bot, board, strategy='mcts', simulations=4000, *, deadline=None,
     return move
 
 
-def search_budget(state, color):
-    """Seconds available for search, reserving time for transmission and future moves."""
-    side = 'w' if color else 'b'
+def search_plan(state, color, depth, simulations):
+    """Return seconds, target plies and simulation cap. Lichess clocks are ms."""
+    side, other = ('w', 'b') if color else ('b', 'w')
     remaining = state.get(side + 'time')
     if remaining is None:
-        return None
-    usable = max(0, remaining - 500)
-    increment = state.get(side + 'inc', 0)
-    return min(usable / 5, usable / 35 + 0.75 * increment) / 1000
+        return None, depth, simulations
+    usable = max(0, remaining - 500) / 1000
+    inc = state.get(side + 'inc', 0) / 1000
+    base = min(usable / 5, usable / 35 + 0.75 * inc)
+    opponent = state.get(other + 'time')
+    if opponent is None or usable < 30:
+        return base, depth, simulations
+
+    # Credit both players with ten future increments. A short clock with a
+    # large increment is less vulnerable than the same clock in sudden death.
+    rival = opponent / 1000
+    rival_inc = state.get(other + 'inc', inc * 1000) / 1000
+    lead = usable - rival
+    ratio = (usable + 10 * inc) / max(1, rival + 10 * rival_inc)
+    if lead >= 60 and ratio >= 3:
+        factor, extra = 2, 4
+    elif lead >= 20 and ratio >= 1.5:
+        factor, extra = 1.5, 2
+    else:
+        return base, depth, simulations
+    # Keep a reserve for future moves. Never spend the entire lead at once.
+    budget = min(usable / 5, base * factor, base + 6, base + lead / 10)
+    return budget, depth + extra, int(simulations * factor)
+
+
+def search_budget(state, color):
+    return search_plan(state, color, DEFAULT_DEPTH, 4000)[0]
 
 
 def board_from_state(initial_fen, state):
@@ -133,12 +156,18 @@ class Runner:
                         moves = state.get('moves', '')
                         if board.turn != color or board.is_game_over() or submitted == moves:
                             continue
-                        budget = search_budget(state, color)
+                        budget, depth, simulations = search_plan(state, color, self.depth, self.simulations)
                         deadline = None if budget is None else started + budget
                         with self.inference_lock:
-                            move = choose_move(self.bot, board, self.strategy, self.simulations, deadline=deadline, depth=self.depth)
-                            mode = (f'mcts {self.bot.mcts.last_simulations}/{self.simulations}'
-                                    if self.strategy == 'mcts' else 'model') + f' mate depth={self.depth}'
+                            move = choose_move(self.bot, board, self.strategy, simulations,
+                                               deadline=deadline, depth=depth)
+                            if self.strategy == 'mcts':
+                                mode = f'mcts {self.bot.mcts.last_simulations}/{simulations}, mate target={depth}'
+                            elif self.bot.last_mate:
+                                mode = f'model mate in {self.bot.last_mate[1]}'
+                            else:
+                                mode = f'model depth={self.bot.last_depth}/{depth}'
+                        LOG.info('%s clocks (ms): white=%s black=%s', game_id, state.get('wtime'), state.get('btime'))
                         elapsed = time.monotonic() - started
                         if move is None or move not in board.legal_moves:
                             raise ValueError('Model returned an illegal move')
@@ -314,9 +343,9 @@ def main():
     parser.add_argument('--token-file', type=Path, default=ROOT / 'token_lichess.txt')
     parser.add_argument('--model-path', type=Path, default=ROOT / DEFAULT_MODEL)
     parser.add_argument('--strategy', choices=['model', 'mcts'], default='mcts', help='Strategy: mcts (default) or model')
-    parser.add_argument('--simulations', type=int, default=4000, help='MCTS simulations when --strategy mcts (default: 4000)')
+    parser.add_argument('--simulations', type=int, default=4000, help='Base MCTS simulations (default 4000, up to 2x with clock advantage)')
     parser.add_argument('--depth', type=int, default=DEFAULT_DEPTH,
-                        help='Mate search depth in plies for both strategies (3 = mate in 2, 5 = mate in 3)')
+                        help='Base depth in plies for model and mate search (up to 4 extra with clock advantage)')
     parser.add_argument('--threads', type=int, default=8, help='PyTorch CPU threads')
     parser.add_argument('--allow-rated', action='store_true', help='Also accept rated challenges')
     parser.add_argument('--auto-challenge', action='store_true', help='Automatically challenge online BOTs to rated Blitz (3+2)')
@@ -347,8 +376,8 @@ def main():
     bot.mcts.draw_on_threefold = True
     bot.model_id = args.model_path.name
     bot.mcts.c_puct = MODELS[bot.model_id][2] if bot.model_id in MODELS else 0.75
-    mode_desc = f'mcts (max {args.simulations} sim, c_puct={bot.mcts.c_puct})' if args.strategy == 'mcts' else 'model top_n=3'
-    mode_desc += f' | mate depth={args.depth} plies'
+    mode_desc = f'mcts (base {args.simulations} sim, c_puct={bot.mcts.c_puct})' if args.strategy == 'mcts' else 'model top_n=3'
+    mode_desc += f' | base depth={args.depth} plies, adaptive clocks'
     LOG.info('Account: %s | model: %s | %s | %s', account['username'], args.model_path.name, mode_desc, bot.device)
     if args.check:
         move = choose_move(bot, chess.Board(), args.strategy, args.simulations, depth=args.depth)

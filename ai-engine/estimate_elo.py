@@ -7,6 +7,7 @@ import chess
 import chess.engine
 import math
 from ChessAI import ChessAI
+from repetition import played_result
 
 from pathlib import Path
 from ChessNet import load_chessnet_auto
@@ -61,7 +62,7 @@ def play_match(
         bot.is_white = bot_is_white
         move_count = 0
 
-        while not board.is_game_over(claim_draw=True) and move_count < max_moves:
+        while played_result(board) == '*' and move_count < max_moves:
             move_count += 1
 
             if (board.turn == chess.WHITE) == bot_is_white:
@@ -76,7 +77,7 @@ def play_match(
                 break
             board.push(move)
 
-        result = board.result(claim_draw=True)
+        result = played_result(board)
         if verbose:
             color = "White" if bot_is_white else "Black"
             matchup = f"  Game {g+1}: {label} ({color}) vs Stockfish UCI Elo {opponent_elo}"

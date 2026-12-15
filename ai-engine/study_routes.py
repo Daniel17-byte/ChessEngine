@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 import chess
 import chess.engine
+from repetition import played_result
 from flask import request, jsonify
 from stockfish_path import stockfish_path
 from stockfish_strength import configure_elo, installed_elo_options
@@ -66,8 +67,8 @@ def board_view(board):
     for move in board.move_stack:
         moves.append({'san':replay.san(move),'uci':move.uci(),'color':'white' if replay.turn else 'black'})
         replay.push(move)
-    return {'board':board.fen(),'moves':moves,'result':board.result(claim_draw=True),
-            'finished':board.is_game_over(claim_draw=True)}
+    result = played_result(board)
+    return {'board':board.fen(),'moves':moves,'result':result, 'finished':result != '*'}
 
 
 def register_study_routes(app, current_sessions, session_lock):
@@ -147,7 +148,7 @@ def register_study_routes(app, current_sessions, session_lock):
                 with lock:
                     if state['stop'] or time.time()-state['created']>900:break
                     board=state['board'].copy()
-                if board.is_game_over(claim_draw=True):break
+                if played_result(board) != '*':break
                 player = players[board.turn]
                 config = state['participants']['white' if board.turn else 'black']
                 move = (player.play(board, chess.engine.Limit(time=.1)).move
@@ -157,7 +158,7 @@ def register_study_routes(app, current_sessions, session_lock):
                     if state['stop']: break
                     state['board'].push(move)
                 time.sleep(.35)
-            with lock:state['status']='finished' if state['board'].is_game_over(claim_draw=True) else 'stopped'
+            with lock:state['status']='finished' if played_result(state['board']) != '*' else 'stopped'
         except Exception as exc:
             with lock:broadcasts[identifier].update(status='error',error=str(exc))
         finally:
@@ -220,7 +221,7 @@ def register_study_routes(app, current_sessions, session_lock):
             if state['game_type']=='pvp' and len(state['player_colors'])==2:
                 with state['move_lock']:
                     board=state['game'].board
-                    if not board.is_game_over(claim_draw=True):result.append(dict(id=key,kind='pvp',white='Jucător cu albele',black='Jucător cu negrele',status='playing',plies=len(board.move_stack)))
+                    if played_result(board) == '*':result.append(dict(id=key,kind='pvp',white='Jucător cu albele',black='Jucător cu negrele',status='playing',plies=len(board.move_stack)))
         return jsonify(matches=result)
 
     @app.get('/api/game/live/<identifier>')

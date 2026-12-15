@@ -86,7 +86,7 @@ class Game:
             or is_stalemate
             or is_insufficient_material
             or is_fifty_moves
-            or can_claim_threefold_repetition
+            or is_repetition
         )
 
         return {

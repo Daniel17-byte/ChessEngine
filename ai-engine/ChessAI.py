@@ -2,6 +2,7 @@ from pathlib import Path
 import chess
 import chess.engine
 import random
+import time
 from typing import Optional
 import torch
 import numpy as np
@@ -21,6 +22,7 @@ from ArchiveAlpha import encode_board_array
 from ChessNet import ChessNet, load_chessnet_auto
 from production_models import DEFAULT_MODEL, MODELS, model_path as production_model_path
 from mcts import MCTS
+from repetition import protected_move
 from mate_search import DEFAULT_DEPTH, forced_mate
 
 def _fast_encode(board):
@@ -124,6 +126,7 @@ class ChessAI:
             c_puct=MODELS[model_id][2],
             mate_depth=DEFAULT_DEPTH,
         )
+        self.mcts.draw_on_threefold = True
 
     def change_model(self, model_id):
         # Load fully before replacing the working model; failures leave it intact.
@@ -281,7 +284,12 @@ class ChessAI:
         depth also controls the existing minimax when top_n exceeds one.
         """
         self.board = board
-        self.last_mate = forced_mate(board, DEFAULT_DEPTH if depth is None else depth, deadline)
+        self.last_depth = 0
+        mate_deadline = deadline
+        if deadline is not None and top_n > 1 and depth and depth > 1:
+            now = time.monotonic()
+            mate_deadline = now + (deadline - now) * 0.2
+        self.last_mate = forced_mate(board, DEFAULT_DEPTH if depth is None else depth, mate_deadline)
         if self.last_mate:
             return self.last_mate[0]
         if depth is None:
@@ -289,7 +297,6 @@ class ChessAI:
 
         prediction_cache = {}
         move_cache = {}
-        eval_cache = {}
         prediction = self._predict_policy(board, prediction_cache)
         legal_moves, top_moves = self._get_legal_and_top_model_moves(board, prediction, top_n, move_cache)
 
@@ -297,8 +304,13 @@ class ChessAI:
             return None
         if not top_moves:
             return random.choice(legal_moves)
+        def ranked_moves():
+            return self._get_legal_and_top_model_moves(
+                board, prediction, len(legal_moves), move_cache)[1]
+
+        self.last_depth = 1
         if depth <= 1 or len(top_moves) == 1:
-            return top_moves[0]
+            return protected_move(board, top_moves[0], ranked_moves, deadline)
 
         root_turn = board.turn
 
@@ -308,10 +320,10 @@ class ChessAI:
             return val if b.turn == root_turn else -val
 
         def model_minimax(board_, depth_, alpha, beta, maximizing):
-            key = (self._board_cache_key(board_), depth_, maximizing)
-            cached_eval = eval_cache.get(key)
-            if cached_eval is not None:
-                return cached_eval
+            if deadline is not None and time.monotonic() >= deadline - 0.015:
+                raise TimeoutError
+            if board_.is_repetition(3) or board_.is_fifty_moves():
+                return (0.0, None)
 
             if depth_ == 0 or board_.is_game_over():
                 if board_.is_checkmate():
@@ -322,14 +334,12 @@ class ChessAI:
                     result = (0.0, None)
                 else:
                     result = (nn_eval(board_), None)
-                eval_cache[key] = result
                 return result
 
             pred_ = self._predict_policy(board_, prediction_cache)
             moves_, top_moves_ = self._get_legal_and_top_model_moves(board_, pred_, top_n, move_cache)
             if not moves_:
                 result = (nn_eval(board_), None)
-                eval_cache[key] = result
                 return result
             if not top_moves_:
                 top_moves_ = moves_
@@ -339,8 +349,10 @@ class ChessAI:
 
             for move in top_moves_:
                 board_.push(move)
-                eval_, _ = model_minimax(board_, depth_ - 1, alpha, beta, not maximizing)
-                board_.pop()
+                try:
+                    eval_, _ = model_minimax(board_, depth_ - 1, alpha, beta, not maximizing)
+                finally:
+                    board_.pop()
 
                 if maximizing:
                     if eval_ > best_eval:
@@ -357,12 +369,24 @@ class ChessAI:
                     break
 
             result = (best_eval, best_move_)
-            eval_cache[key] = result
             return result
 
-        _, best_move = model_minimax(board, depth, float('-inf'), float('inf'), True)
+        # Only commit a fully searched root. A timeout keeps the previous move.
+        best_move = top_moves[0]
+        iterations = range(2, depth + 1) if deadline is not None else (depth,)
+        for target in iterations:
+            try:
+                _, candidate = model_minimax(board, target, float('-inf'), float('inf'), True)
+            except TimeoutError:
+                if deadline is None:
+                    raise
+                break
+            if candidate is not None:
+                best_move = candidate
+                self.last_depth = target
+            # A win in the restricted policy tree is not a proven forced mate.
         if best_move and best_move in legal_moves:
-            return best_move
+            return protected_move(board, best_move, ranked_moves, deadline)
 
         return top_moves[0] if top_moves else random.choice(legal_moves)
 

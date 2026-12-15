@@ -11,6 +11,7 @@ import numpy as np
 import torch
 import chess
 from mate_search import forced_mate
+from repetition import protected_move
 from native_search import search as native
 
 try:
@@ -365,7 +366,11 @@ class MCTS:
                 self.reset_tree()
                 return self.last_mate[0]
         root = self._acquire_root(board, add_noise=add_noise)
-        self.last_simulations = self._run_simulations(root, board, simulations, deadline)
+        search_deadline = deadline
+        if deadline is not None and self.draw_on_threefold:
+            # Leave room for the last inference batch and repetition check.
+            search_deadline -= min(.1, max(0, deadline - time.monotonic()) * .1)
+        self.last_simulations = self._run_simulations(root, board, simulations, search_deadline)
         # When even one batch would be too late, use the highest legal policy prior.
         if self.last_simulations == 0 and root.children:
             best = max(root.children, key=lambda child: child.prior).move
@@ -374,6 +379,13 @@ class MCTS:
         if best is None:
             legal = list(board.legal_moves)
             return random.choice(legal) if legal else None
+
+        if self.draw_on_threefold and not add_noise:
+            def ranked_moves():
+                ordered = sorted(root.children, key=lambda c: (c.visit_count, c.prior), reverse=True)
+                return (child.move for child in ordered)
+            best = protected_move(board, best, ranked_moves, deadline,
+                                  rejected={c.move for c in root.children if c.visit_count and c.q_value < 0})
 
         # Pregătește automat sub-arborele pentru mutarea jucată
         if self.reuse_tree:
