@@ -299,19 +299,20 @@ class ChessAI:
         return self._get_legal_and_top_model_moves(board, prediction, top_n, cache={})
 
     def get_best_move_from_model(self, board: chess.Board, top_n: int = 5, depth: int | None = None,
-                                 *, deadline=None) -> Optional[chess.Move]:
+                                 *, deadline=None, extend_search=False) -> Optional[chess.Move]:
         """Check all legal mating lines before narrowing to neural candidates.
 
         By default use direct inference with a three-ply mate check. Explicit
         depth also controls the existing minimax when top_n exceeds one.
         """
         self.board = board
+        self.last_target = depth or 1
         self.last_depth = 0
         self.last_widths = (0, 0)
         mate_deadline = deadline
         if deadline is not None and top_n > 1 and depth and depth > 1:
             now = time.monotonic()
-            mate_deadline = now + (deadline - now) * 0.2
+            mate_deadline = now + (deadline - now) * (0.10 if extend_search else 0.20)
         self.last_mate = forced_mate(board, DEFAULT_DEPTH if depth is None else depth, mate_deadline)
         if self.last_mate:
             return self.last_mate[0]
@@ -418,14 +419,24 @@ class ChessAI:
 
         # Only commit a fully searched root. A timeout keeps the previous move.
         best_move = top_moves[0]
-        iterations = range(2, depth + 1) if deadline is not None else (depth,)
+        limit = depth + 2 if extend_search and deadline is not None else depth
+        iterations = range(2, limit + 1) if deadline is not None else (depth,)
+        last_cost = 0.0
         for target in iterations:
+            started = time.monotonic() if deadline is not None else 0.0
+            if target > depth:
+                # Avoid spending the lead on an iteration unlikely to finish.
+                if deadline - started < max(.15, 1.5 * last_cost + .055):
+                    break
+                self.last_target = target
             try:
                 _, candidate = model_minimax(board, target, float('-inf'), float('inf'), True)
             except TimeoutError:
                 if deadline is None:
                     raise
                 break
+            if deadline is not None:
+                last_cost = time.monotonic() - started
             if candidate is not None:
                 best_move = candidate
                 self.last_depth = target

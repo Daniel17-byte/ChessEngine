@@ -13,7 +13,7 @@ def test_clock_lead(color):
     base, depth, sims = search_plan(state, color, 3, 4000)
     assert (depth, sims) == (3, 4000)
     state[rival] = 90000
-    assert search_plan(state, color, 3, 4000)[1:] == (5, 6000)
+    assert search_plan(state, color, 3, 4000)[1:] == (6, 7200)
     state[rival] = 10000
     budget, depth, sims = search_plan(state, color, 3, 4000)
     assert budget == pytest.approx(base + 6)
@@ -84,3 +84,35 @@ def test_conversion_preference_is_bounded():
     assert conversion_value(.99, 5, -4) > conversion_value(.85, 5, 5)
     assert conversion_value(.5, -2, -4) == .5
     assert conversion_value(-.4, 5, 3) == -.4
+
+
+def test_blitz_trace_retains_depth_until_clocks_converge():
+    extra = 0
+    for own, rival, expected in [
+        (187070,144090,7), (187770,139070,7), (193700,123470,8),
+        (194280,119490,8), (190980,118660,8), (185400,117320,8),
+        (186080,115260,8), (178960,113670,8), (150000,120000,7),
+        (135000,120000,7), (128000,120000,5), (120000,120000,5)]:
+        state = dict(wtime=own, btime=rival, winc=2000, binc=2000)
+        budget, depth, _ = search_plan(state, True, 5, 4000, previous_extra=extra)
+        assert depth == expected
+        assert budget <= (own - 500) / 5000
+        extra = depth - 5
+
+
+def test_spare_time_extends_only_when_enabled():
+    board = chess.Board()
+    bot = ChessAI.__new__(ChessAI)
+    bot._predict_policy = Mock(return_value=torch.zeros(1))
+    bot._predict_policy_and_value = lambda *_: (None, .0)
+    def moves(b, *_):
+        legal = list(b.legal_moves)
+        return legal, legal[:2]
+    bot._get_legal_and_top_model_moves = moves
+    with patch('ChessAI.time.monotonic', return_value=0):
+        for enabled, target in [(True,5),(False,3)]:
+            move = bot.get_best_move_from_model(board, top_n=3, depth=3,
+                                                 deadline=10, extend_search=enabled)
+            assert move in board.legal_moves
+            assert bot.last_depth == bot.last_target == target
+            assert not board.move_stack

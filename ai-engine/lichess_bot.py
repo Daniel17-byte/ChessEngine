@@ -42,17 +42,18 @@ class API:
                     yield json.loads(line)
 
 
-def policy_move(bot, board, depth=DEFAULT_DEPTH, deadline=None):
-    return bot.get_best_move_from_model(board, top_n=3, depth=depth, deadline=deadline)
+def policy_move(bot, board, depth=DEFAULT_DEPTH, deadline=None, extend=False):
+    options = {'extend_search': True} if extend else {}
+    return bot.get_best_move_from_model(board, top_n=3, depth=depth, deadline=deadline, **options)
 
 
-def choose_move(bot, board, strategy='mcts', simulations=4000, *, deadline=None, depth=DEFAULT_DEPTH):
+def choose_move(bot, board, strategy='mcts', simulations=4000, *, deadline=None, depth=DEFAULT_DEPTH, extend=False):
     if strategy not in ('model', 'mcts') or (strategy == 'mcts' and simulations < 1):
         raise ValueError('Expected model or mcts with positive simulations')
     bot.is_white = board.turn
     bot.board = board
     if strategy == 'model':
-        move = policy_move(bot, board, depth, deadline)
+        move = policy_move(bot, board, depth, deadline, extend)
         mate = bot.last_mate
     else:
         move = bot.mcts.search(board, simulations=simulations, add_noise=False,
@@ -63,7 +64,7 @@ def choose_move(bot, board, strategy='mcts', simulations=4000, *, deadline=None,
     return move
 
 
-def search_plan(state, color, depth, simulations):
+def search_plan(state, color, depth, simulations, *, previous_extra=0):
     """Return seconds, target plies and simulation cap. Lichess clocks are ms."""
     side, other = ('w', 'b') if color else ('b', 'w')
     remaining = state.get(side + 'time')
@@ -82,14 +83,17 @@ def search_plan(state, color, depth, simulations):
     rival_inc = state.get(other + 'inc', inc * 1000) / 1000
     lead = usable - rival
     ratio = (usable + 10 * inc) / max(1, rival + 10 * rival_inc)
+    # Different entry and exit thresholds avoid switching tiers after each move.
     if lead >= 60 and ratio >= 3:
         factor, extra = 2, 4
-    elif lead >= 20 and ratio >= 1.5:
+    elif (lead >= 55 and ratio >= 1.45) or (previous_extra >= 3 and lead >= 40 and ratio >= 1.30):
+        factor, extra = 1.8, 3
+    elif (lead >= max(20, 3 * rival_inc) and ratio >= 1.20) or (previous_extra >= 2 and lead >= 10 and ratio >= 1.08):
         factor, extra = 1.5, 2
     else:
         return base, depth, simulations
-    # Keep a reserve for future moves. Never spend the entire lead at once.
-    budget = min(usable / 5, base * factor, base + 6, base + lead / 10)
+    # Taper the extra time as the clocks converge, keeping a network reserve.
+    budget = min(usable / 5, base * factor, base + 6, base + lead / 8)
     return budget, depth + extra, int(simulations * factor)
 
 
@@ -127,6 +131,7 @@ class Runner:
         self.stop = threading.Event()
 
     def game(self, game_id):
+        previous_extra = 0
         try:
             while not self.stop.is_set():
                 try:
@@ -156,18 +161,20 @@ class Runner:
                         moves = state.get('moves', '')
                         if board.turn != color or board.is_game_over() or submitted == moves:
                             continue
-                        budget, depth, simulations = search_plan(state, color, self.depth, self.simulations)
+                        budget, depth, simulations = search_plan(
+                            state, color, self.depth, self.simulations, previous_extra=previous_extra)
+                        previous_extra = depth - self.depth
                         deadline = None if budget is None else started + budget
                         with self.inference_lock:
                             move = choose_move(self.bot, board, self.strategy, simulations,
-                                               deadline=deadline, depth=depth)
+                                               deadline=deadline, depth=depth, extend=previous_extra > 0)
                             if self.strategy == 'mcts':
                                 mode = f'mcts {self.bot.mcts.last_simulations}/{simulations}, mate target={depth}'
                             elif self.bot.last_mate:
                                 mode = f'model mate in {self.bot.last_mate[1]}'
                             else:
                                 root_n, reply_n = self.bot.last_widths
-                                mode = (f'model depth={self.bot.last_depth}/{depth} '
+                                mode = (f'model depth={self.bot.last_depth}/{self.bot.last_target} base={self.depth} '
                                         f'root_n={root_n} reply_cap={reply_n}')
                         LOG.info('%s clocks (ms): white=%s black=%s', game_id, state.get('wtime'), state.get('btime'))
                         elapsed = time.monotonic() - started
@@ -347,7 +354,7 @@ def main():
     parser.add_argument('--strategy', choices=['model', 'mcts'], default='mcts', help='Strategy: mcts (default) or model')
     parser.add_argument('--simulations', type=int, default=4000, help='Base MCTS simulations (default 4000, up to 2x with clock advantage)')
     parser.add_argument('--depth', type=int, default=DEFAULT_DEPTH,
-                        help='Base depth in plies for model and mate search (up to 4 extra with clock advantage)')
+                        help='Base depth in plies for model and mate search (up to 4 extra with clock advantage, plus 2 opportunistic model plies)')
     parser.add_argument('--threads', type=int, default=8, help='PyTorch CPU threads')
     parser.add_argument('--allow-rated', action='store_true', help='Also accept rated challenges')
     parser.add_argument('--auto-challenge', action='store_true', help='Automatically challenge online BOTs to rated Blitz (3+2)')
