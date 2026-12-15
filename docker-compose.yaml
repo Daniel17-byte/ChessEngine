@@ -38,6 +38,7 @@ services:
       context: ./users-be
       additional_contexts:
         shared-parent: ./parent
+        shared-common: ./common
       dockerfile: Dockerfile
     container_name: users-be
     environment:
@@ -59,6 +60,7 @@ services:
       context: ./game-be
       additional_contexts:
         shared-parent: ./parent
+        shared-common: ./common
       dockerfile: Dockerfile
     container_name: game-be
     environment:
@@ -82,6 +84,7 @@ services:
       context: ./stats-be
       additional_contexts:
         shared-parent: ./parent
+        shared-common: ./common
       dockerfile: Dockerfile
     container_name: stats-be
     ports:
@@ -103,6 +106,7 @@ services:
       context: ./matchmaking-be
       additional_contexts:
         shared-parent: ./parent
+        shared-common: ./common
       dockerfile: Dockerfile
     container_name: matchmaking-be
     ports:
@@ -170,6 +174,7 @@ services:
       context: ./payment-be
       additional_contexts:
         shared-parent: ./parent
+        shared-common: ./common
       dockerfile: Dockerfile
     environment:
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
@@ -184,6 +189,7 @@ services:
       context: ./gateway-api
       additional_contexts:
         shared-parent: ./parent
+        shared-common: ./common
       dockerfile: Dockerfile
     container_name: gateway-api
     ports:

@@ -24,7 +24,7 @@ public class MatchService {
     }
 
     public Match joinMatch(Long matchId, String playerTwoId) {
-        Match match = matchRepository.findById(matchId).orElseThrow();
+        Match match = getMatchById(matchId);
         match.setPlayerTwoId(playerTwoId);
         match.setStatus(MatchStatus.ONGOING);
         return matchRepository.save(match);

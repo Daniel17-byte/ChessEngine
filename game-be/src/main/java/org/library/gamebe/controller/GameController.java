@@ -1,7 +1,7 @@
 package org.library.gamebe.controller;
 
 import lombok.RequiredArgsConstructor;
-import org.library.gamebe.dto.ApiResponse;
+import org.library.common.dto.ApiResponse;
 import org.library.gamebe.dto.MoveResult;
 import org.library.gamebe.model.Board;
 import org.library.gamebe.model.Move;

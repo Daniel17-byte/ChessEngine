@@ -10,15 +10,18 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestTemplate;
 
-import java.nio.charset.StandardCharsets;
+import io.swagger.v3.oas.annotations.Hidden;
+import org.library.common.security.ApiHeadersFilter;
+import org.springframework.web.server.ResponseStatusException;
 import java.util.List;
 import java.util.Map;
 
+@Hidden
 @RestController
 public class ApiProxyController {
 
     private static final List<String> SKIPPED_REQUEST_HEADERS = List.of("host", "content-length", "connection");
-    private static final List<String> SKIPPED_RESPONSE_HEADERS = List.of("transfer-encoding", "connection", "content-length");
+    private static final List<String> SKIPPED_RESPONSE_HEADERS = List.of("transfer-encoding", "connection", "content-length", "x-request-id");
 
     private final RestTemplate restTemplate;
     private final String usersServiceBaseUrl;
@@ -69,14 +72,15 @@ public class ApiProxyController {
 
         String targetBaseUrl = resolveTargetBaseUrl(path);
         if (targetBaseUrl == null) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body("No route configured for this API path".getBytes(StandardCharsets.UTF_8));
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
 
         String query = request.getQueryString();
         String targetUrl = targetBaseUrl + path + (query == null ? "" : "?" + query);
 
         HttpHeaders headers = copyRequestHeaders(request);
+        Object requestId = request.getAttribute(ApiHeadersFilter.REQUEST_ID);
+        if (requestId != null) headers.set(ApiHeadersFilter.REQUEST_ID, requestId.toString());
         // Forward the resolved public origin. Spring's ForwardedHeaderFilter
         // consumes the incoming forwarding headers before this controller runs.
         String publicHost = request.getServerName();
@@ -103,18 +107,9 @@ public class ApiProxyController {
             return ResponseEntity.status(ex.getStatusCode())
                     .headers(copyResponseHeaders(ex.getResponseHeaders()))
                     .body(ex.getResponseBodyAsByteArray());
-        } catch (Exception ex) {
-            return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(jsonError("Gateway proxy error: " + ex.getMessage()));
+        } catch (org.springframework.web.client.RestClientException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, null, ex);
         }
-    }
-
-    private byte[] jsonError(String message) {
-        String safe = message == null ? "Gateway proxy error" : message
-                .replace("\\", "\\\\")
-                .replace("\"", "\\\"");
-        return ("{\"error\":\"" + safe + "\"}").getBytes(StandardCharsets.UTF_8);
     }
 
     private String resolveTargetBaseUrl(String path) {

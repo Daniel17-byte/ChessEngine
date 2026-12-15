@@ -43,7 +43,7 @@ Nu există încă asocierea cu utilizatorul, evidența persistentă a comenzilor
 
 POM-ul din rădăcină agregă serviciile. `parent/pom.xml` declară dependențele moștenite de toate serviciile, iar `dependencyManagement` stabilește versiunea Stripe folosită doar de payment-be.
 Docker Compose furnizează directorul parent ca un context de build numit `shared-parent`.
-Pentru build separat cu Docker BuildKit, din rădăcină rulează `docker build --build-context shared-parent=./parent ./payment-be`.
+Pentru build separat cu Docker BuildKit, din rădăcină rulează `docker build --build-context shared-parent=./parent --build-context shared-common=./common ./payment-be`.
 
 ```bash
 mvn clean package -DskipTests

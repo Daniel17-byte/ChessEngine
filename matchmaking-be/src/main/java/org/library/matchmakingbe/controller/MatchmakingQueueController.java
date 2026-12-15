@@ -6,10 +6,15 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping("/api/matchmaking")
 public class MatchmakingQueueController {
+
+    public record JoinRequest(String playerId, String playerName, Integer rating) {}
+    public record LeaveRequest(String playerId) {}
 
     private final MatchmakingQueueService queueService;
 
@@ -25,13 +30,13 @@ public class MatchmakingQueueController {
      * a match is created immediately.
      */
     @PostMapping("/join")
-    public ResponseEntity<QueueStatusResponse> joinQueue(@RequestBody Map<String, Object> body) {
-        String playerId = (String) body.get("playerId");
-        String playerName = (String) body.getOrDefault("playerName", "Player");
-        int rating = body.containsKey("rating") ? ((Number) body.get("rating")).intValue() : 1200;
+    public ResponseEntity<QueueStatusResponse> joinQueue(@RequestBody JoinRequest body) {
+        String playerId = body.playerId();
+        String playerName = body.playerName() == null ? "Player" : body.playerName();
+        int rating = body.rating() == null ? 1200 : body.rating();
 
         if (playerId == null || playerId.isBlank()) {
-            return ResponseEntity.badRequest().build();
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
 
         QueueStatusResponse response = queueService.joinQueue(playerId, playerName, rating);
@@ -45,11 +50,11 @@ public class MatchmakingQueueController {
      * Player leaves the matchmaking queue.
      */
     @PostMapping("/leave")
-    public ResponseEntity<QueueStatusResponse> leaveQueue(@RequestBody Map<String, String> body) {
-        String playerId = body.get("playerId");
+    public ResponseEntity<QueueStatusResponse> leaveQueue(@RequestBody LeaveRequest body) {
+        String playerId = body.playerId();
 
         if (playerId == null || playerId.isBlank()) {
-            return ResponseEntity.badRequest().build();
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
 
         QueueStatusResponse response = queueService.leaveQueue(playerId);

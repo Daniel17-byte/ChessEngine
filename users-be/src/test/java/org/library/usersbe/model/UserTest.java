@@ -8,6 +8,14 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 class UserTest {
+    @Test
+    void passwordIsAcceptedButNeverSerialized() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var user = mapper.readValue("{\"password\":\"test\"}", User.class);
+        assertEquals("test", user.getPassword());
+        assertFalse(mapper.valueToTree(user).has("password"));
+    }
+
 
     @Test
     @DisplayName("Default constructor → generates UUID automatically")
