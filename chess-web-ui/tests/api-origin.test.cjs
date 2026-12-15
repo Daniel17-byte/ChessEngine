@@ -9,7 +9,7 @@ function load(file, requests) {
     vm.runInNewContext(ts.transpileModule(fs.readFileSync(`src/api/${file}.ts`, 'utf8'), {
         compilerOptions: { module: ts.ModuleKind.CommonJS },
     }).outputText, {
-        exports, process: { env: {} }, console, AbortSignal,
+        exports, process: { env: {} }, console, AbortSignal, Headers,
         window: { location: { protocol: 'http:', hostname: '192.168.1.166', port: '13000' } },
         require: () => ({ io: url => { requests.push(url); return socket; } }),
         fetch: async url => { requests.push(url); return { ok: true, text: async () => JSON.stringify({authorized: false}), json: async () => ({}) }; },

@@ -19,7 +19,10 @@ class PaymentController {
     private final StripeCheckout checkout;
     private final String webhookSecret;
 
-    PaymentController(StripeCheckout checkout, @Value("${stripe.webhook.secret:}") String webhookSecret) {
+    private final org.library.common.security.AccountAccess access;
+
+    PaymentController(org.library.common.security.AccountAccess access, StripeCheckout checkout, @Value("${stripe.webhook.secret:}") String webhookSecret) {
+        this.access = access;
         this.checkout = checkout;
         this.webhookSecret = webhookSecret;
     }
@@ -42,7 +45,7 @@ class PaymentController {
     ResponseEntity<?> checkout(@RequestHeader("Idempotency-Key") UUID requestId) {
         if (!configured()) return ResponseEntity.status(503).body(Map.of("error", "payments_disabled"));
         try {
-            return ResponseEntity.ok(checkout.create(requestId));
+            return ResponseEntity.ok(checkout.create(requestId, access.current().uuid()));
         } catch (StripeException ex) {
             log.warn("Checkout failed, Stripe request ID {}", ex.getRequestId());
             return ResponseEntity.status(502).body(Map.of("error", "checkout_failed"));

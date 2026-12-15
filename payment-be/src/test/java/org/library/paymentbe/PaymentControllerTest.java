@@ -20,14 +20,17 @@ class PaymentControllerTest {
 
         TestCheckout() { super("", "", ""); }
         @Override boolean ready() { return enabled; }
-        @Override Checkout create(UUID requestId) {
+        @Override Checkout create(UUID requestId, String accountId) {
             received = requestId;
             return new Checkout("cs_test", "https://checkout.stripe.com/test");
         }
     }
 
     private final TestCheckout checkout = new TestCheckout();
-    private final MockMvc api = MockMvcBuilders.standaloneSetup(new PaymentController(checkout, SECRET)).build();
+    private final MockMvc api = MockMvcBuilders.standaloneSetup(new PaymentController(
+            new org.library.common.security.AccountAccess("http://localhost", null) {
+                @Override public Identity current() { return new Identity("test-id", "alice", "USER"); }
+            }, checkout, SECRET)).build();
 
     @Test void disabledWithoutConfig() throws Exception {
         api.perform(get("/ping")).andExpect(status().isOk());

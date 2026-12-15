@@ -22,10 +22,12 @@ Din rădăcina proiectului, cu Docker pornit, rulează `docker compose up -d --b
 
 ## Test prin gateway
 
+Checkout necesită o sesiune validă. Folosește [fluxul de autentificare](AUTH.md) pentru a configura fișierul temporar CHESS_COOKIE_JAR. Referința clientului în Stripe este UUID-ul contului verificat pe server. Webhook-ul Stripe rămâne independent de autentificarea utilizatorilor.
+
 ```bash
 curl http://localhost:8080/api/payments/status
 attempt=$(uuidgen)
-curl -X POST http://localhost:8080/api/payments/checkout \
+curl -b "$CHESS_COOKIE_JAR" -H "X-Chess-Request: 1" -X POST http://localhost:8080/api/payments/checkout \
   -H "Idempotency-Key: $attempt"
 ```
 

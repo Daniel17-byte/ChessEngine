@@ -43,6 +43,8 @@ services:
     container_name: users-be
     environment:
       SERVER_PORT: 8081
+      CHESS_JWT_SECRET: ${CHESS_JWT_SECRET:-}
+      CHESS_SECURE_COOKIES: ${CHESS_SECURE_COOKIES:-false}
       SPRING_DATASOURCE_URL: jdbc:mysql://db_users:3306/users
       SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME}
       SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD}
@@ -90,6 +92,7 @@ services:
     ports:
       - "127.0.0.1:8082:8082"
     environment:
+      USERS_SERVICE_BASE_URL: http://users-be:8081
       SERVER_PORT: 8082
       SPRING_DATASOURCE_URL: jdbc:mysql://db_stats:3306/stats
       SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME}
@@ -112,6 +115,7 @@ services:
     ports:
       - "127.0.0.1:8083:8083"
     environment:
+      USERS_SERVICE_BASE_URL: http://users-be:8081
       SERVER_PORT: 8083
       SPRING_RABBITMQ_HOST: rabbitmq
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER}
@@ -177,6 +181,7 @@ services:
         shared-common: ./common
       dockerfile: Dockerfile
     environment:
+      USERS_SERVICE_BASE_URL: http://users-be:8081
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
       STRIPE_PRICE_ID: ${STRIPE_PRICE_ID:-}

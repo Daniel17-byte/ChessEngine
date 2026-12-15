@@ -29,7 +29,7 @@ export default function ProfilePage() {
         loadStats();
     }, [user]);
 
-    if (!user) return null;
+    if (!user) return <ProtectedRoute>{null}</ProtectedRoute>;
 
     return (
         <ProtectedRoute>
@@ -42,6 +42,7 @@ export default function ProfilePage() {
                             <div className={styles.avatar}>👨‍🎮</div>
                             <div className={styles.userInfo}>
                                 <h2>{user.username}</h2>
+                                <p>{user.role}</p>
                                 {user.email && <p className={styles.email}>{user.email}</p>}
                             </div>
                         </div>

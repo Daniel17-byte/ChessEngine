@@ -21,4 +21,9 @@ class StatsBeApplicationTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.paths['/api/stats/all']").exists());
     }
+
+    @Test void anonymousStatsWriteRejected() throws Exception {
+        api.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/stats/win/alice")
+                .header("X-Chess-Request", "1")).andExpect(status().isUnauthorized());
+    }
 }

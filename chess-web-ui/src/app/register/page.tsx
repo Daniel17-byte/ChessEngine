@@ -24,13 +24,18 @@ export default function RegisterPage() {
             return;
         }
 
+        if (!/^[\p{L}\p{N}_.-]{1,64}$/u.test(username) || username.startsWith("guest-")) {
+            setLocalError("Use up to 64 letters, numbers, dots, underscores or hyphens. The guest- prefix is reserved.");
+            return;
+        }
+
         if (password !== confirmPassword) {
             setLocalError("Passwords do not match");
             return;
         }
 
-        if (password.length < 6) {
-            setLocalError("Password must be at least 6 characters long");
+        if (password.length < 8) {
+            setLocalError("Password must be at least 8 characters long");
             return;
         }
 
@@ -38,13 +43,10 @@ export default function RegisterPage() {
             username,
             email,
             password,
-            color: "white",
         });
 
         if (success) {
             router.push("/play");
-        } else {
-            setLocalError("Registration failed. Please try again.");
         }
     };
 
@@ -117,7 +119,7 @@ export default function RegisterPage() {
 
                     {(error || localError) && (
                         <div className={styles.error}>
-                            {error || localError}
+                            {localError || error}
                         </div>
                     )}
 

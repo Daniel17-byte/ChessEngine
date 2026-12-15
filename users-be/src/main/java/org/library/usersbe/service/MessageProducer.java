@@ -13,7 +13,7 @@ public class MessageProducer {
 
     public MessageProducer(RabbitTemplate rabbitTemplate,
                            @Value("${rabbitmq.exchange}") String exchange,
-                           @Value("${rabbitmq.routing-key}") String routingKey) {
+                           @Value("${rabbitmq.routing-key:${rabbitmq.routingKey}}") String routingKey) {
         this.rabbitTemplate = rabbitTemplate;
         this.exchange = exchange;
         this.routingKey = routingKey;

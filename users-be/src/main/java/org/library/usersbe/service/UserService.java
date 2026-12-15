@@ -11,12 +11,10 @@ import java.util.UUID;
 public class UserService {
     private final UserRepository userRepository;
     private final PBKDF2PasswordEncoderHelper passwordEncoderHelper;
-    private final SessionManager sessionManager;
 
-    public UserService(UserRepository userRepository, PBKDF2PasswordEncoderHelper passwordEncoderHelper, SessionManager sessionManager) {
+    public UserService(UserRepository userRepository, PBKDF2PasswordEncoderHelper passwordEncoderHelper) {
         this.userRepository = userRepository;
         this.passwordEncoderHelper = passwordEncoderHelper;
-        this.sessionManager = sessionManager;
     }
 
     public User createUser(User user) {
@@ -27,7 +25,7 @@ public class UserService {
 
     public User updateUser(User user) {
         user.setPassword(passwordEncoderHelper.encode(user.getPassword()));
-        userRepository.updateUserByUuid(user.getUuid(), user);
+        userRepository.save(user);
         return user;
     }
 
@@ -55,7 +53,6 @@ public class UserService {
         }
 
         if (passwordEncoderHelper.matches(password, user.getPassword())) {
-            sessionManager.createSession(user);
             return user;
         }
 

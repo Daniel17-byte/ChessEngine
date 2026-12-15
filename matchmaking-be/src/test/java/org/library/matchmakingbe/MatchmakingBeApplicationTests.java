@@ -21,4 +21,11 @@ class MatchmakingBeApplicationTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.paths['/api/matchmaking/join']").exists());
     }
+
+    @Test void guestsCanCheckTheirQueueButCannotClaimAnAccount() throws Exception {
+        api.perform(get("/api/matchmaking/status/guest-0123456789abcdef0123456789abcdef"))
+                .andExpect(status().isOk());
+        api.perform(get("/api/matchmaking/status/00000000-0000-0000-0000-000000000001"))
+                .andExpect(status().isUnauthorized());
+    }
 }

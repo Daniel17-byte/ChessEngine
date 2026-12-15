@@ -19,6 +19,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @WebMvcTest(StatsController.class)
 class StatsControllerTest {
 
+    @MockitoBean
+    private org.library.common.security.AccountAccess access;
+
     @Autowired
     private MockMvc mockMvc;
 

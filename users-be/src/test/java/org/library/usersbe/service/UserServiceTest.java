@@ -27,14 +27,12 @@ class UserServiceTest {
     @Mock
     private PBKDF2PasswordEncoderHelper passwordEncoderHelper;
 
-    @Mock
-    private SessionManager sessionManager;
 
     private UserService userService;
 
     @BeforeEach
     void setUp() {
-        userService = new UserService(userRepository, passwordEncoderHelper, sessionManager);
+        userService = new UserService(userRepository, passwordEncoderHelper);
     }
 
     // ─── Create User ────────────────────────────────────────────────────
@@ -86,7 +84,7 @@ class UserServiceTest {
         User result = userService.updateUser(user);
 
         assertEquals("new_hash", result.getPassword());
-        verify(userRepository).updateUserByUuid(eq(uuid), eq(user));
+        verify(userRepository).save(user);
     }
 
     // ─── Get User By UUID ───────────────────────────────────────────────
@@ -165,13 +163,11 @@ class UserServiceTest {
 
         when(userRepository.getUserByUsername("alice")).thenReturn(user);
         when(passwordEncoderHelper.matches("rawpass", "encoded_pass")).thenReturn(true);
-        when(sessionManager.createSession(user)).thenReturn("session-123");
 
         User result = userService.authenticate("alice", "rawpass");
 
         assertNotNull(result);
         assertEquals("alice", result.getUsername());
-        verify(sessionManager).createSession(user);
     }
 
     @Test

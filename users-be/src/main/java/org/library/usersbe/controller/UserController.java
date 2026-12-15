@@ -1,86 +1,143 @@
 package org.library.usersbe.controller;
 
-import org.library.usersbe.model.LoginCredentials;
-import org.library.usersbe.model.User;
+import jakarta.servlet.http.HttpServletResponse;
+import org.library.usersbe.model.*;
+import org.library.usersbe.service.SessionManager;
 import org.library.usersbe.service.UserService;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.security.core.Authentication;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.UUID;
+import static org.springframework.http.HttpStatus.*;
 
 @RestController
 @RequestMapping("/api/users")
-@CrossOrigin(origins = {"http://gateway:8080"})
 public class UserController {
-    private final UserService userService;
+    private final UserService users;
+    private final SessionManager sessions;
 
-    public UserController(UserService userService) {
-        this.userService = userService;
+    public UserController(UserService users, SessionManager sessions) {
+        this.users = users;
+        this.sessions = sessions;
+    }
+
+    public record AccountInput(String username, String password, String email,
+                               String firstName, String lastName, String phone, UUID uuid) {}
+    public record Profile(UUID uuid, String username, String email, String firstName,
+                          String lastName, String phone, String role) {
+        static Profile of(User user) {
+            if (user == null) throw new ResponseStatusException(NOT_FOUND);
+            return new Profile(user.getUuid(), user.getUsername(), user.getEmail(), user.getFirstName(),
+                    user.getLastName(), user.getPhone(), user.getRole() == null ? "USER" : user.getRole().apiName());
+        }
+    }
+
+    private void checkOwner(Authentication actor, UUID target) {
+        if (!actor.getPrincipal().equals(target) && actor.getAuthorities().stream()
+                .noneMatch(a -> a.getAuthority().equals("ROLE_ADMIN"))) throw new ResponseStatusException(FORBIDDEN);
+    }
+
+    private void apply(User user, AccountInput input) {
+        if (input.username() == null || !input.username().matches("[\\p{L}\\p{N}_.-]{1,64}")
+                || input.username().startsWith("guest-") || input.password() == null
+                || input.password().length() < 8 || input.password().length() > 256
+                || input.email() != null && input.email().length() > 254) throw new ResponseStatusException(BAD_REQUEST);
+        user.setUsername(input.username());
+        user.setPassword(input.password());
+        user.setEmail(input.email());
+        user.setFirstName(input.firstName());
+        user.setLastName(input.lastName());
+        user.setPhone(input.phone());
     }
 
     @GetMapping
-    public ResponseEntity<List<User>> getAllUsers() {
-        List<User> users = userService.getAllUsers();
-        return new ResponseEntity<>(users, HttpStatus.OK);
-    }
+    public List<Profile> all() { return users.getAllUsers().stream().map(Profile::of).toList(); }
+
+    @GetMapping("/me")
+    public Profile me(Authentication actor) { return Profile.of(users.getUserByUUID((UUID) actor.getPrincipal())); }
 
     @GetMapping("/{uuid}")
-    public ResponseEntity<User> getUserByUUID(@PathVariable UUID uuid) {
-        User user = userService.getUserByUUID(uuid);
-        return new ResponseEntity<>(user, HttpStatus.OK);
-    }
-
-    @PostMapping
-    public ResponseEntity<User> createUser(@RequestBody User user) {
-        User userResponse =  userService.createUser(user);
-
-        if (userResponse != null) {
-            userService.authenticate(user.getUsername(), user.getPassword());
-            return new ResponseEntity<>(userResponse, HttpStatus.CREATED);
-        }
-
-        return new ResponseEntity<>(null, HttpStatus.INTERNAL_SERVER_ERROR);
-    }
-
-    @PutMapping("/{uuid}")
-    public ResponseEntity<User> updateUser(@RequestBody User user) {
-        User userResponse =  userService.updateUser(user);
-
-        if (userResponse != null) {
-            return new ResponseEntity<>(userResponse, HttpStatus.CREATED);
-        }
-
-        return new ResponseEntity<>(null, HttpStatus.INTERNAL_SERVER_ERROR);
-    }
-
-    @DeleteMapping("/{uuid}")
-    public ResponseEntity<Object> deleteUser(@PathVariable UUID uuid) {
-        userService.deleteUser(uuid);
-        return new ResponseEntity<>(HttpStatus.OK);
+    public Profile find(@PathVariable UUID uuid, Authentication actor) {
+        checkOwner(actor, uuid);
+        return Profile.of(users.getUserByUUID(uuid));
     }
 
     @GetMapping("/username/{username}")
-    public ResponseEntity<User> getUser(@PathVariable String username) {
-        User user = userService.getUserByUsername(username);
+    public Profile byName(@PathVariable String username, Authentication actor) {
+        User user = users.getUserByUsername(username);
+        if (user == null) throw new ResponseStatusException(NOT_FOUND);
+        checkOwner(actor, user.getUuid());
+        return Profile.of(user);
+    }
 
-        if (user == null) {
-            return new ResponseEntity<>(HttpStatus.UNAUTHORIZED);
+    @PostMapping
+    @ResponseStatus(CREATED)
+    public Profile register(@RequestBody AccountInput input, HttpServletResponse response) {
+        User user = new User();
+        apply(user, input);
+        user.setRole(Role.CLIENT);
+        if (users.getUserByUsername(user.getUsername()) != null) throw new ResponseStatusException(CONFLICT);
+        try {
+            users.createUser(user);
+        } catch (DataIntegrityViolationException ex) {
+            throw new ResponseStatusException(CONFLICT);
         }
-
-        return new ResponseEntity<>(user, HttpStatus.OK);
+        sessions.start(user, response);
+        return Profile.of(user);
     }
 
     @PostMapping("/authenticate")
-    public ResponseEntity<User> authenticate(@RequestBody LoginCredentials credentials) {
-        User user = userService.authenticate(credentials.getUsername(), credentials.getPassword());
-
-        if (user != null) {
-            return new ResponseEntity<>(user, HttpStatus.OK);
-        } else {
-            return new ResponseEntity<>(null, HttpStatus.UNAUTHORIZED);
-        }
+    public Profile login(@RequestBody LoginCredentials input, HttpServletResponse response) {
+        if (input.getUsername() == null || input.getPassword() == null || input.getPassword().length() > 1024)
+            throw new ResponseStatusException(BAD_REQUEST);
+        User user = users.authenticate(input.getUsername(), input.getPassword());
+        if (user == null) throw new ResponseStatusException(UNAUTHORIZED);
+        sessions.start(user, response);
+        return Profile.of(user);
     }
 
+    @PostMapping("/refresh")
+    public Profile refresh(@CookieValue(name = SessionManager.REFRESH, required = false) String refresh,
+                           HttpServletResponse response) {
+        User user = sessions.rotate(refresh, response);
+        if (user == null) throw new ResponseStatusException(UNAUTHORIZED);
+        return Profile.of(user);
+    }
+
+    @PostMapping("/logout")
+    @ResponseStatus(NO_CONTENT)
+    public void logout(@CookieValue(name = SessionManager.REFRESH, required = false) String refresh,
+                       @CookieValue(name = SessionManager.ACCESS, required = false) String access,
+                       HttpServletResponse response) {
+        sessions.logout(refresh, access, response);
+    }
+
+    @Transactional
+    @PutMapping("/{uuid}")
+    public Profile update(@PathVariable UUID uuid, @RequestBody AccountInput input, Authentication actor) {
+        checkOwner(actor, uuid);
+        if (input.uuid() != null && !uuid.equals(input.uuid())) throw new ResponseStatusException(BAD_REQUEST);
+        User user = users.getUserByUUID(uuid);
+        if (user == null) throw new ResponseStatusException(NOT_FOUND);
+        // Statistics are keyed by username. Renaming requires a coordinated migration.
+        if (!user.getUsername().equals(input.username())) throw new ResponseStatusException(CONFLICT);
+        apply(user, input);
+        users.updateUser(user);
+        sessions.revokeAll(uuid);
+        return Profile.of(user);
+    }
+
+    @Transactional
+    @DeleteMapping("/{uuid}")
+    @ResponseStatus(NO_CONTENT)
+    public void delete(@PathVariable UUID uuid, Authentication actor) {
+        checkOwner(actor, uuid);
+        if (users.getUserByUUID(uuid) == null) throw new ResponseStatusException(NOT_FOUND);
+        sessions.revokeAll(uuid);
+        users.deleteUser(uuid);
+    }
 }

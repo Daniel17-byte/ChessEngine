@@ -7,7 +7,7 @@ import org.library.common.exceptions.ApiExceptionHandler;
 import org.library.common.security.ApiHeadersFilter;
 import org.springframework.context.annotation.Import;
 
-@Import({ApiExceptionHandler.class, ApiHeadersFilter.class})
+@Import({ApiExceptionHandler.class, ApiHeadersFilter.class, org.library.common.security.AccountAccess.class})
 @SpringBootApplication
 public class MatchmakingBeApplication {
 

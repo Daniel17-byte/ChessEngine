@@ -37,14 +37,15 @@ class StripeCheckout {
 
     record Checkout(String id, String url) {}
 
-    Checkout create(UUID requestId) throws StripeException {
+    Checkout create(UUID requestId, String accountId) throws StripeException {
         var params = SessionCreateParams.builder()
+                .setClientReferenceId(accountId)
                 .setMode(SessionCreateParams.Mode.PAYMENT)
                 .setSuccessUrl(returnUrl + "?checkout=success&session_id={CHECKOUT_SESSION_ID}")
                 .setCancelUrl(returnUrl + "?checkout=cancel")
                 .addLineItem(SessionCreateParams.LineItem.builder().setPrice(price).setQuantity(1L).build())
                 .build();
-        var options = RequestOptions.builder().setIdempotencyKey("chess-checkout-" + requestId).build();
+        var options = RequestOptions.builder().setIdempotencyKey("chess-checkout-" + accountId + "-" + requestId).build();
         var session = client.v1().checkout().sessions().create(params, options);
         return new Checkout(session.getId(), session.getUrl());
     }

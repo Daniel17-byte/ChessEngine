@@ -21,6 +21,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @WebMvcTest(MatchmakingQueueController.class)
 class MatchmakingQueueControllerTest {
 
+    @MockitoBean
+    private org.library.common.security.AccountAccess access;
+
     @Autowired
     private MockMvc mockMvc;
 
@@ -34,6 +37,7 @@ class MatchmakingQueueControllerTest {
     @Test
     @DisplayName("POST /join → 200 OK with QUEUED status")
     void joinQueue_validRequest_returnsQueued() throws Exception {
+        when(access.playerName("p1")).thenReturn("Alice");
         when(queueService.joinQueue("p1", "Alice", 1200))
                 .thenReturn(new QueueStatusResponse("p1", "QUEUED", 1, 1, null));
 
@@ -54,6 +58,7 @@ class MatchmakingQueueControllerTest {
     @Test
     @DisplayName("POST /join → 200 OK with MATCHED status when instant match")
     void joinQueue_instantMatch_returnsMatched() throws Exception {
+        when(access.playerName("p2")).thenReturn("Bob");
         when(queueService.joinQueue("p2", "Bob", 1300))
                 .thenReturn(new QueueStatusResponse("p2", "MATCHED", 0, 0, 42L));
 

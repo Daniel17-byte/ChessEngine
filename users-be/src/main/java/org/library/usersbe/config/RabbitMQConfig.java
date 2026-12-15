@@ -22,7 +22,7 @@ public class RabbitMQConfig {
     }
 
     @Bean
-    public Binding binding(Queue queue, TopicExchange exchange, @Value("${rabbitmq.routing-key}") String routingKey) {
+    public Binding binding(Queue queue, TopicExchange exchange, @Value("${rabbitmq.routing-key:${rabbitmq.routingKey}}") String routingKey) {
         return BindingBuilder.bind(queue).to(exchange).with(routingKey);
     }
 }

@@ -12,14 +12,17 @@ import java.util.List;
 @RequiredArgsConstructor
 public class MatchController {
     private final MatchService matchService;
+    private final org.library.common.security.AccountAccess access;
 
     @PostMapping("/create")
     public Match create(@RequestParam String playerOneId) {
+        access.playerName(playerOneId);
         return matchService.createMatch(playerOneId);
     }
 
     @PostMapping("/join/{id}")
     public Match join(@PathVariable Long id, @RequestParam String playerTwoId) {
+        access.playerName(playerTwoId);
         return matchService.joinMatch(id, playerTwoId);
     }
 

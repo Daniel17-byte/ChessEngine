@@ -1,3 +1,4 @@
+import { accountFetch } from "./authApi";
 const API_BASE = process.env.NEXT_PUBLIC_MATCHMAKING_API_BASE || "/api";
 
 export interface Match {
@@ -25,7 +26,7 @@ export interface QueueStatusResponse {
 
 export const createMatch = async (playerOneId: string): Promise<Match | null> => {
     try {
-        const res = await fetch(`${API_BASE}/matches/create?playerOneId=${playerOneId}`, {
+        const res = await accountFetch(`${API_BASE}/matches/create?playerOneId=${playerOneId}`, {
             method: "POST",
             credentials: "include",
         });
@@ -40,7 +41,7 @@ export const createMatch = async (playerOneId: string): Promise<Match | null> =>
 
 export const joinMatch = async (matchId: number, playerTwoId: string): Promise<Match | null> => {
     try {
-        const res = await fetch(`${API_BASE}/matches/join/${matchId}?playerTwoId=${playerTwoId}`, {
+        const res = await accountFetch(`${API_BASE}/matches/join/${matchId}?playerTwoId=${playerTwoId}`, {
             method: "POST",
             credentials: "include",
         });
@@ -55,7 +56,7 @@ export const joinMatch = async (matchId: number, playerTwoId: string): Promise<M
 
 export const getAllMatches = async (): Promise<Match[]> => {
     try {
-        const res = await fetch(`${API_BASE}/matches`, {
+        const res = await accountFetch(`${API_BASE}/matches`, {
             credentials: "include",
         });
 
@@ -69,7 +70,7 @@ export const getAllMatches = async (): Promise<Match[]> => {
 
 export const joinQueue = async (request: QueueJoinRequest): Promise<QueueStatusResponse | null> => {
     try {
-        const res = await fetch(`${API_BASE}/matchmaking/join`, {
+        const res = await accountFetch(`${API_BASE}/matchmaking/join`, {
             method: "POST",
             headers: {
                 "Content-Type": "application/json",
@@ -88,7 +89,7 @@ export const joinQueue = async (request: QueueJoinRequest): Promise<QueueStatusR
 
 export const leaveQueue = async (playerId: string): Promise<QueueStatusResponse | null> => {
     try {
-        const res = await fetch(`${API_BASE}/matchmaking/leave`, {
+        const res = await accountFetch(`${API_BASE}/matchmaking/leave`, {
             method: "POST",
             headers: {
                 "Content-Type": "application/json",
@@ -107,7 +108,7 @@ export const leaveQueue = async (playerId: string): Promise<QueueStatusResponse 
 
 export const getQueueStatus = async (playerId: string): Promise<QueueStatusResponse | null> => {
     try {
-        const res = await fetch(`${API_BASE}/matchmaking/status/${playerId}`, {
+        const res = await accountFetch(`${API_BASE}/matchmaking/status/${playerId}`, {
             credentials: "include",
         });
 
@@ -121,7 +122,7 @@ export const getQueueStatus = async (playerId: string): Promise<QueueStatusRespo
 
 export const getMatchById = async (matchId: number): Promise<Match | null> => {
     try {
-        const res = await fetch(`${API_BASE}/matches/${matchId}`, {
+        const res = await accountFetch(`${API_BASE}/matches/${matchId}`, {
             credentials: "include",
         });
 

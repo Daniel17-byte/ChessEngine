@@ -18,7 +18,10 @@ public class MatchmakingQueueController {
 
     private final MatchmakingQueueService queueService;
 
-    public MatchmakingQueueController(MatchmakingQueueService queueService) {
+    private final org.library.common.security.AccountAccess access;
+
+    public MatchmakingQueueController(MatchmakingQueueService queueService, org.library.common.security.AccountAccess access) {
+        this.access = access;
         this.queueService = queueService;
     }
 
@@ -32,14 +35,13 @@ public class MatchmakingQueueController {
     @PostMapping("/join")
     public ResponseEntity<QueueStatusResponse> joinQueue(@RequestBody JoinRequest body) {
         String playerId = body.playerId();
-        String playerName = body.playerName() == null ? "Player" : body.playerName();
         int rating = body.rating() == null ? 1200 : body.rating();
 
         if (playerId == null || playerId.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
 
-        QueueStatusResponse response = queueService.joinQueue(playerId, playerName, rating);
+        QueueStatusResponse response = queueService.joinQueue(playerId, access.playerName(playerId), rating);
         return ResponseEntity.ok(response);
     }
 
@@ -57,6 +59,7 @@ public class MatchmakingQueueController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
 
+        access.playerName(playerId);
         QueueStatusResponse response = queueService.leaveQueue(playerId);
         return ResponseEntity.ok(response);
     }
@@ -69,6 +72,7 @@ public class MatchmakingQueueController {
      */
     @GetMapping("/status/{playerId}")
     public ResponseEntity<QueueStatusResponse> getStatus(@PathVariable String playerId) {
+        access.playerName(playerId);
         QueueStatusResponse response = queueService.getQueueStatus(playerId);
         return ResponseEntity.ok(response);
     }

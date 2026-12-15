@@ -1,167 +1,111 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState } from "react";
-import { login, register, logout, User as ApiUser, LoginCredentials } from "../api/authApi";
+import React, { createContext, useContext, useEffect, useRef, useState } from "react";
+import * as auth from "../api/authApi";
 
-interface User extends ApiUser {
-    color: "white" | "black";
-}
+type User = auth.User & { color: "white" | "black" };
 
 interface AuthContextType {
     user: User | null;
     isLoading: boolean;
     isAuthenticated: boolean;
     error: string | null;
-    login: (credentials: LoginCredentials) => Promise<boolean>;
-    register: (user: User) => Promise<boolean>;
-    logout: () => void;
-    isBoardFlipped: boolean; // Added to context
+    login: (credentials: auth.LoginCredentials) => Promise<boolean>;
+    register: (user: auth.Registration) => Promise<boolean>;
+    logout: () => Promise<boolean>;
+    isBoardFlipped: boolean;
 }
 
 export const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const [user, setUser] = useState<User | null>(null);
-    const [isLoading, setIsLoading] = useState(true);
+    const [isLoading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
-    const [isBoardFlipped, setIsBoardFlipped] = useState(false);
+    const generation = useRef(0);
+    const changing = useRef(false);
+
+    function identity(account: auth.User | null) {
+        setUser(account ? { ...account, color: "white" } : null);
+        try {
+            sessionStorage.removeItem("token");
+            if (account) {
+                const { uuid, username } = account;
+                sessionStorage.setItem("user", JSON.stringify({ uuid, username }));
+            } else sessionStorage.removeItem("user");
+        } catch { /* Storage may be disabled. */ }
+    }
 
     useEffect(() => {
-        const storedUser = sessionStorage.getItem("user");
-        if (storedUser) {
+        function clear() {
+            generation.current++;
+            identity(null);
+            setLoading(false);
+        }
+        async function restore() {
+            if (changing.current) return;
+            const id = ++generation.current;
             try {
-                setUser(JSON.parse(storedUser));
-            } catch (e) {
-                console.error("Failed to parse stored user:", e);
-                sessionStorage.removeItem("user");
+                const account = await auth.getCurrentUser();
+                if (id === generation.current) identity(account);
+            } catch {
+                if (id === generation.current) identity(null);
+            } finally {
+                if (id === generation.current) setLoading(false);
             }
         }
-        setIsLoading(false);
+        window.addEventListener("chess-session-ended", clear);
+        window.addEventListener("focus", restore);
+        void restore();
+        return () => {
+            generation.current++;
+            window.removeEventListener("chess-session-ended", clear);
+            window.removeEventListener("focus", restore);
+        };
     }, []);
 
-    useEffect(() => {
-        if (user && user.color === "black") {
-            setIsBoardFlipped(true);
-        } else {
-            setIsBoardFlipped(false);
-        }
-    }, [user]);
-
-    const handleLogin = async (credentials: LoginCredentials): Promise<boolean> => {
-        setIsLoading(true);
+    async function authenticate(action: () => Promise<auth.User | null>, fallback: string) {
+        changing.current = true;
+        const id = ++generation.current;
+        setLoading(true);
         setError(null);
         try {
-            const userData = await login(credentials);
-            if (userData) {
-                const userWithColor = { ...userData, color: "white" as "white" | "black" }; // Explicitly cast color
-                setUser(userWithColor);
-                sessionStorage.setItem("user", JSON.stringify(userWithColor));
-                return true;
-            } else {
-                setError("Invalid username or password");
-                return false;
-            }
-        } catch (err) {
-            setError("Login failed");
-            console.error("Login error:", err);
+            const account = await action();
+            if (id !== generation.current) return false;
+            if (!account) { setError(fallback); return false; }
+            identity(account);
+            return true;
+        } catch (e) {
+            setError(e instanceof Error ? e.message : fallback);
             return false;
         } finally {
-            setIsLoading(false);
+            changing.current = false;
+            if (id === generation.current) setLoading(false);
         }
-    };
+    }
 
-    const handleRegister = async (userData: User): Promise<boolean> => {
-        setIsLoading(true);
-        setError(null);
-        try {
-            const newUser = await register(userData);
-            if (newUser) {
-                const userWithColor = { ...newUser, color: "white" as "white" | "black" }; // Explicitly cast color
-                setUser(userWithColor);
-                sessionStorage.setItem("user", JSON.stringify(userWithColor));
-                return true;
-            } else {
-                setError("Registration failed");
-                return false;
-            }
-        } catch (err) {
-            setError("Registration failed");
-            console.error("Registration error:", err);
+    async function logout() {
+        generation.current++;
+        changing.current = true;
+        const success = await auth.logout().catch(() => false);
+        changing.current = false;
+        if (!success) {
+            setError("Logout failed. Please retry.");
             return false;
-        } finally {
-            setIsLoading(false);
         }
-    };
+        identity(null);
+        return true;
+    }
 
-    const handleLogout = () => {
-        logout();
-        setUser(null);
-        sessionStorage.removeItem("user");
-    };
-
-    const handleStartGame = async () => {
-        try {
-            const response = await fetch("/api/game/start_new_game", {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                },
-                body: JSON.stringify({
-                    playerColor: user?.color || "white",
-                    gameType: "ai", // Example, adjust as needed
-                }),
-            });
-
-            if (response.ok) {
-                const data = await response.json();
-                setBoard(data.board); // Update board immediately after starting a new game
-
-                // Automatically flip the board if the user is black
-                if (user?.color === "black") {
-                    setIsBoardFlipped(true);
-                } else {
-                    setIsBoardFlipped(false);
-                }
-            } else {
-                console.error("Failed to start new game");
-            }
-        } catch (error) {
-            console.error("Error starting new game:", error);
-        }
-    };
-
-    // Define setBoard function to reset the board
-    const setBoard = (board: string) => {
-        console.log("Board reset to:", board);
-        // Implement board reset logic here
-    };
-
-    return (
-        <AuthContext.Provider
-            value={{
-                user,
-                isLoading,
-                isAuthenticated: !!user,
-                error,
-                login: handleLogin,
-                register: handleRegister,
-                logout: handleLogout,
-                isBoardFlipped, // Added to context
-            }}
-        >
-            {children}
-        </AuthContext.Provider>
-    );
+    return <AuthContext.Provider value={{
+        user, isLoading, isAuthenticated: !!user, error, logout, isBoardFlipped: user?.color === "black",
+        login: credentials => authenticate(() => auth.login(credentials), "Invalid username or password"),
+        register: data => authenticate(() => auth.register(data), "Registration failed"),
+    }}>{children}</AuthContext.Provider>;
 };
 
-export const useAuth = (): AuthContextType => {
+export const useAuth = () => {
     const context = useContext(AuthContext);
     if (!context) throw new Error("useAuth must be used within AuthProvider");
     return context;
 };
-
-// Modify the User type inline to include the color property
-interface User {
-    color: "white" | "black";
-    // ...existing properties
-}

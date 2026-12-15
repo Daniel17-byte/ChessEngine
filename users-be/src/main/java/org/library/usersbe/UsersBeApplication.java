@@ -8,6 +8,7 @@ import org.library.common.security.ApiHeadersFilter;
 import org.springframework.context.annotation.Import;
 
 @Import({ApiExceptionHandler.class, ApiHeadersFilter.class})
+@org.springframework.scheduling.annotation.EnableScheduling
 @SpringBootApplication
 public class UsersBeApplication {
 

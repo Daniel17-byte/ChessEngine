@@ -79,6 +79,17 @@ public class ApiProxyController {
         String targetUrl = targetBaseUrl + path + (query == null ? "" : "?" + query);
 
         HttpHeaders headers = copyRequestHeaders(request);
+        // Game/admin use their own session. Never send account credentials to the AI engine.
+        if (path.startsWith("/api/game/") || path.startsWith("/api/admin/")) {
+            var cookies = headers.getFirst(HttpHeaders.COOKIE);
+            if (cookies != null) {
+                String remaining = java.util.Arrays.stream(cookies.split(";"))
+                        .map(String::trim).filter(c -> !c.startsWith("chess_access=") && !c.startsWith("chess_refresh="))
+                        .collect(java.util.stream.Collectors.joining("; "));
+                if (remaining.isEmpty()) headers.remove(HttpHeaders.COOKIE);
+                else headers.set(HttpHeaders.COOKIE, remaining);
+            }
+        }
         Object requestId = request.getAttribute(ApiHeadersFilter.REQUEST_ID);
         if (requestId != null) headers.set(ApiHeadersFilter.REQUEST_ID, requestId.toString());
         // Forward the resolved public origin. Spring's ForwardedHeaderFilter

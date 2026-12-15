@@ -17,6 +17,7 @@ public class User {
     @Id
     private UUID uuid;
 
+    @jakarta.persistence.Column(unique = true)
     private String username;
     @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     private String password;

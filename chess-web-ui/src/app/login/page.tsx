@@ -25,8 +25,6 @@ export default function LoginPage() {
         const success = await login({ username, password });
         if (success) {
             router.push("/play");
-        } else {
-            setLocalError("Login failed. Please check your credentials.");
         }
     };
 
@@ -69,7 +67,7 @@ export default function LoginPage() {
 
                     {(error || localError) && (
                         <div className={styles.error}>
-                            {error || localError}
+                            {localError || error}
                         </div>
                     )}
 

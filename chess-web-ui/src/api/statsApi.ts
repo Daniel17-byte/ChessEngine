@@ -1,3 +1,4 @@
+import { accountFetch } from "./authApi";
 const API_BASE = process.env.NEXT_PUBLIC_STATS_API_BASE || "/api/stats";
 
 export interface GameStat {
@@ -28,7 +29,7 @@ function normalizeStat(raw: any): GameStat {
 
 export const getPlayerStats = async (userId: string): Promise<GameStat | null> => {
     try {
-        const res = await fetch(`${API_BASE}/${userId}`, {
+        const res = await accountFetch(`${API_BASE}/${userId}`, {
             credentials: "include",
         });
 
@@ -44,7 +45,7 @@ export const getPlayerStats = async (userId: string): Promise<GameStat | null> =
 
 export const getAllStats = async (): Promise<GameStat[]> => {
     try {
-        const res = await fetch(`${API_BASE}/all`, {
+        const res = await accountFetch(`${API_BASE}/all`, {
             credentials: "include",
         });
 
@@ -59,7 +60,7 @@ export const getAllStats = async (): Promise<GameStat[]> => {
 
 export const recordWin = async (userId: string): Promise<GameStat | null> => {
     try {
-        const res = await fetch(`${API_BASE}/win/${userId}`, {
+        const res = await accountFetch(`${API_BASE}/win/${userId}`, {
             method: "POST",
             credentials: "include",
         });
@@ -74,7 +75,7 @@ export const recordWin = async (userId: string): Promise<GameStat | null> => {
 
 export const recordLoss = async (userId: string): Promise<GameStat | null> => {
     try {
-        const res = await fetch(`${API_BASE}/loss/${userId}`, {
+        const res = await accountFetch(`${API_BASE}/loss/${userId}`, {
             method: "POST",
             credentials: "include",
         });
@@ -89,7 +90,7 @@ export const recordLoss = async (userId: string): Promise<GameStat | null> => {
 
 export const recordDraw = async (userId: string): Promise<GameStat | null> => {
     try {
-        const res = await fetch(`${API_BASE}/draw/${userId}`, {
+        const res = await accountFetch(`${API_BASE}/draw/${userId}`, {
             method: "POST",
             credentials: "include",
         });
