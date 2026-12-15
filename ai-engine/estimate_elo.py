@@ -1,12 +1,6 @@
-"""
-Danibot ELO Estimator
-
-Calculates an approximate ELO rating for the Danibot model by playing
-matches against Stockfish configured with explicit UCI Elo targets.
-"""
+"""Estimate the selected chess model’s strength against Stockfish UCI Elo targets."""
 
 import sys
-import os
 import json
 import argparse
 import chess
@@ -21,14 +15,19 @@ from stockfish_path import stockfish_path
 from stockfish_strength import configure_elo, elo_bounds
 
 
-def choose_danibot_move(danibot, board: chess.Board, strategy: str, simulations: int = 50):
-    if strategy == "mcts" and hasattr(danibot, "mcts") and danibot.mcts is not None:
-        return danibot.mcts.search(board, simulations=simulations, add_noise=False)
-    return danibot.get_best_move_from_model(board)
+def model_label(model_path):
+    path = Path(model_path)
+    return MODELS[path.name][0] if path.name in MODELS else path.stem
+
+
+def choose_model_move(bot, board: chess.Board, strategy: str, simulations: int = 50):
+    if strategy == "mcts" and hasattr(bot, "mcts") and bot.mcts is not None:
+        return bot.mcts.search(board, simulations=simulations, add_noise=False)
+    return bot.get_best_move_from_model(board)
 
 
 def play_match(
-        danibot,
+        bot,
         engine,
         opponent_elo,
         num_games,
@@ -40,10 +39,12 @@ def play_match(
         stockfish_threads=1,
 ):
     """
-    Play num_games between Danibot and Stockfish at a given UCI Elo target.
-    Danibot alternates white/black each game.
+    Play num_games between the selected model and Stockfish at a given UCI Elo target.
+    The model alternates white/black each game.
     Returns (wins, draws, losses, unfinished) from the model's perspective.
     """
+    model_id = getattr(bot, "model_id", None)
+    label = model_label(model_id) if isinstance(model_id, (str, Path)) else "Model"
     configure_elo(engine, opponent_elo, stockfish_threads)
     unfinished = 0
     wins = 0
@@ -52,17 +53,17 @@ def play_match(
 
     for g in range(num_games):
         board = chess.Board()
-        danibot.mcts.reset_tree()
-        danibot.mcts.clear_cache()
-        danibot_is_white = (g % 2 == 0)
-        danibot.is_white = danibot_is_white
+        bot.mcts.reset_tree()
+        bot.mcts.clear_cache()
+        bot_is_white = (g % 2 == 0)
+        bot.is_white = bot_is_white
         move_count = 0
 
         while not board.is_game_over(claim_draw=True) and move_count < max_moves:
             move_count += 1
 
-            if (board.turn == chess.WHITE) == danibot_is_white:
-                move = choose_danibot_move(danibot, board, strategy, simulations=simulations)
+            if (board.turn == chess.WHITE) == bot_is_white:
+                move = choose_model_move(bot, board, strategy, simulations=simulations)
                 if move is None or move not in board.legal_moves:
                     move = list(board.legal_moves)[0] if board.legal_moves else None
             else:
@@ -74,17 +75,20 @@ def play_match(
             board.push(move)
 
         result = board.result(claim_draw=True)
+        if verbose:
+            color = "White" if bot_is_white else "Black"
+            matchup = f"  Game {g+1}: {label} ({color}) vs Stockfish UCI Elo {opponent_elo}"
         if result == "*":
             unfinished += 1
-            if verbose: print(f"  Game {g+1}: unfinished at {move_count} plies; excluded", flush=True)
+            if verbose: print(f"{matchup} → unfinished at {move_count} plies; excluded", flush=True)
             continue
         if result == "1-0":
-            if danibot_is_white:
+            if bot_is_white:
                 wins += 1
             else:
                 losses += 1
         elif result == "0-1":
-            if danibot_is_white:
+            if bot_is_white:
                 losses += 1
             else:
                 wins += 1
@@ -94,13 +98,12 @@ def play_match(
         if verbose:
             outcome = (
                 "WIN"
-                if ((result == "1-0" and danibot_is_white) or (result == "0-1" and not danibot_is_white))
+                if ((result == "1-0" and bot_is_white) or (result == "0-1" and not bot_is_white))
                 else "LOSS"
-                if ((result == "0-1" and danibot_is_white) or (result == "1-0" and not danibot_is_white))
+                if ((result == "0-1" and bot_is_white) or (result == "1-0" and not bot_is_white))
                 else "DRAW"
             )
-            color = "White" if danibot_is_white else "Black"
-            print(f"  Game {g+1}: Danibot ({color}) vs Stockfish UCI Elo {opponent_elo} → {outcome} ({move_count} moves)")
+            print(f"{matchup} → {outcome} ({move_count} plies)")
             sys.stdout.flush()
 
     return wins, draws, losses, unfinished
@@ -169,8 +172,10 @@ def main():
         parser.error('Counts, threads and Elo step must be positive')
     if not math.isfinite(args.move_time) or args.move_time<=0:
         parser.error('--move-time must be positive and finite')
+    model_id = Path(args.model_path).name
+    label = model_label(model_id)
     if args.c_puct is None:
-        args.c_puct = MODELS.get(Path(args.model_path).name, ('','',.75))[2]
+        args.c_puct = MODELS.get(model_id, ('','',.75))[2]
     if not math.isfinite(args.c_puct) or args.c_puct<=0:
         parser.error('--c-puct must be positive and finite')
     if not Path(args.model_path).is_file():
@@ -189,17 +194,18 @@ def main():
         targets = sorted({*range(minimum,maximum+1,args.elo_step),maximum})
         engine_name = engine.id.get('name','Stockfish')
         print(f'{engine_name}: UCI Elo {low}–{high}; targets: {targets}', flush=True)
-        print(f'Model: {args.model_path} | {args.strategy} | CPU threads: {args.threads}', flush=True)
+        print(f'Model: {label} ({args.model_path}) | {args.strategy} | CPU threads: {args.threads}', flush=True)
         print(f'Stockfish: {args.stockfish_threads} thread(s), {args.move_time}s/move', flush=True)
         print('Estimate relative to UCI Elo targets at these settings; not a FIDE/Chess.com rating.', flush=True)
         bot = ChessAI(default_strategy=args.strategy, load_model_from_disk=False)
         bot.model = load_chessnet_auto(args.model_path, len(bot.idx_to_move), bot.device)
+        bot.model_id = model_id
         bot.model.eval()
         bot.mcts.model = bot.model
         bot.mcts.c_puct = args.c_puct
         bot.epsilon = 0.0
         for target in targets:
-            print(f'── Stockfish UCI Elo {target} ──', flush=True)
+            print(f'── {label} vs Stockfish UCI Elo {target} ──', flush=True)
             w,d,l,u = play_match(bot,engine,target,args.games,args.max_moves,
                                 strategy=args.strategy, simulations=args.simulations,verbose=args.verbose,
                                 move_time=args.move_time,stockfish_threads=args.stockfish_threads)
@@ -208,7 +214,7 @@ def main():
 
     estimate = estimate_elo_from_results(results)
     output = dict(schema_version=2, rating_scale='Stockfish UCI_Elo targets', engine=engine_name,
-                  model_path=args.model_path, strategy=args.strategy, threads=args.threads,
+                  model_name=label, model_path=args.model_path, strategy=args.strategy, threads=args.threads,
                   stockfish_threads=args.stockfish_threads,move_time=args.move_time,
                   simulations=args.simulations if args.strategy=='mcts' else None,
                   c_puct=args.c_puct if args.strategy=='mcts' else None,
@@ -217,7 +223,7 @@ def main():
                            score_rate=compute_win_rate(w,d,l) if w+d+l else None)
                            for elo,(w,d,l) in results.items()})
     args.output.write_text(json.dumps(output,indent=2)+'\n')
-    print(f'Estimated strength: {estimate if estimate is not None else "insufficient completed games"}')
+    print(f'Estimated strength for {label}: {estimate if estimate is not None else "insufficient completed games"}')
     print(f'Results saved to {args.output}')
 
 

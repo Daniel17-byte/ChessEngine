@@ -2,58 +2,93 @@
   "schema_version": 2,
   "rating_scale": "Stockfish UCI_Elo targets",
   "engine": "Stockfish 17.1",
-  "model_path": "miguelV2_best.pth",
+  "model_path": "miguel_best.pth",
   "strategy": "model",
   "threads": 8,
   "stockfish_threads": 1,
   "move_time": 0.1,
   "simulations": null,
   "c_puct": null,
-  "estimated_elo": 1810,
+  "estimated_elo": 1905,
   "games_per_level": 10,
   "max_moves": 400,
   "results": {
     "1320": {
       "wins": 7,
-      "draws": 2,
-      "losses": 1,
+      "draws": 3,
+      "losses": 0,
       "unfinished": 0,
-      "score_rate": 0.8
+      "score_rate": 0.85
     },
     "1520": {
-      "wins": 5,
-      "draws": 3,
+      "wins": 4,
+      "draws": 4,
       "losses": 2,
       "unfinished": 0,
-      "score_rate": 0.65
+      "score_rate": 0.6
     },
     "1720": {
-      "wins": 4,
-      "draws": 1,
-      "losses": 5,
-      "unfinished": 0,
-      "score_rate": 0.45
-    },
-    "1920": {
-      "wins": 2,
-      "draws": 5,
-      "losses": 3,
-      "unfinished": 0,
-      "score_rate": 0.45
-    },
-    "2120": {
       "wins": 4,
       "draws": 2,
       "losses": 4,
       "unfinished": 0,
       "score_rate": 0.5
     },
-    "2200": {
-      "wins": 0,
-      "draws": 3,
-      "losses": 7,
+    "1920": {
+      "wins": 1,
+      "draws": 4,
+      "losses": 5,
       "unfinished": 0,
-      "score_rate": 0.15
+      "score_rate": 0.3
+    },
+    "2120": {
+      "wins": 2,
+      "draws": 2,
+      "losses": 6,
+      "unfinished": 0,
+      "score_rate": 0.3
+    },
+    "2320": {
+      "wins": 2,
+      "draws": 2,
+      "losses": 6,
+      "unfinished": 0,
+      "score_rate": 0.3
+    },
+    "2520": {
+      "wins": 0,
+      "draws": 4,
+      "losses": 6,
+      "unfinished": 0,
+      "score_rate": 0.2
+    },
+    "2720": {
+      "wins": 0,
+      "draws": 4,
+      "losses": 6,
+      "unfinished": 0,
+      "score_rate": 0.2
+    },
+    "2920": {
+      "wins": 0,
+      "draws": 2,
+      "losses": 8,
+      "unfinished": 0,
+      "score_rate": 0.1
+    },
+    "3120": {
+      "wins": 0,
+      "draws": 1,
+      "losses": 9,
+      "unfinished": 0,
+      "score_rate": 0.05
+    },
+    "3190": {
+      "wins": 0,
+      "draws": 1,
+      "losses": 9,
+      "unfinished": 0,
+      "score_rate": 0.05
     }
   }
 }
