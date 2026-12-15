@@ -11,6 +11,7 @@ import numpy as np
 import torch
 import chess
 from mate_search import forced_mate
+from native_search import search as native
 
 try:
     from ArchiveAlpha import HAS_CYTHON_BATCH, cy_encode_board_batch
@@ -38,7 +39,7 @@ def _terminal_value(board: chess.Board) -> float:
     return 0.0
 
 
-class _Node:
+class _PythonNode:
     """Un nod în arborele MCTS (cu suport pentru Virtual Loss la batching)."""
     __slots__ = (
         'parent', 'move', 'children', 'visit_count', 'total_value',
@@ -80,6 +81,9 @@ class _Node:
         return max(self.children, key=lambda c: c.visit_count).move
 
 
+_Node = native.Node if native else _PythonNode
+
+
 class MCTS:
     """
     Batched Monte Carlo Tree Search folosind ChessNet (policy + value).
@@ -101,6 +105,7 @@ class MCTS:
         self.model = model
         self.device = device
         self.move_to_idx = move_to_idx
+        self.move_index = native.MoveIndex(move_to_idx) if native else None
         self.idx_to_move = idx_to_move
         self.encode_fn = encode_fn
         self.c_puct = c_puct
@@ -150,12 +155,16 @@ class MCTS:
         self.reset_tree()
 
     def _apply_virtual_loss(self, node: _Node):
+        if native:
+            return node.adjust_loss(1)
         curr = node
         while curr is not None:
             curr.virtual_loss += 1
             curr = curr.parent
 
     def _revert_virtual_loss(self, node: _Node):
+        if native:
+            return node.adjust_loss(-1)
         curr = node
         while curr is not None:
             curr.virtual_loss = max(0, curr.virtual_loss - 1)
@@ -188,6 +197,7 @@ class MCTS:
 
         logits_cpu = policy_logits.cpu()
         n_classes = logits_cpu.shape[1]
+        rows = logits_cpu.float().numpy() if self.move_index is not None else None
 
         for i, (board, key) in enumerate(items):
             val = float(values[i])
@@ -196,12 +206,15 @@ class MCTS:
                 self._store(key, ({}, val))
                 continue
 
-            row_logits = logits_cpu[i]
-            indices = [self.move_to_idx.get(m.uci(), -1) for m in legal_moves]
-            legal_logits = torch.tensor(
-                [row_logits[idx].item() if 0 <= idx < n_classes else float("-inf") for idx in indices],
-                dtype=torch.float32,
-            )
+            if rows is not None:
+                legal_logits = torch.from_numpy(self.move_index.gather(legal_moves, rows[i]))
+            else:
+                row_logits = logits_cpu[i]
+                indices = [self.move_to_idx.get(m.uci(), -1) for m in legal_moves]
+                legal_logits = torch.tensor(
+                    [row_logits[idx].item() if 0 <= idx < n_classes else float("-inf") for idx in indices],
+                    dtype=torch.float32,
+                )
             if not torch.isfinite(legal_logits).any():
                 probs = [1.0 / len(legal_moves)] * len(legal_moves)
             else:
@@ -214,6 +227,8 @@ class MCTS:
             return
         if add_noise:
             move_probs = _add_dirichlet_noise(move_probs)
+        if native:
+            return node.expand(move_probs)
         for move, prior in move_probs.items():
             node.children.append(_Node(parent=node, move=move, prior=prior))
         node.is_expanded = True
@@ -227,6 +242,8 @@ class MCTS:
         self._cache[key] = result
 
     def _backpropagate(self, node: _Node, value: float):
+        if native:
+            return node.backup(value)
         current = node
         sign = -1.0
         while current is not None:

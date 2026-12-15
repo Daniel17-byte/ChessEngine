@@ -236,6 +236,11 @@ class ChessAI:
         cache[cache_key] = pred
         return pred
 
+    def _legal_indices(self, moves, size):
+        if self.mcts.move_index is not None:
+            return self.mcts.move_index.indices(moves, size)
+        return [(move, idx) for move in moves if 0 <= (idx := self.move_to_index(move.uci())) < size]
+
     def _get_legal_and_top_model_moves(self, board: chess.Board, prediction: torch.Tensor, top_n: int, cache: dict):
         cache_key = (self._board_cache_key(board), top_n)
         cached = cache.get(cache_key)
@@ -249,11 +254,7 @@ class ChessAI:
             return result
 
         output_size = prediction.shape[0]
-        move_idx_pairs = []
-        for move in legal_moves:
-            idx = self.move_to_index(move.uci())
-            if 0 <= idx < output_size:
-                move_idx_pairs.append((move, idx))
+        move_idx_pairs = self._legal_indices(legal_moves, output_size)
 
         if not move_idx_pairs:
             result = (legal_moves, [])
@@ -477,17 +478,14 @@ class ChessAI:
             if not legal_moves:
                 return None
 
-            move_to_idx = self.move_to_idx
             output_size = pred_np.shape[0]
 
             # Build parallel arrays of (move, score) for legal moves
             moves_arr = []
             scores_arr = []
-            for move in legal_moves:
-                idx = move_to_idx.get(move.uci(), -1)
-                if 0 <= idx < output_size:
-                    moves_arr.append(move)
-                    scores_arr.append(pred_np[idx])
+            for move, idx in self._legal_indices(legal_moves, output_size):
+                moves_arr.append(move)
+                scores_arr.append(pred_np[idx])
 
             if not moves_arr:
                 return random.choice(legal_moves)

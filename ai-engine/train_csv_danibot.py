@@ -11,6 +11,7 @@ The CSV is expected to contain columns:
 from __future__ import annotations
 
 import argparse
+from native_search import search as native
 import csv
 from dataset_split import game_is_validation
 import hashlib
@@ -271,6 +272,7 @@ def build_chunk_tensors(
         move2idx: dict[str, int],
         n_moves: int,
         legal_mask: bool,
+        move_index=None,
 ):
     if HAS_CYTHON_BATCH:
         x_np = cy_encode_board_batch(boards)
@@ -282,7 +284,9 @@ def build_chunk_tensors(
 
     tensors = [torch.from_numpy(x_np), torch.from_numpy(y_np), torch.from_numpy(v_np)]
 
-    if legal_mask:
+    if legal_mask and move_index is not None:
+        tensors.append(torch.from_numpy(move_index.mask(boards, n_moves)))
+    elif legal_mask:
         mask_np = np.zeros((len(boards), n_moves), dtype=bool)
         for i, board in enumerate(boards):
             for move in board.legal_moves:
@@ -311,6 +315,7 @@ def iterate_csv_chunks(
         use_result: bool,
         legal_mask: bool,
 ):
+    move_index = native.MoveIndex(move2idx) if native and legal_mask else None
     stats = {
         "csv_rows_seen": 0,
         "valid_rows_seen": 0,
@@ -427,11 +432,11 @@ def iterate_csv_chunks(
             values.append(value)
 
             if len(labels) >= chunk_size:
-                yield build_chunk_tensors(boards, labels, values, move2idx, n_moves, legal_mask), stats.copy()
+                yield build_chunk_tensors(boards, labels, values, move2idx, n_moves, legal_mask, move_index), stats.copy()
                 boards, labels, values = [], [], []
 
         if labels:
-            yield build_chunk_tensors(boards, labels, values, move2idx, n_moves, legal_mask), stats.copy()
+            yield build_chunk_tensors(boards, labels, values, move2idx, n_moves, legal_mask, move_index), stats.copy()
 
 def prefetch(iterable, depth: int):
     if depth <= 0:

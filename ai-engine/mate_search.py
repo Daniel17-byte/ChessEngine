@@ -1,5 +1,7 @@
 """Exact, iterative mate search for play. Depth counts individual plies."""
 import time
+import chess
+from native_search import search
 
 DEFAULT_DEPTH = 3
 
@@ -19,6 +21,10 @@ def forced_mate(board, depth=DEFAULT_DEPTH, deadline=None):
     def attack(plies):
         # Even at the horizon, test every legal check, regardless of policy rank.
         if plies == 1:
+            if search is not None and type(work) is chess.Board:
+                king = work.king(not work.turn)
+                if king is not None:
+                    return search.mate_in_one(work, king)
             for move in work.legal_moves:
                 if work.gives_check(move):
                     work.push(move)

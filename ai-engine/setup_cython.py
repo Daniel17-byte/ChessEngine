@@ -22,6 +22,9 @@ if sys.platform == "darwin":
 elif sys.platform.startswith("linux"):
     extra_compile_args += ["-march=native", "-flto", "-funroll-loops"]
 
+if os.getenv("CHESS_PORTABLE_BUILD") == "1":
+    extra_compile_args = [arg for arg in extra_compile_args if arg != "-march=native"]
+
 extra_link_args = []
 if sys.platform == "darwin":
     extra_link_args += ["-flto"]
@@ -32,6 +35,7 @@ include_dirs = [np.get_include()]
 
 # ── Extension modules ────────────────────────────────────────────────────────
 extensions = [
+    Extension("fastgame.search", ["fastgame/search.pyx"], extra_compile_args=["-O3"]),
     Extension(
         name="fastgame.board_encode",
         sources=["fastgame/board_encode.pyx"],
