@@ -152,7 +152,6 @@ services:
     build:
       context: ./chess-web-ui
       dockerfile: Dockerfile
-    container_name: chess-web-ui
     expose:
       - "3000"
     depends_on:
@@ -196,7 +195,6 @@ services:
         shared-parent: ./parent
         shared-common: ./common
       dockerfile: Dockerfile
-    container_name: gateway-api
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:

@@ -12,3 +12,4 @@ pytest~=8.3
 # Threaded HTTP/WebSocket serving (macOS/Linux)
 gunicorn==27.0.1
 simple-websocket==1.1.0
+prometheus-client==0.22.1

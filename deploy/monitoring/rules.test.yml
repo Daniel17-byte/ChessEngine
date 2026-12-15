@@ -1,0 +1,36 @@
+rule_files: [rules.yml]
+evaluation_interval: 15s
+tests:
+  - interval: 15s
+    input_series:
+      - series: 'probe_success{job="probe",service="web-proxy",instance="edge"}'
+        values: '0x6 1x4'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: ChessServiceUnavailable
+        exp_alerts: []
+      - eval_time: 1m15s
+        alertname: ChessServiceUnavailable
+        exp_alerts:
+          - exp_labels: {severity: critical, service: web-proxy, job: probe, instance: edge}
+            exp_annotations:
+              summary: 'web-proxy • verificare eșuată timp de un minut'
+      - eval_time: 2m
+        alertname: ChessServiceUnavailable
+        exp_alerts: []
+  - interval: 15s
+    input_series:
+      - series: 'http_server_requests_seconds_count{service="gateway-api",status="503",uri="/api/game/**"}'
+        values: '0+2x24'
+      - series: 'http_server_requests_seconds_count{service="gateway-api",status="200",uri="/actuator/prometheus"}'
+        values: '0+100x24'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ChessGatewayErrors
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ChessGatewayErrors
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: Peste 5% erori HTTP 5xx prin gateway

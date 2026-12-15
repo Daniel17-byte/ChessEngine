@@ -2,6 +2,7 @@ from config import paths as layout
 from search.opening_book import settings as book_settings, OPTIONS as OPENINGS
 from models.production_models import DEFAULT_MODEL, available_models, model_path
 from functools import wraps
+from api.metrics import install_metrics
 from api.admin_auth import allowed_origin, install_admin_auth, admin_authorized
 from models.model_registry import ModelRegistry
 from runtime.job_supervisor import lock_file, locked, status as managed_status
@@ -161,6 +162,9 @@ elo_state = {
     "estimated_elo": None,
     "status": "idle"
 }
+
+measured_move = install_metrics(app, game_sessions, DEFAULT_SESSION_ID, training_state, benchmark_state, elo_state)
+
 
 def emit_elo_status():
     """Broadcast ELO estimation state to all connected WebSocket clients"""
@@ -350,10 +354,10 @@ def make_move():
             ai_color = chess.BLACK if player_color == chess.WHITE else chess.WHITE
 
             if ai_color == chess.BLACK and game.ai_black:
-                ai_move = game.ai_move(chess.BLACK)
+                ai_move = measured_move(game, chess.BLACK)
                 print(f"🤖 AI (Black) moved: {ai_move}")
             elif ai_color == chess.WHITE and game.ai_white:
-                ai_move = game.ai_move(chess.WHITE)
+                ai_move = measured_move(game, chess.WHITE)
                 print(f"🤖 AI (White) moved: {ai_move}")
             else:
                 ai_move = None
@@ -402,7 +406,7 @@ def ai_reply():
     ai_move = None
     # Duplicate/retried requests cannot make a second move on the player's turn.
     if not game.is_game_over() and game.board.turn != session['default_player_color']:
-        ai_move = game.ai_move(game.board.turn)
+        ai_move = measured_move(game, game.board.turn)
     return jsonify({'matchId': match_id, 'board': game.get_board_fen(), **game_history(game),
                     'ai_move': ai_move, 'turn': 'white' if game.board.turn else 'black',
                     'is_check': game.board.is_check(), 'is_checkmate': game.board.is_checkmate(),
@@ -531,7 +535,7 @@ def start_new_game():
     # If player is black, AI (white) needs to make the first move
     ai_first_move = None
     if game_type == 'ai' and player_color == chess.BLACK and game.ai_white is not None:
-        ai_first_move = game.ai_move(chess.WHITE)
+        ai_first_move = measured_move(game, chess.WHITE)
         print(f"🤖 AI (White) made first move: {ai_first_move}")
 
     return jsonify({

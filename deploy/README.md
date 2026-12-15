@@ -81,3 +81,5 @@ Validare efectuată: imagini Docker UI/gateway/AI, proxy Nginx și testul de mai
 prin loopback și IP LAN pe portul temporar 13000. Containerele de verificare au
 fost eliminate la final, fără modificarea volumelor de baze de date. Nu s-a testat
 fizic un al doilea laptop și nici întregul flux users/matchmaking cu baze de date.
+
+Pentru Grafana, Prometheus și replici UI și gateway vezi [ghidul de monitorizare](../docs/MONITORING.md).

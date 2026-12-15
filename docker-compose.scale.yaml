@@ -1,0 +1,14 @@
+# Keep the gateway's fixed loopback port on Nginx while its replicas use internal ports.
+services:
+  gateway-api:
+    ports: !reset []
+    deploy:
+      replicas: ${CHESS_GATEWAY_REPLICAS:-2}
+  chess-web-ui:
+    deploy:
+      replicas: ${CHESS_UI_REPLICAS:-2}
+  web-proxy:
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./deploy/gateway-local.conf:/etc/nginx/conf.d/local.conf:ro

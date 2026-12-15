@@ -1,0 +1,56 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  scrape_timeout: 8s
+
+rule_files: [/etc/prometheus/rules.yml]
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']
+  - job_name: java
+    metrics_path: /actuator/prometheus
+    dns_sd_configs:
+      - names: [users-be, stats-be, matchmaking-be, game-be, gateway-api, payment-be]
+        type: A
+        port: 9091
+        refresh_interval: 15s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        regex: '([a-z-]+).*'
+        target_label: service
+  - job_name: ai
+    static_configs:
+      - targets: ['ai-engine:5050']
+        labels: {service: ai-engine}
+  - job_name: probe
+    metrics_path: /probe
+    params:
+      module: [http_ok]
+    static_configs:
+      - targets: ['http://web-proxy/healthz']
+        labels: {service: web-proxy}
+      - targets: ['http://web-proxy/play']
+        labels: {service: chess-web-ui}
+      - targets: ['http://ai-engine:5050/healthz']
+        labels: {service: ai-engine}
+      - targets: ['http://gateway-api:9091/actuator/health/readiness']
+        labels: {service: gateway-api}
+      - targets: ['http://users-be:9091/actuator/health/readiness']
+        labels: {service: users-be}
+      - targets: ['http://stats-be:9091/actuator/health/readiness']
+        labels: {service: stats-be}
+      - targets: ['http://matchmaking-be:9091/actuator/health/readiness']
+        labels: {service: matchmaking-be}
+      - targets: ['http://game-be:9091/actuator/health/readiness']
+        labels: {service: game-be}
+      - targets: ['http://payment-be:9091/actuator/health/readiness']
+        labels: {service: payment-be}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115

@@ -1,0 +1,38 @@
+groups:
+  - name: chess
+    rules:
+      - alert: ChessServiceUnavailable
+        expr: probe_success == 0 or up{job=~"java|ai|probe"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: '{{ $labels.service }} • verificare eșuată timp de un minut'
+      - alert: ChessMissingMetrics
+        expr: max by (service) (probe_success{service!~"web-proxy|chess-web-ui"}) unless on (service) up{job=~"java|ai"}
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: '{{ $labels.service }} • lipsesc metricile'
+      - alert: ChessGatewayErrors
+        expr: |
+          sum(rate(http_server_requests_seconds_count{service="gateway-api",uri!~"/actuator/.*",status=~"5.."}[5m]))
+          / sum(rate(http_server_requests_seconds_count{service="gateway-api",uri!~"/actuator/.*"}[5m])) > 0.05
+          and sum(increase(http_server_requests_seconds_count{service="gateway-api",uri!~"/actuator/.*"}[5m])) >= 20
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: Peste 5% erori HTTP 5xx prin gateway
+      - alert: ChessSlowMoves
+        expr: |
+          histogram_quantile(0.95, sum by (le, model, strategy) (rate(chess_ai_move_seconds_bucket[5m]))) > 10
+          and on (model, strategy) sum by (model, strategy) (increase(chess_ai_move_seconds_count[5m])) >= 10
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: '{{ $labels.model }} / {{ $labels.strategy }} • p95 peste 10 secunde'
+      - alert: ChessDatabasePoolWaiting
+        expr: hikaricp_connections_pending > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: '{{ $labels.service }} • cereri în așteptarea unei conexiuni SQL'
