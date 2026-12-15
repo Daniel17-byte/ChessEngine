@@ -1,16 +1,19 @@
 "use client";
 import {useEffect, useState} from 'react';
+import OpeningSelector, {defaultOpening, OpeningSettings} from './OpeningSelector';
 import styles from './ModelSelector.module.css';
 const base = process.env.NEXT_PUBLIC_API_BASE || '/api/game';
 export const DEFAULT_MODEL = 'miguelV2_best.pth';
 type Model = {id:string; name:string; difficulty:string; available:boolean};
 export default function ModelSelector({matchId, disabled=false, onChange, onName}: {
     matchId?:string|null; disabled?:boolean;
-    onChange?:(model:string,strategy:string)=>void; onName?:(name:string)=>void;
+    onChange?:(model:string,strategy:string, book:OpeningSettings)=>void; onName?:(name:string)=>void;
 }) {
     const [models,setModels]=useState<Model[]>([]);
     const [model,setModel]=useState(DEFAULT_MODEL);
     const [strategy,setStrategy]=useState('model');
+    const [openings,setOpenings]=useState<Record<string,string>>({});
+    const [book,setBook]=useState(defaultOpening);
     const [busy,setBusy]=useState(false);
     const [error,setError]=useState('');
     useEffect(()=>{
@@ -20,18 +23,20 @@ export default function ModelSelector({matchId, disabled=false, onChange, onName
             .then(data=>{if(cancelled)return;setModels(data.models);
                 const id=matchId?data.activeModel:data.defaultModel;
                 const mode=matchId?data.strategy:'model';
-                setModel(id);setStrategy(mode);onChange?.(id,mode);
+                const selected=matchId?{opening:data.opening,bookMoves:data.bookMoves}:defaultOpening;
+                setOpenings(data.openings||{});setBook(selected);
+                setModel(id);setStrategy(mode);onChange?.(id,mode,selected);
                 onName?.(data.models.find((m:Model)=>m.id===id)?.name || id);
             }).catch(e=>{if(!cancelled)setError(e.message);});
         return ()=>{cancelled=true;};
     },[matchId]); // Callbacks report the selection; they do not trigger reloads.
-    async function change(id:string, mode:string) {
+    async function change(id:string, mode:string, selected=book) {
         setBusy(true);setError('');
         try {
             if(matchId){const r=await fetch(`${base}/models`,{method:'POST',headers:{'Content-Type':'application/json'},
-                body:JSON.stringify({matchId,modelId:id,strategy:mode})});
+                body:JSON.stringify({matchId,modelId:id,strategy:mode,...selected})});
                 if(!r.ok){const data=await r.json();throw Error(data.error || 'Schimbarea a eșuat');}}
-            setModel(id);setStrategy(mode);onChange?.(id,mode);
+            setModel(id);setStrategy(mode);setBook(selected);onChange?.(id,mode,selected);
             onName?.(models.find(m=>m.id===id)?.name || id);
         }catch(e){setError(e instanceof Error?e.message:'Schimbarea a eșuat');}
         finally{setBusy(false);}
@@ -44,6 +49,8 @@ export default function ModelSelector({matchId, disabled=false, onChange, onName
         <label>Strategie <select aria-label="Strategie AI" value={strategy} onChange={e=>void change(model,e.target.value)}>
             <option value="model">Model</option><option value="mcts">MCTS</option>
         </select></label>
+        <OpeningSelector options={openings} value={book} onChange={v=>void change(model,strategy,v)} />
+        {book.opening !== 'off' && <p>AI-ul revine la strategie când poziția iese din carte sau atinge limita.</p>}
         {busy&&<p>Se încarcă modelul…</p>}{error&&<p role="alert">{error}</p>}
     </fieldset>;
 }

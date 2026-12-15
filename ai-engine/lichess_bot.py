@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 import chess
 from mate_search import DEFAULT_DEPTH
+from opening_book import OPTIONS, book_move
 from production_models import MODELS, DEFAULT_MODEL
 
 ROOT = Path(__file__).resolve().parent
@@ -52,6 +53,11 @@ def choose_move(bot, board, strategy='mcts', simulations=4000, *, deadline=None,
         raise ValueError('Expected model or mcts with positive simulations')
     bot.is_white = board.turn
     bot.board = board
+    config = getattr(bot, 'opening_config', None)
+    bot.last_book_move = book_move(board, config) if isinstance(config, tuple) else None
+    if bot.last_book_move is not None:
+        bot.mcts.reset_tree()
+        return bot.last_book_move
     if strategy == 'model':
         move = policy_move(bot, board, depth, deadline, extend)
         mate = bot.last_mate
@@ -168,7 +174,10 @@ class Runner:
                         with self.inference_lock:
                             move = choose_move(self.bot, board, self.strategy, simulations,
                                                deadline=deadline, depth=depth, extend=previous_extra > 0)
-                            if self.strategy == 'mcts':
+                            if self.bot.last_book_move is not None:
+                                name, count = self.bot.opening_config
+                                mode = f'book {name} move={board.fullmove_number}/{count}'
+                            elif self.strategy == 'mcts':
                                 mode = f'mcts {self.bot.mcts.last_simulations}/{simulations}, mate target={depth}'
                             elif self.bot.last_mate:
                                 mode = f'model mate in {self.bot.last_mate[1]}'
@@ -355,6 +364,8 @@ def main():
     parser.add_argument('--simulations', type=int, default=4000, help='Base MCTS simulations (default 4000, up to 2x with clock advantage)')
     parser.add_argument('--depth', type=int, default=DEFAULT_DEPTH,
                         help='Base depth in plies for model and mate search (up to 4 extra with clock advantage, plus 2 opportunistic model plies)')
+    parser.add_argument('--opening', choices=OPTIONS, default='auto', help='Preferred line, auto or off')
+    parser.add_argument('--book-moves', type=int, choices=range(1,21), default=8, help='Full moves in book')
     parser.add_argument('--threads', type=int, default=8, help='PyTorch CPU threads')
     parser.add_argument('--allow-rated', action='store_true', help='Also accept rated challenges')
     parser.add_argument('--auto-challenge', action='store_true', help='Automatically challenge online BOTs to rated Blitz (3+2)')
@@ -384,11 +395,15 @@ def main():
     bot.mcts.model = bot.model
     bot.mcts.draw_on_threefold = True
     bot.model_id = args.model_path.name
+    bot.opening_config = (args.opening, args.book_moves)
+    LOG.info('Opening: %s, limit: %d full moves', *bot.opening_config)
     bot.mcts.c_puct = MODELS[bot.model_id][2] if bot.model_id in MODELS else 0.75
     mode_desc = f'mcts (base {args.simulations} sim, c_puct={bot.mcts.c_puct})' if args.strategy == 'mcts' else 'model adaptive top_n=3..7'
     mode_desc += f' | base depth={args.depth} plies, adaptive clocks'
     LOG.info('Account: %s | model: %s | %s | %s', account['username'], args.model_path.name, mode_desc, bot.device)
     if args.check:
+        # Keep checking the actual inference path even when a book is installed.
+        bot.opening_config = ('off', 8)
         move = choose_move(bot, chess.Board(), args.strategy, args.simulations, depth=args.depth)
         if move not in chess.Board().legal_moves:
             raise RuntimeError('Invalid smoke-test move')

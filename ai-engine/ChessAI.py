@@ -24,6 +24,7 @@ from production_models import DEFAULT_MODEL, MODELS, model_path as production_mo
 from mcts import MCTS
 from repetition import tactical_choice, material
 from endgames import table_move
+from opening_book import book_move
 from fastgame.tactics import ordered
 from mate_search import DEFAULT_DEPTH, forced_mate
 
@@ -88,6 +89,7 @@ def conversion_value(value, lead, remaining):
 
 class ChessAI:
     def __init__(self, is_white=True, default_strategy: Optional[str] = None, load_model_from_disk: bool = True, model_id: str = DEFAULT_MODEL):
+        self.opening_config = ("auto", 8)
         self.is_white = is_white
         self.board = chess.Board()
         # Allow CPU inference when an accelerator is unavailable in the server environment.
@@ -167,6 +169,12 @@ class ChessAI:
         self.board = board
         if strategy is None:
             strategy = self.default_strategy
+
+        if strategy in ('model', 'mcts'):
+            opening = book_move(board, getattr(self, 'opening_config', ('off', 8)))
+            if opening is not None:
+                self.mcts.reset_tree()
+                return opening
 
         if strategy == 'epsilon':
             return random.choice(list(self.board.legal_moves))

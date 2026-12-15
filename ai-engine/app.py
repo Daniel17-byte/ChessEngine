@@ -1,3 +1,4 @@
+from opening_book import settings as book_settings, OPTIONS as OPENINGS
 from production_models import DEFAULT_MODEL, available_models, model_path
 from functools import wraps
 from admin_auth import allowed_origin, install_admin_auth, admin_authorized
@@ -452,14 +453,19 @@ def game_models():
             if strategy not in ('model', 'mcts'):
                 return jsonify(error='Invalid strategy'), 400
             try:
-                bot.change_model(data.get('modelId', bot.model_id))
+                config = book_settings(data, bot.opening_config)
+                if data.get('modelId', bot.model_id) != bot.model_id:
+                    bot.change_model(data['modelId'])
+                bot.opening_config = config
             except (ValueError, TypeError):
                 return jsonify(error='Invalid or unavailable model'), 400
             except Exception:
                 app.logger.exception('Failed to load production model')
                 return jsonify(error='Model could not be loaded; previous model retained'), 503
             bot.default_strategy = strategy
+        opening, count = bot.opening_config if bot else ('auto', 8)
         return jsonify(models=available_models(), defaultModel=DEFAULT_MODEL,
+                       openings=OPENINGS, opening=opening, bookMoves=count,
                        activeModel=bot.model_id if bot else None,
                        strategy=bot.default_strategy if bot else None)
 
@@ -475,6 +481,7 @@ def start_new_game():
     model_id = data.get('modelId', DEFAULT_MODEL)
     try:
         model_path(model_id)
+        config = book_settings(data)
     except (ValueError, TypeError):
         return jsonify(error='Invalid or unavailable model'), 400
 
@@ -507,6 +514,9 @@ def start_new_game():
                 return jsonify({'error': 'Player color is already occupied'}), 409
         else:
             session = create_session(game_type=game_type, player_color=player_color, ai_strategy=ai_strategy, model_id=model_id)
+            if game_type == 'ai':
+                player = session['game'].ai_white or session['game'].ai_black
+                player.opening_config = config
             game_sessions[match_id] = session
 
         session['game_type'] = game_type

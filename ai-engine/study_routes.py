@@ -1,4 +1,5 @@
 """Guest-accessible puzzles and read-only live broadcasts."""
+from opening_book import settings as book_settings, OPTIONS as OPENINGS
 import csv
 import os
 import random
@@ -53,7 +54,8 @@ def participant_config(value):
     strategy = value.get('strategy', 'model')
     if strategy not in ('model', 'mcts'):
         raise ValueError('Model strategy must be model or mcts')
-    return dict(modelId=identifier, strategy=strategy)
+    opening, count = book_settings(value)
+    return dict(modelId=identifier, strategy=strategy, opening=opening, bookMoves=count)
 
 
 def participant_label(config):
@@ -144,6 +146,7 @@ def register_study_routes(app, current_sessions, session_lock):
                     with lock: state[side] = label
                 else:
                     players[color] = ChessAI(is_white=color, default_strategy=config['strategy'], model_id=config['modelId'])
+                    players[color].opening_config = book_settings(config)
             for _ in range(240):
                 with lock:
                     if state['stop'] or time.time()-state['created']>900:break
@@ -172,7 +175,7 @@ def register_study_routes(app, current_sessions, session_lock):
             stockfish = installed_elo_options()
         except Exception:
             stockfish = None
-        return jsonify(models=available_models(), defaultModel=DEFAULT_MODEL, strategies=['model','mcts'], stockfish=stockfish)
+        return jsonify(openings=OPENINGS, models=available_models(), defaultModel=DEFAULT_MODEL, strategies=['model','mcts'], stockfish=stockfish)
 
     @app.post('/api/game/live/create')
     def create_broadcast():

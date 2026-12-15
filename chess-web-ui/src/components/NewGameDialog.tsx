@@ -7,6 +7,7 @@ import { startNewGame } from "../api/chessApi";
 import { getMatchById, getQueueStatus, joinQueue, leaveQueue, QueueStatusResponse } from "../api/matchmakingApi";
 import styles from "./NewGameDialog.module.css";
 
+import {defaultOpening} from "./OpeningSelector";
 import ModelSelector, {DEFAULT_MODEL} from "./ModelSelector";
 
 interface NewGameDialogProps {
@@ -19,6 +20,7 @@ const NewGameDialog: React.FC<NewGameDialogProps> = ({ isOpen, onClose }) => {
     const [selectedGameType, setSelectedGameType] = useState<GameType>(GameType.AI);
     const [selectedColor, setSelectedColor] = useState<PlayerColor>(PlayerColor.WHITE);
     const [selectedOpponent, setSelectedOpponent] = useState<AiOpponent>(AiOpponent.DANIBOT);
+    const [book,setBook] = useState(defaultOpening);
     const [modelId,setModelId] = useState(DEFAULT_MODEL);
     const [modelStrategy,setModelStrategy] = useState('model');
     const [isLoading, setIsLoading] = useState(false);
@@ -127,7 +129,7 @@ const NewGameDialog: React.FC<NewGameDialogProps> = ({ isOpen, onClose }) => {
                 selectedGameType,
                 backendPlayerColor,
                 selectedOpponent === AiOpponent.STOCKFISH ? "stockfish" : modelStrategy,
-                { matchId: aiMatchId, modelId }
+                { matchId: aiMatchId, modelId, ...book }
             );
 
             if (!responseData.success) {
@@ -247,7 +249,7 @@ const NewGameDialog: React.FC<NewGameDialogProps> = ({ isOpen, onClose }) => {
                     </div>
                 )}
 
-                {selectedGameType === GameType.AI && selectedOpponent !== AiOpponent.STOCKFISH && <ModelSelector disabled={isLoading} onChange={(id,mode)=>{setModelId(id);setModelStrategy(mode);}} />}
+                {selectedGameType === GameType.AI && selectedOpponent !== AiOpponent.STOCKFISH && <ModelSelector disabled={isLoading} onChange={(id,mode,settings)=>{setBook(settings);setModelId(id);setModelStrategy(mode);}} />}
                 <div className={styles.actions}>
                     <button
                         className={styles.startBtn}
