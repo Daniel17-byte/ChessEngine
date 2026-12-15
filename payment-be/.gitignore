@@ -1,0 +1,4 @@
+target/
+build/
+.gradle/
+!src/main/resources/application.properties

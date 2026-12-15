@@ -36,6 +36,8 @@ services:
   users-be:
     build:
       context: ./users-be
+      additional_contexts:
+        shared-parent: ./parent
       dockerfile: Dockerfile
     container_name: users-be
     environment:
@@ -55,6 +57,8 @@ services:
   game-be:
     build:
       context: ./game-be
+      additional_contexts:
+        shared-parent: ./parent
       dockerfile: Dockerfile
     container_name: game-be
     environment:
@@ -76,6 +80,8 @@ services:
   stats-be:
     build:
       context: ./stats-be
+      additional_contexts:
+        shared-parent: ./parent
       dockerfile: Dockerfile
     container_name: stats-be
     ports:
@@ -95,6 +101,8 @@ services:
   matchmaking-be:
     build:
       context: ./matchmaking-be
+      additional_contexts:
+        shared-parent: ./parent
       dockerfile: Dockerfile
     container_name: matchmaking-be
     ports:
@@ -157,9 +165,25 @@ services:
     networks:
       - my-network
 
+  payment-be:
+    build:
+      context: ./payment-be
+      additional_contexts:
+        shared-parent: ./parent
+      dockerfile: Dockerfile
+    environment:
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_PRICE_ID: ${STRIPE_PRICE_ID:-}
+      PAYMENT_RETURN_URL: ${PAYMENT_RETURN_URL:-}
+    networks:
+      - my-network
+
   gateway-api:
     build:
       context: ./gateway-api
+      additional_contexts:
+        shared-parent: ./parent
       dockerfile: Dockerfile
     container_name: gateway-api
     ports:
@@ -168,6 +192,7 @@ services:
       - users-be
       - game-be
       - stats-be
+      - payment-be
     environment:
       SERVER_FORWARD_HEADERS_STRATEGY: framework
       USERS_SERVICE_BASE_URL: http://users-be:8081

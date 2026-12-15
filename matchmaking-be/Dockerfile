@@ -6,6 +6,7 @@ FROM eclipse-temurin:21-jdk AS build
 WORKDIR /app
 
 # Copiem fișierele necesare pentru a instala dependențele
+COPY --from=shared-parent /pom.xml /parent/pom.xml
 COPY pom.xml .
 COPY mvnw .
 COPY .mvn/ .mvn/
