@@ -127,7 +127,7 @@ BOT_ROSTER = {
         "style": "Jucător amator de club (personalitate calibrată)",
         "type": "uci",
         "bin": RODENT_BIN,
-        "options": {"PersonalityFile": str(RODENT_PERS_DIR / "amateur.txt")},
+        "options": {"Personality": "Amateur"},
         "move_time": 0.1,
     },
     "rodent_karpov": {
@@ -136,7 +136,7 @@ BOT_ROSTER = {
         "style": "Joc pozițional sufocant și profilaxie (Karpov)",
         "type": "uci",
         "bin": RODENT_BIN,
-        "options": {"PersonalityFile": str(RODENT_PERS_DIR / "karpov.txt")},
+        "options": {"Personality": "Karpov"},
         "move_time": 0.15,
     },
     "rodent_tal": {
@@ -145,7 +145,7 @@ BOT_ROSTER = {
         "style": "Sacrificii creative și atacuri la rege (Tal)",
         "type": "uci",
         "bin": RODENT_BIN,
-        "options": {"PersonalityFile": str(RODENT_PERS_DIR / "tal.txt")},
+        "options": {"Personality": "Tal"},
         "move_time": 0.15,
     },
     "rodent_fischer": {
@@ -154,7 +154,7 @@ BOT_ROSTER = {
         "style": "Claritate tactică și precizie în finaluri (Fischer)",
         "type": "uci",
         "bin": RODENT_BIN,
-        "options": {"PersonalityFile": str(RODENT_PERS_DIR / "fischer.txt")},
+        "options": {"Personality": "Fischer"},
         "move_time": 0.15,
     },
     "patricia_aggressive": {

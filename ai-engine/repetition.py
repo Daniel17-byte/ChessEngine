@@ -124,3 +124,62 @@ def protected_move(board, chosen, alternatives, deadline=None, *, rejected=()):
         LOG.info("Tactical defense %s -> %s (%s)", chosen, move, danger)
         return move
     return fallback
+
+
+def tactical_choice(board, chosen, alternatives, deadline=None, *, rejected=()):
+    """Check forcing replies, keeping the neural preference on inconclusive lines."""
+    from fastgame.tactics import balance, quiet, see
+    from mate_search import forced_mate
+
+    chosen = protected_move(board, chosen, alternatives, deadline, rejected=rejected)
+    work = board.copy()
+    start = time.monotonic()
+    stop = min(deadline, start + .035) if deadline is not None else start + .035
+    if start >= stop:
+        return chosen
+    initial = balance(work)
+
+    def evaluate(candidate):
+        if time.monotonic() >= stop:
+            raise TimeoutError
+        work.push(candidate)
+        try:
+            if work.is_checkmate():
+                return 30000
+            if work.is_game_over() or work.is_repetition(3) or work.is_fifty_moves():
+                return None
+            threat = forced_mate(work, 3, stop)
+            if threat:
+                return -30000
+            if time.monotonic() >= stop:
+                raise TimeoutError
+            # A quiet position with no profitable enemy capture needs no extension.
+            if not work.is_check() and -balance(work) >= initial and not any(see(work, m, stop) > 0
+                    for m in work.legal_moves if work.is_capture(m) or m.promotion):
+                return -balance(work)
+            return -quiet(work, depth=4, deadline=stop)
+        finally:
+            work.pop()
+
+    best = chosen
+    fallback = None
+    try:
+        score = evaluate(chosen)
+        if score is None or score > initial - 300:
+            return chosen
+        # Avoid overriding a speculative sacrifice for a marginal material gain.
+        for candidate in alternatives():
+            if candidate == chosen or (candidate in rejected and score > -30000):
+                continue
+            value = evaluate(candidate)
+            if value is None:
+                if score == -30000 and fallback is None:
+                    fallback = candidate
+                continue
+            if value >= score + 300 and (score == -30000 or value >= initial - 100):
+                best, score = candidate, value
+                if score >= initial - 100:
+                    break
+    except TimeoutError:
+        pass
+    return fallback if best == chosen and fallback is not None else best

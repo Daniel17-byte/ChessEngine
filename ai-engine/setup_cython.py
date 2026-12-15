@@ -36,6 +36,7 @@ include_dirs = [np.get_include()]
 # ── Extension modules ────────────────────────────────────────────────────────
 extensions = [
     Extension("fastgame.search", ["fastgame/search.pyx"], extra_compile_args=["-O3"]),
+    Extension("fastgame.tactics", ["fastgame/tactics.py"], extra_compile_args=["-O3"]),
     Extension(
         name="fastgame.board_encode",
         sources=["fastgame/board_encode.pyx"],

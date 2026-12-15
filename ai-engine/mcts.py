@@ -11,7 +11,8 @@ import numpy as np
 import torch
 import chess
 from mate_search import forced_mate
-from repetition import protected_move
+from repetition import tactical_choice
+from endgames import table_move
 from native_search import search as native
 
 try:
@@ -123,6 +124,7 @@ class MCTS:
         self.reuse_tree = reuse_tree
         self._root = None
         self._root_key = None
+        self._expected = None
 
         self.model.eval()
 
@@ -143,6 +145,7 @@ class MCTS:
     def reset_tree(self):
         self._root = None
         self._root_key = None
+        self._expected = None
 
     def advance(self, move):
         if not self.reuse_tree or self._root is None:
@@ -255,6 +258,17 @@ class MCTS:
 
     def _acquire_root(self, board: chess.Board, add_noise: bool = False) -> _Node:
         key = self._position_key(board)
+        if self._expected is not None:
+            expected = self._expected
+            self._expected = None
+            if (not add_noise and board.move_stack and
+                    board.move_stack[:-1] == expected.move_stack and
+                    board.peek() in expected.legal_moves):
+                expected.push(board.peek())
+                if expected.fen() == board.fen() and expected.root().fen() == board.root().fen():
+                    self.advance(board.peek())
+                    if self._root is not None:
+                        self._root_key = key
 
         if self.reuse_tree and self._root is not None:
             if self._root_key == key:
@@ -365,6 +379,12 @@ class MCTS:
                 self.last_simulations = 0
                 self.reset_tree()
                 return self.last_mate[0]
+        if self.draw_on_threefold and not add_noise:
+            exact = table_move(board, deadline)
+            if exact is not None:
+                self.last_simulations = 0
+                self.reset_tree()
+                return exact
         root = self._acquire_root(board, add_noise=add_noise)
         search_deadline = deadline
         if deadline is not None and self.draw_on_threefold:
@@ -384,12 +404,15 @@ class MCTS:
             def ranked_moves():
                 ordered = sorted(root.children, key=lambda c: (c.visit_count, c.prior), reverse=True)
                 return (child.move for child in ordered)
-            best = protected_move(board, best, ranked_moves, deadline,
+            best = tactical_choice(board, best, ranked_moves, deadline,
                                   rejected={c.move for c in root.children if c.visit_count and c.q_value < 0})
 
         # Pregătește automat sub-arborele pentru mutarea jucată
         if self.reuse_tree:
             self.advance(best)
+            if self.draw_on_threefold and not add_noise:
+                self._expected = board.copy()
+                self._expected.push(best)
 
         return best
 

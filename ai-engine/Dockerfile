@@ -5,7 +5,7 @@ WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev
 RUN pip install --no-cache-dir setuptools Cython numpy
 COPY setup_cython.py .
-COPY fastgame/*.pyx fastgame/*.pxd ./fastgame/
+COPY fastgame/*.pyx fastgame/*.pxd fastgame/tactics.py ./fastgame/
 RUN CHESS_PORTABLE_BUILD=1 python setup_cython.py build_ext --inplace -j 2
 
 FROM python:3.11-slim

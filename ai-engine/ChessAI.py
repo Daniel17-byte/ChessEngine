@@ -22,7 +22,9 @@ from ArchiveAlpha import encode_board_array
 from ChessNet import ChessNet, load_chessnet_auto
 from production_models import DEFAULT_MODEL, MODELS, model_path as production_model_path
 from mcts import MCTS
-from repetition import protected_move
+from repetition import tactical_choice
+from endgames import table_move
+from fastgame.tactics import ordered
 from mate_search import DEFAULT_DEPTH, forced_mate
 
 def _fast_encode(board):
@@ -292,6 +294,9 @@ class ChessAI:
         self.last_mate = forced_mate(board, DEFAULT_DEPTH if depth is None else depth, mate_deadline)
         if self.last_mate:
             return self.last_mate[0]
+        exact = table_move(board, deadline)
+        if exact is not None:
+            return exact
         if depth is None:
             depth = 1
 
@@ -310,7 +315,7 @@ class ChessAI:
 
         self.last_depth = 1
         if depth <= 1 or len(top_moves) == 1:
-            return protected_move(board, top_moves[0], ranked_moves, deadline)
+            return tactical_choice(board, top_moves[0], ranked_moves, deadline)
 
         root_turn = board.turn
 
@@ -347,7 +352,7 @@ class ChessAI:
             best_eval = float('-inf') if maximizing else float('inf')
             best_move_ = None
 
-            for move in top_moves_:
+            for move in ordered(board_, top_moves_, deadline):
                 board_.push(move)
                 try:
                     eval_, _ = model_minimax(board_, depth_ - 1, alpha, beta, not maximizing)
@@ -386,7 +391,7 @@ class ChessAI:
                 self.last_depth = target
             # A win in the restricted policy tree is not a proven forced mate.
         if best_move and best_move in legal_moves:
-            return protected_move(board, best_move, ranked_moves, deadline)
+            return tactical_choice(board, best_move, ranked_moves, deadline)
 
         return top_moves[0] if top_moves else random.choice(legal_moves)
 
