@@ -11,8 +11,8 @@ def main():
     args = parser.parse_args()
     root = Path(__file__).resolve().parent
     os.chdir(root)
-    os.execv(sys.executable, [sys.executable, '-m', 'gunicorn', '--config', str(root / 'gunicorn.conf.py'),
-                             '--bind', args.bind, 'app:app'])
+    os.execv(sys.executable, [sys.executable, '-m', 'gunicorn', '--config', str(root / 'config/gunicorn.conf.py'),
+                             '--bind', args.bind, 'api.app:app'])
 
 
 if __name__ == '__main__':

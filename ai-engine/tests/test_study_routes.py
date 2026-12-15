@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import chess
 import pytest
 from flask import Flask
-import study_routes as study
+import api.study_routes as study
 
 @pytest.fixture
 def client(tmp_path,monkeypatch):
@@ -64,7 +64,7 @@ def test_stockfish_level_is_explicit_when_elo_unavailable():
 
 
 def test_live_models_have_independent_strategies(client, monkeypatch):
-    import ChessAI as ai
+    import core.chess_ai as ai
     calls=[]
     jobs=[]
     class Bot:

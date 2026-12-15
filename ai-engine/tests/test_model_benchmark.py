@@ -1,6 +1,6 @@
 import chess
 import pytest
-from compare_models import play_game, summarize
+from evaluation.tournaments.compare_models import play_game, summarize
 
 
 def test_checkmate_from_both_candidate_perspectives():
@@ -35,7 +35,7 @@ def test_illegal_move_is_a_failure_not_a_fallback():
 
 
 def test_expanded_openings_are_legal_and_distinct():
-    from compare_models import OPENINGS
+    from evaluation.tournaments.compare_models import OPENINGS
     positions = set()
     for opening in OPENINGS:
         board = chess.Board()
@@ -49,7 +49,7 @@ def test_expanded_openings_are_legal_and_distinct():
 
 
 def test_pair_statistics_excludes_capped_and_incomplete_pairs():
-    from compare_models import pair_statistics
+    from evaluation.tournaments.compare_models import pair_statistics
     games = []
     for i in range(4):
         for color, result in [('white', 'win'), ('black', 'loss')]:
@@ -67,7 +67,7 @@ def test_pair_statistics_excludes_capped_and_incomplete_pairs():
 
 
 def test_mcts_budget_noise_and_reset(monkeypatch):
-    import compare_models as benchmark
+    import evaluation.tournaments.compare_models as benchmark
     calls = []
     class Network:
         def eval(self): return self

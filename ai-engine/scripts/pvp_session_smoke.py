@@ -8,7 +8,7 @@ AI_ENGINE_ROOT = Path(__file__).resolve().parents[1]
 if str(AI_ENGINE_ROOT) not in sys.path:
     sys.path.insert(0, str(AI_ENGINE_ROOT))
 
-from app import app
+from api.app import app
 
 
 def main() -> int:

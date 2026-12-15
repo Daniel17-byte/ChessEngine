@@ -4,8 +4,8 @@ import sys
 import pytest
 import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import model_registry as registry_module
-from model_registry import ModelRegistry, digest
+import models.model_registry as registry_module
+from models.model_registry import ModelRegistry, digest
 
 
 class TinyNet(torch.nn.Module):

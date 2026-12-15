@@ -3,8 +3,8 @@ from types import SimpleNamespace
 
 import chess.engine
 import pytest
-import app as api
-from job_supervisor import lock_file, locked
+import api.app as api
+from runtime.job_supervisor import lock_file, locked
 
 
 @pytest.fixture

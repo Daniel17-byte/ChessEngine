@@ -1,6 +1,6 @@
 import chess
-from miguel_uci import parse_position
-from cutechess_elo import summarize
+from integrations.uci.miguel_uci import parse_position
+from evaluation.elo.cutechess_elo import summarize
 
 
 def test_uci_position_reconstructs_moves_and_fen():

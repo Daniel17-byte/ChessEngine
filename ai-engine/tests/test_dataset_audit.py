@@ -3,8 +3,8 @@ import json
 
 import chess
 import pytest
-from audit_dataset import audit_dataset
-from dataset_split import game_is_validation
+from datasets.validation.audit_dataset import audit_dataset
+from datasets.preparation.dataset_split import game_is_validation
 
 
 def dataset(tmp_path, rows, columns=('FEN', 'Move', 'Result', 'GameId')):

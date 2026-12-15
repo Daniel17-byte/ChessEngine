@@ -1,7 +1,7 @@
 import time
 import pytest
 from flask import Flask
-from admin_auth import install_admin_auth
+from api.admin_auth import install_admin_auth
 
 
 @pytest.fixture
@@ -44,7 +44,7 @@ def test_unconfigured_and_expired_fail_closed(app):
 
 
 def test_socket_requires_admin_and_logout_disconnects(monkeypatch):
-    import app as api
+    import api.app as api
     monkeypatch.setitem(api.app.config, 'ADMIN_ACCESS_TOKEN', 's' * 48)
     client = api.app.test_client()
     anonymous = api.socketio.test_client(api.app, flask_test_client=client)
@@ -75,7 +75,7 @@ def test_lan_same_origin_and_proxy_origin(app, monkeypatch):
 
 
 def test_socket_origin_policy_matches_http(monkeypatch):
-    from admin_auth import allowed_origin
+    from api.admin_auth import allowed_origin
     monkeypatch.setenv('CHESS_TRUST_PROXY', '1')
     env = {'wsgi.url_scheme': 'http', 'HTTP_HOST': 'ai-engine:5050',
            'HTTP_X_FORWARDED_HOST': 'chess.local:3000', 'HTTP_X_FORWARDED_PROTO': 'http'}

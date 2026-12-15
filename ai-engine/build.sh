@@ -42,6 +42,6 @@ print(f'\n  {ok}/{len(modules)} modules compiled successfully.')
 "
 
 echo ""
-echo "  Done! Run: python benchmark_game_1000.py --games 1000"
+echo "  Done! Run: python main.py benchmark game --games 1000"
 echo "═══════════════════════════════════════════════════════"
 

@@ -2,8 +2,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 import chess
 import pytest
-from estimate_elo import estimate_elo_from_results, play_match
-from stockfish_strength import configure_elo
+from evaluation.elo.estimate_elo import estimate_elo_from_results, play_match
+from integrations.stockfish.stockfish_strength import configure_elo
 
 
 def test_score_uses_target_elo_and_requires_completed_games():

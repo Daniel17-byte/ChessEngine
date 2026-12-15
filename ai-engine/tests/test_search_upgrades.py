@@ -2,10 +2,10 @@ from unittest.mock import Mock
 import chess
 import pytest
 from fastgame.tactics import see, quiet, balance, ordered
-from repetition import tactical_choice
-from mate_search import forced_mate
-from mcts import MCTS
-from endgames import table_move, tables
+from search.repetition import tactical_choice
+from search.mate_search import forced_mate
+from search.mcts import MCTS
+from search.endgames import table_move, tables
 
 
 def test_exchange_and_quiescence():

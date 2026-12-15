@@ -1,6 +1,6 @@
 from unittest.mock import Mock
 import chess
-from lichess_bot import policy_move, board_from_state, challenge_allowed
+from integrations.lichess.lichess_bot import policy_move, board_from_state, challenge_allowed
 
 
 def test_model_dispatch_uses_three_candidates_without_mcts():
@@ -28,7 +28,7 @@ def test_only_standard_live_casual_by_default():
 
 
 def auto_runner():
-    from lichess_bot import Runner
+    from integrations.lichess.lichess_bot import Runner
     api=Mock()
     api.request.side_effect=lambda path,**kw: (
         {'nowPlaying':[]} if path=='/api/account/playing' else
@@ -84,7 +84,7 @@ def test_restores_existing_server_game_instead_of_challenging():
 
 
 def test_model_dispatch_for_black():
-    from lichess_bot import choose_move
+    from integrations.lichess.lichess_bot import choose_move
     bot = Mock(last_mate=None)
     board = board_from_state('startpos', {'moves': 'e2e4'})
     choose_move(bot, board, 'model')
@@ -94,7 +94,7 @@ def test_model_dispatch_for_black():
 
 
 def test_server_turn_uses_black_clock_once():
-    from lichess_bot import Runner
+    from integrations.lichess.lichess_bot import Runner
     from unittest.mock import patch
     api, bot = Mock(), Mock()
     state = dict(type='gameState', status='started', moves='e2e4',
@@ -106,7 +106,7 @@ def test_server_turn_uses_black_clock_once():
     bot.mcts.last_mate = None
     bot.mcts.search.return_value = chess.Move.from_uci('e7e5')
     runner = Runner(api, bot, 'miguel', strategy='mcts', simulations=200)
-    with patch('lichess_bot.time.monotonic', return_value=100):
+    with patch('integrations.lichess.lichess_bot.time.monotonic', return_value=100):
         runner.game('test')
     bot.mcts.search.assert_called_once_with(bot.board, simulations=200, add_noise=False, deadline=100.2, mate_depth=3)
     api.request.assert_called_once_with('/api/bot/game/test/move/e7e5', post=True)
@@ -114,14 +114,14 @@ def test_server_turn_uses_black_clock_once():
 
 
 def test_clock_budget():
-    from lichess_bot import search_budget
+    from integrations.lichess.lichess_bot import search_budget
     assert search_budget({}, chess.WHITE) is None
     assert search_budget({'wtime': 400, 'winc': 2000}, chess.WHITE) == 0
     assert search_budget({'wtime': 35500, 'winc': 2000}, chess.WHITE) == 2.5
 
 
 def test_search_deadline_preserves_policy_and_completed_visits():
-    from mcts import MCTS
+    from search.mcts import MCTS
     from unittest.mock import patch
     board = chess.Board()
     preferred = chess.Move.from_uci('e2e4')
@@ -133,14 +133,14 @@ def test_search_deadline_preserves_policy_and_completed_visits():
     child = board.copy()
     child.push(preferred)
     search._store(search._position_key(child), ({}, -0.5))
-    with patch('mcts.time.monotonic', side_effect=[1, 3]):
+    with patch('search.mcts.time.monotonic', side_effect=[1, 3]):
         assert search.search(board, simulations=200, deadline=2) == preferred
     assert search.last_simulations == 1
     assert not board.move_stack
 
 
 def test_mate_in_two_beats_actual_third_repetition_for_both_strategies():
-    from lichess_bot import choose_move
+    from integrations.lichess.lichess_bot import choose_move
     board = board_from_state('7k/8/5K2/8/8/8/7Q/8 b - - 0 1', {
         'moves': 'h8g8 h2a2 g8h8 a2h2 h8g8 h2a2 g8h8'})
     assert not board.is_repetition(3)
@@ -149,8 +149,8 @@ def test_mate_in_two_beats_actual_third_repetition_for_both_strategies():
     board.pop()
     history = board.move_stack.copy()
     for strategy in ('model', 'mcts'):
-        from ChessAI import ChessAI
-        from mcts import MCTS
+        from core.chess_ai import ChessAI
+        from search.mcts import MCTS
         bot = ChessAI.__new__(ChessAI)
         bot.mcts = MCTS(Mock(), 'cpu', {}, [], None)
         move = choose_move(bot, board, strategy)
@@ -169,7 +169,7 @@ def test_mate_in_two_beats_actual_third_repetition_for_both_strategies():
 
 
 def test_black_mate_and_expired_budget():
-    from mate_search import forced_mate
+    from search.mate_search import forced_mate
     board = chess.Board('7k/8/5K2/8/8/8/Q7/8 w - - 0 1').mirror()
     assert forced_mate(board)[1] == 2
     assert forced_mate(board, deadline=0) is None
@@ -178,7 +178,7 @@ def test_black_mate_and_expired_budget():
 
 
 def test_lichess_search_scores_third_occurrence_as_draw():
-    from mcts import MCTS
+    from search.mcts import MCTS
     board = board_from_state('startpos', {'moves': 'g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1'})
     search = MCTS(Mock(), 'cpu', {}, [], None, batch_size=1)
     search.draw_on_threefold = True
@@ -190,10 +190,10 @@ def test_lichess_search_scores_third_occurrence_as_draw():
 
 
 def test_mate_in_three_needs_five_plies_and_survives_all_defenses():
-    from ChessAI import ChessAI
-    from mcts import MCTS
-    from mate_search import forced_mate
-    from lichess_bot import choose_move
+    from core.chess_ai import ChessAI
+    from search.mcts import MCTS
+    from search.mate_search import forced_mate
+    from integrations.lichess.lichess_bot import choose_move
     board = chess.Board('7k/8/8/4K3/8/8/Q7/8 w - - 0 1')
     assert forced_mate(board, depth=4) is None
     bot = ChessAI.__new__(ChessAI)
@@ -213,9 +213,9 @@ def test_mate_in_three_needs_five_plies_and_survives_all_defenses():
 
 def test_partial_mate_proof_never_overrides_model():
     from unittest.mock import patch
-    from mate_search import forced_mate
+    from search.mate_search import forced_mate
     board = chess.Board('7k/8/5K2/8/8/8/Q7/8 w - - 0 1')
     before = board.fen()
-    with patch('mate_search.time.monotonic', side_effect=[1, 3]):
+    with patch('search.mate_search.time.monotonic', side_effect=[1, 3]):
         assert forced_mate(board, depth=5, deadline=2) is None
     assert board.fen() == before and not board.move_stack

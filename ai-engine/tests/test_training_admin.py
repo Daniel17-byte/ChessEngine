@@ -1,7 +1,7 @@
 import io
 import pytest
-import app as api
-from training_process import TrainingProcess
+import api.app as api
+from runtime.training_process import TrainingProcess
 
 @pytest.fixture
 def client(monkeypatch, tmp_path):
@@ -156,7 +156,7 @@ def test_metrics_persist_without_duplicate_points(client):
 
 
 def test_model_api_rejects_running_or_unfinished_candidates(client, monkeypatch, tmp_path):
-    from model_registry import ModelRegistry
+    from models.model_registry import ModelRegistry
     monkeypatch.setattr(api, 'model_registry', ModelRegistry(tmp_path))
     api.training_state['is_training'] = True
     assert client.post('/api/admin/models/promote', json={}).status_code == 409
@@ -182,7 +182,7 @@ def test_benchmark_validation_and_resource_lock(client, monkeypatch, tmp_path):
 
 def test_benchmark_worker_saves_summary(client, monkeypatch, tmp_path):
     import json
-    from training_process import TrainingProcess
+    from runtime.training_process import TrainingProcess
     monkeypatch.setattr(api, 'benchmark_store', api.RunStore(tmp_path / 'benchmarks'))
     monkeypatch.setattr(api, 'benchmark_process', TrainingProcess())
     monkeypatch.setattr(api, 'benchmark_state', {'running': True, 'id': None})
@@ -205,7 +205,7 @@ def test_benchmark_worker_saves_summary(client, monkeypatch, tmp_path):
 
 
 def test_history_recovers_completed_supervised_run(client):
-    from job_supervisor import atomic_json
+    from runtime.job_supervisor import atomic_json
     import json
     record = api.run_store.create('csv', {'epochs': 1})
     directory = api.run_store.root / record['id']
@@ -221,7 +221,7 @@ def test_history_recovers_completed_supervised_run(client):
 
 
 def test_history_marks_lost_supervisor_interrupted(client):
-    from job_supervisor import atomic_json
+    from runtime.job_supervisor import atomic_json
     record = api.run_store.create('csv', {'epochs': 1})
     atomic_json(api.run_store.root / record['id'] / 'process.json', {'state': 'running'})
     response = client.get('/api/admin/training/runs')
@@ -230,7 +230,7 @@ def test_history_marks_lost_supervisor_interrupted(client):
 
 def test_recovered_live_metrics_advance_and_stop(client, monkeypatch):
     import json
-    from job_supervisor import atomic_json, lock_file
+    from runtime.job_supervisor import atomic_json, lock_file
     record = api.run_store.create('csv', {'epochs': 4})
     directory = api.run_store.root / record['id']
     atomic_json(directory / 'process.json', {'state': 'running'})
@@ -274,7 +274,7 @@ def test_recovered_live_metrics_advance_and_stop(client, monkeypatch):
 
 def test_recovery_ignores_malformed_metric_events(client):
     import json
-    from job_supervisor import atomic_json
+    from runtime.job_supervisor import atomic_json
     record = api.run_store.create('csv', {'epochs': 1})
     directory = api.run_store.root / record['id']
     invalid = [[], {'event': 'training_metrics'},

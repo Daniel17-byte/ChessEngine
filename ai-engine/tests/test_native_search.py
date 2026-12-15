@@ -8,9 +8,9 @@ import pytest
 
 native = pytest.importorskip("fastgame.search")
 encoder = pytest.importorskip("fastgame.board_encode")
-from ArchiveAlpha import _encode_board_numpy
-from mcts import _PythonNode
-from train_csv_danibot import build_chunk_tensors
+from training.common.encoding import _encode_board_numpy
+from search.mcts import _PythonNode
+from training.supervised.train_csv import build_chunk_tensors
 
 
 def positions():
@@ -51,7 +51,7 @@ def test_native_mate_matches_exhaustive_search():
 
 
 def test_native_encoding_mapping_and_csv_mask():
-    names = json.loads((Path(__file__).parents[1] / "move_mapping.json").read_text())
+    names = json.loads((Path(__file__).parents[1] / "resources/move_mapping.json").read_text())
     mapping = {name: i for i, name in enumerate(names)}
     index = native.MoveIndex(mapping)
     boards = list(positions())

@@ -4,14 +4,16 @@ import sys
 import numpy as np
 import pytest
 import torch
-import archive_promotion as promotion
-import ArchiveAlpha as aa
-import MirrorMatch as mm
+import training.archive_alpha.promotion as promotion
+import training.archive_alpha.trainer as aa
+import training.mirror_match.trainer as mm
 
 
 @pytest.mark.parametrize('wins,draws,losses,expected', [(29,21,0,False), (30,0,20,True), (25,25,0,False), (0,0,0,False)])
 def test_threshold_and_rng(tmp_path, monkeypatch, wins, draws, losses, expected):
     monkeypatch.chdir(tmp_path)
+    from config import paths
+    monkeypatch.setattr(paths, "MAPPING", tmp_path / "move_mapping.json")
     (tmp_path/'move_mapping.json').write_text('["e2e4"]')
     monkeypatch.setattr(promotion, 'ChessNet', lambda n: torch.nn.Linear(1,1))
     model = torch.nn.Linear(1,1)
@@ -39,6 +41,8 @@ def test_threshold_and_rng(tmp_path, monkeypatch, wins, draws, losses, expected)
 
 def test_each_epoch_evaluates_current_candidate_before_checkpoint_commit(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    from config import paths
+    monkeypatch.setattr(paths, "MAPPING", tmp_path / "move_mapping.json")
     (tmp_path/'move_mapping.json').write_text('["e2e4", "d2d4"]')
     (tmp_path/'data.pgn').write_text('fixture')
     (tmp_path/'champion.pth').touch()

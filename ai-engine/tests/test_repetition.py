@@ -1,9 +1,9 @@
 from unittest.mock import Mock
 import chess
 import pytest
-from mcts import MCTS
-from repetition import prefer_progress, played_result, safe_replies
-from study_routes import board_view
+from search.mcts import MCTS
+from search.repetition import prefer_progress, played_result, safe_replies
+from api.study_routes import board_view
 
 move = chess.Move.from_uci
 

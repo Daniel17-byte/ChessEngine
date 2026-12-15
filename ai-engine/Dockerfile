@@ -15,6 +15,7 @@ WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends stockfish && rm -rf /var/lib/apt/lists/*
 ENV STOCKFISH_PATH=/usr/games/stockfish
+ENV CHESS_OUTPUT_ROOT=/app CHESS_PUZZLES_DIR=/app/training-data
 
 # Cache dependencies independently of code and datasets.
 COPY requirements.txt .

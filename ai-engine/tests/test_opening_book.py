@@ -1,10 +1,10 @@
 from unittest.mock import Mock, patch
 import chess
 import pytest
-from ChessAI import ChessAI
-from lichess_bot import choose_move
-from opening_book import book_move, settings, MOVES, reader
-from study_routes import participant_config
+from core.chess_ai import ChessAI
+from integrations.lichess.lichess_bot import choose_move
+from search.opening_book import book_move, settings, MOVES, reader
+from api.study_routes import participant_config
 
 
 @pytest.mark.parametrize('name', MOVES)
@@ -37,13 +37,13 @@ def test_local_and_lichess_sicilian_and_exit(strategy):
 
 def test_miss_custom_fen_and_weighted_selection():
     b = chess.Board()
-    with patch('opening_book.reader') as source:
+    with patch('search.opening_book.reader') as source:
         source.return_value.find_all.return_value = []
         b.push_san('d4')
         assert book_move(b, ('sicilian', 8)) is None
     assert book_move(chess.Board(b.fen()), ('auto', 8)) is None
     if reader():
-        with patch('opening_book.random.choices', side_effect=lambda moves, **kw: [moves[0]]) as choose:
+        with patch('search.opening_book.random.choices', side_effect=lambda moves, **kw: [moves[0]]) as choose:
             assert book_move(b, ('auto', 8)) in b.legal_moves
             assert len(choose.call_args.kwargs['weights']) > 1
 
@@ -55,7 +55,7 @@ def test_invalid_settings(data):
 
 
 def test_api_before_first_move_and_change():
-    import app
+    import api.app as app
     client = app.app.test_client()
     data = dict(matchId='book-test', playerColor='black', opening='queens-gambit', bookMoves=2)
     try:

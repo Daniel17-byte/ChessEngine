@@ -1,8 +1,8 @@
 venv/
-__pycache__/
+**/__pycache__/
 .pytest_cache/
 *.pyc
-*.so
+**/*.so
 *.pyd
 .env
 .env.*
@@ -29,16 +29,19 @@ training-data/
 # Ship only the four selectable production models.
 **/*.pt
 **/*.pth
-!danibot.pth
-!norisor.pth
-!norisorV2_best.pth
-!miguelV2_best.pth
+!models/production/danibot.pth
+!models/production/norisor.pth
+!models/production/norisorV2_best.pth
+!models/production/miguelV2_best.pth
 
 # Local Lichess credential
 token_lichess.txt
 
-tools/cutechess/
 
-cutechess_runs/
 
-!cutechess_openings.pgn
+!resources/openings/cutechess_openings.pgn
+
+secrets/
+models/checkpoints/
+outputs/
+engines/

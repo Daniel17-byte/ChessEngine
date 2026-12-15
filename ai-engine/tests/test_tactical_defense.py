@@ -4,10 +4,10 @@ import chess
 import pytest
 import torch
 
-from ChessAI import ChessAI
-from lichess_bot import choose_move
-from mcts import MCTS
-from repetition import protected_move
+from core.chess_ai import ChessAI
+from integrations.lichess.lichess_bot import choose_move
+from search.mcts import MCTS
+from search.repetition import protected_move
 
 FEN = 'r4r1k/1ppq2p1/1pnp1nQp/4pN2/4P3/3PB2P/PPP2RP1/R5K1 b - - 11 18'
 

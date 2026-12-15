@@ -3,7 +3,7 @@ import json
 
 import chess
 import pytest
-from prepare_dataset import prepare_dataset, assign_split
+from datasets.preparation.prepare_dataset import prepare_dataset, assign_split
 
 
 def fixture_data(tmp_path):
@@ -82,8 +82,8 @@ def test_empty_holdout_does_not_publish_bundle(tmp_path):
 
 
 def test_trainer_and_auditor_respect_explicit_split(tmp_path, monkeypatch):
-    import train_csv_danibot as trainer
-    from audit_dataset import audit_dataset
+    import training.supervised.train_csv as trainer
+    from datasets.validation.audit_dataset import audit_dataset
     source, mapping, _ = fixture_data(tmp_path)
     prepare_dataset(source, tmp_path / 'output', mapping)
     # Include test rows to ensure even accidental combined inputs cannot train on them.

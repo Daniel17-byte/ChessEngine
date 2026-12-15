@@ -1,0 +1,435 @@
+"""Lichess BOT bridge: Clock-aware MCTS or neural minimax."""
+from config import paths as layout
+import argparse
+import json
+import logging
+import threading
+import time
+import random
+from urllib.parse import urlencode, quote
+from pathlib import Path
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+import chess
+from search.mate_search import DEFAULT_DEPTH
+from search.opening_book import OPTIONS, book_move
+from models.production_models import MODELS, DEFAULT_MODEL
+
+LOG = logging.getLogger('lichess-bot')
+
+
+class API:
+    def __init__(self, token):
+        self.headers = {'Authorization': 'Bearer ' + token, 'Accept': 'application/json'}
+
+    def open(self, path, post=False, data=None):
+        return urlopen(
+            Request(
+                'https://lichess.org' + path,
+                headers=self.headers,
+                data=urlencode(data).encode() if data is not None else (b'' if post else None),
+                ),
+            timeout=30,
+        )
+
+    def request(self, path, post=False, data=None):
+        with self.open(path, post, data) as response:
+            return json.load(response)
+
+    def stream(self, path):
+        with self.open(path) as response:
+            for line in response:
+                if line.strip():
+                    yield json.loads(line)
+
+
+def policy_move(bot, board, depth=DEFAULT_DEPTH, deadline=None, extend=False):
+    options = {'extend_search': True} if extend else {}
+    return bot.get_best_move_from_model(board, top_n=3, depth=depth, deadline=deadline, **options)
+
+
+def choose_move(bot, board, strategy='mcts', simulations=4000, *, deadline=None, depth=DEFAULT_DEPTH, extend=False):
+    if strategy not in ('model', 'mcts') or (strategy == 'mcts' and simulations < 1):
+        raise ValueError('Expected model or mcts with positive simulations')
+    bot.is_white = board.turn
+    bot.board = board
+    config = getattr(bot, 'opening_config', None)
+    bot.last_book_move = book_move(board, config) if isinstance(config, tuple) else None
+    if bot.last_book_move is not None:
+        bot.mcts.reset_tree()
+        return bot.last_book_move
+    if strategy == 'model':
+        move = policy_move(bot, board, depth, deadline, extend)
+        mate = bot.last_mate
+    else:
+        move = bot.mcts.search(board, simulations=simulations, add_noise=False,
+                               deadline=deadline, mate_depth=depth)
+        mate = bot.mcts.last_mate
+    if mate:
+        LOG.info('Forced mate in %d: %s', mate[1], move)
+    return move
+
+
+def search_plan(state, color, depth, simulations, *, previous_extra=0):
+    """Return seconds, target plies and simulation cap. Lichess clocks are ms."""
+    side, other = ('w', 'b') if color else ('b', 'w')
+    remaining = state.get(side + 'time')
+    if remaining is None:
+        return None, depth, simulations
+    usable = max(0, remaining - 500) / 1000
+    inc = state.get(side + 'inc', 0) / 1000
+    base = min(usable / 5, usable / 35 + 0.75 * inc)
+    opponent = state.get(other + 'time')
+    if opponent is None or usable < 30:
+        return base, depth, simulations
+
+    # Credit both players with ten future increments. A short clock with a
+    # large increment is less vulnerable than the same clock in sudden death.
+    rival = opponent / 1000
+    rival_inc = state.get(other + 'inc', inc * 1000) / 1000
+    lead = usable - rival
+    ratio = (usable + 10 * inc) / max(1, rival + 10 * rival_inc)
+    # Different entry and exit thresholds avoid switching tiers after each move.
+    if lead >= 60 and ratio >= 3:
+        factor, extra = 2, 4
+    elif (lead >= 55 and ratio >= 1.45) or (previous_extra >= 3 and lead >= 40 and ratio >= 1.30):
+        factor, extra = 1.8, 3
+    elif (lead >= max(20, 3 * rival_inc) and ratio >= 1.20) or (previous_extra >= 2 and lead >= 10 and ratio >= 1.08):
+        factor, extra = 1.5, 2
+    else:
+        return base, depth, simulations
+    # Taper the extra time as the clocks converge, keeping a network reserve.
+    budget = min(usable / 5, base * factor, base + 6, base + lead / 8)
+    return budget, depth + extra, int(simulations * factor)
+
+
+def search_budget(state, color):
+    return search_plan(state, color, DEFAULT_DEPTH, 4000)[0]
+
+
+def board_from_state(initial_fen, state):
+    board = chess.Board() if initial_fen == 'startpos' else chess.Board(initial_fen)
+    for uci in state.get('moves', '').split():
+        board.push_uci(uci)
+    return board
+
+
+def challenge_allowed(challenge, allow_rated=False):
+    return challenge.get('variant', {}).get('key') == 'standard'
+
+
+class Runner:
+    def __init__(self, api, bot, account_id, allow_rated=False, auto_challenge=False, strategy='mcts', simulations=4000, depth=DEFAULT_DEPTH):
+        self.api, self.bot, self.account_id = api, bot, account_id
+        self.allow_rated = allow_rated or auto_challenge
+        self.auto_challenge = auto_challenge
+        self.strategy = strategy
+        self.simulations = simulations
+        self.depth = depth
+        self.recent_opponents = {}
+        self.next_challenge = 0
+        self.connected = False
+        self.active = set()
+        self.pending = None
+        self.pending_until = 0
+        self.lock = threading.Lock()
+        self.inference_lock = threading.Lock()
+        self.stop = threading.Event()
+
+    def game(self, game_id):
+        previous_extra = 0
+        try:
+            while not self.stop.is_set():
+                try:
+                    color, initial_fen = None, 'startpos'
+                    submitted = None
+                    if hasattr(self.bot, 'mcts') and self.bot.mcts is not None:
+                        with self.inference_lock:
+                            self.bot.mcts.reset_tree()
+                    for event in self.api.stream('/api/bot/game/stream/' + game_id):
+                        if self.stop.is_set():
+                            return
+                        if event['type'] == 'gameFull':
+                            color = event['white'].get('id', '').lower() == self.account_id
+                            initial_fen = event.get('initialFen', 'startpos')
+                            state = event['state']
+                        elif event['type'] == 'gameState':
+                            state = event
+                        else:
+                            continue
+                        if state.get('status') not in ('created', 'started'):
+                            LOG.info('Game %s finished: %s', game_id, state.get('status'))
+                            return
+                        if color is None:
+                            continue
+                        started = time.monotonic()
+                        board = board_from_state(initial_fen, state)
+                        moves = state.get('moves', '')
+                        if board.turn != color or board.is_game_over() or submitted == moves:
+                            continue
+                        budget, depth, simulations = search_plan(
+                            state, color, self.depth, self.simulations, previous_extra=previous_extra)
+                        previous_extra = depth - self.depth
+                        deadline = None if budget is None else started + budget
+                        with self.inference_lock:
+                            move = choose_move(self.bot, board, self.strategy, simulations,
+                                               deadline=deadline, depth=depth, extend=previous_extra > 0)
+                            if self.bot.last_book_move is not None:
+                                name, count = self.bot.opening_config
+                                mode = f'book {name} move={board.fullmove_number}/{count}'
+                            elif self.strategy == 'mcts':
+                                mode = f'mcts {self.bot.mcts.last_simulations}/{simulations}, mate target={depth}'
+                            elif self.bot.last_mate:
+                                mode = f'model mate in {self.bot.last_mate[1]}'
+                            else:
+                                root_n, reply_n = self.bot.last_widths
+                                mode = (f'model depth={self.bot.last_depth}/{self.bot.last_target} base={self.depth} '
+                                        f'root_n={root_n} reply_cap={reply_n}')
+                        LOG.info('%s clocks (ms): white=%s black=%s', game_id, state.get('wtime'), state.get('btime'))
+                        elapsed = time.monotonic() - started
+                        if move is None or move not in board.legal_moves:
+                            raise ValueError('Model returned an illegal move')
+                        self.api.request(f'/api/bot/game/{game_id}/move/{move.uci()}', post=True)
+                        submitted = moves
+                        LOG.info('%s: %s (%s, %.3fs, budget=%s)', game_id, move.uci(), mode,
+                                 elapsed, 'none' if budget is None else f'{budget:.3f}s')
+                except HTTPError as exc:
+                    if exc.code in (401, 403, 404):
+                        LOG.error('Game %s: HTTP %s; stopping stream', game_id, exc.code)
+                        return
+                    LOG.warning('Game %s: HTTP %s; reconnecting', game_id, exc.code)
+                    self.stop.wait(60 if exc.code == 429 else 3)
+                except (URLError, OSError, ValueError):
+                    LOG.warning('Game %s: stream interrupted; reconnecting', game_id)
+                    self.stop.wait(3)
+        finally:
+            with self.lock:
+                self.active.discard(game_id)
+
+    def event(self, event):
+        kind = event.get('type')
+        if kind == 'gameStart':
+            game_id = event['game']['id']
+            with self.lock:
+                self.pending = None
+                if game_id in self.active:
+                    return
+                self.active.add(game_id)
+            LOG.info('Following https://lichess.org', game_id)
+            threading.Thread(target=self.game, args=(game_id,), daemon=True).start()
+        elif kind in ('challengeCanceled', 'challengeDeclined'):
+            with self.lock:
+                if self.pending == event['challenge']['id']:
+                    self.pending = None
+        elif kind == 'challenge':
+            challenge = event['challenge']
+            if challenge.get('challenger', {}).get('id', '').lower() == self.account_id:
+                return
+            with self.lock:
+                busy = bool(self.active) or (self.pending is not None and time.monotonic() < self.pending_until)
+                accept = not busy and challenge_allowed(challenge, self.allow_rated)
+                if accept:
+                    self.pending = challenge['id']
+                    self.pending_until = time.monotonic() + 25
+            action = 'accept' if accept else 'decline'
+            self.api.request(f"/api/challenge/{challenge['id']}/{action}", post=True)
+            LOG.info('Challenge %s: %s', challenge['id'], action)
+
+
+    def auto_step(self):
+        now = time.monotonic()
+        with self.lock:
+            if not self.connected or self.active or now < self.next_challenge:
+                return
+            self.next_challenge = now + 25
+
+        playing = self.api.request('/api/account/playing').get('nowPlaying', [])
+        if playing:
+            for game in playing:
+                self.event({'type': 'gameStart', 'game': {'id': game['gameId']}})
+            return
+
+        outgoing = self.api.request('/api/challenge').get('out', [])
+        if outgoing:
+            with self.lock:
+                expired = self.pending is not None and now >= self.pending_until
+            if expired:
+                for challenge in outgoing:
+                    self.api.request('/api/challenge/' + challenge['id'] + '/cancel', post=True)
+                with self.lock:
+                    self.pending = None
+                LOG.info('Unanswered challenge canceled; next opponent after cooldown')
+            else:
+                with self.lock:
+                    if self.pending is None:
+                        self.pending = outgoing[0]['id']
+                        self.pending_until = now + 25
+            return
+
+        with self.lock:
+            if self.pending and now < self.pending_until:
+                return
+            self.pending = None
+
+        account = self.api.request('/api/account')
+        rating = account.get('perfs', {}).get('blitz', {}).get('rating', 1500)
+        candidates = []
+        for user in self.api.stream('/api/bot/online'):
+            identifier = user.get('id', user.get('username', '')).lower()
+            if not identifier or identifier == self.account_id or user.get('disabled'):
+                continue
+            if now - self.recent_opponents.get(identifier, -3600) < 1200:
+                continue
+            strength = user.get('perfs', {}).get('blitz', {}).get('rating', 1500)
+            candidates.append((abs(strength - rating), identifier))
+
+        if not candidates:
+            LOG.info('No eligible online BOTs; retrying in 25 seconds')
+            return
+
+        candidates.sort()
+        opponent = random.choice(candidates[:35])[1]
+        with self.lock:
+            if self.active or self.pending:
+                return
+            self.pending = 'creating'
+            self.pending_until = now + 25
+
+        self.recent_opponents[opponent] = now
+        LOG.info('Challenging %s: rated standard 3+2 (Blitz)', opponent)
+        response = self.api.request(
+            '/api/challenge/' + quote(opponent, safe=''),
+            post=True,
+            data={
+                'rated': 'true',
+                'clock.limit': 180,
+                'clock.increment': 2,
+                'color': 'random',
+                'variant': 'standard',
+            },
+            )
+        identifier = response.get('challenge', response).get('id')
+        with self.lock:
+            if self.pending == 'creating':
+                self.pending = identifier
+                self.pending_until = time.monotonic() + 25
+        LOG.info('Challenge sent to %s; waiting for acceptance', opponent)
+
+    def auto_loop(self):
+        while not self.stop.wait(5):
+            try:
+                self.auto_step()
+            except HTTPError as exc:
+                LOG.warning('Auto-challenge HTTP %s; backing off', exc.code)
+                with self.lock:
+                    self.next_challenge = time.monotonic() + (300 if exc.code == 429 else 50)
+                if exc.code in (401, 403):
+                    LOG.error('Auto-challenge stopped: check token challenge:write permission')
+                    return
+            except (URLError, OSError, ValueError):
+                LOG.warning('Auto-challenge connection failed; will reconcile before retry')
+
+    def run(self):
+        if self.auto_challenge:
+            threading.Thread(target=self.auto_loop, daemon=True).start()
+        while not self.stop.is_set():
+            try:
+                with self.api.open('/api/stream/event') as stream:
+                    self.connected = True
+                    for line in stream:
+                        if not line.strip():
+                            continue
+                        event = json.loads(line)
+                        self.event(event)
+            except HTTPError as exc:
+                self.connected = False
+                LOG.warning('Lichess HTTP %s', exc.code)
+                if exc.code in (401, 403):
+                    raise RuntimeError('Check the token and bot:play permission') from None
+                self.stop.wait(60 if exc.code == 429 else 3)
+            except (URLError, OSError, ValueError):
+                self.connected = False
+                LOG.warning('Connection interrupted; reconnecting')
+                self.stop.wait(3)
+            else:
+                self.connected = False
+                self.stop.wait(3)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--token-file', type=Path, default=layout.SECRETS / 'token_lichess.txt')
+    parser.add_argument('--model-path', type=Path, default=layout.PRODUCTION / DEFAULT_MODEL)
+    parser.add_argument('--strategy', choices=['model', 'mcts'], default='mcts', help='Strategy: mcts (default) or model')
+    parser.add_argument('--simulations', type=int, default=4000, help='Base MCTS simulations (default 4000, up to 2x with clock advantage)')
+    parser.add_argument('--depth', type=int, default=DEFAULT_DEPTH,
+                        help='Base depth in plies for model and mate search (up to 4 extra with clock advantage, plus 2 opportunistic model plies)')
+    parser.add_argument('--opening', choices=OPTIONS, default='auto', help='Preferred line, auto or off')
+    parser.add_argument('--book-moves', type=int, choices=range(1,21), default=8, help='Full moves in book')
+    parser.add_argument('--threads', type=int, default=8, help='PyTorch CPU threads')
+    parser.add_argument('--allow-rated', action='store_true', help='Also accept rated challenges')
+    parser.add_argument('--auto-challenge', action='store_true', help='Automatically challenge online BOTs to rated Blitz (3+2)')
+    parser.add_argument('--check', action='store_true', help='Check account/model without accepting or playing games')
+    args = parser.parse_args()
+    if args.depth < 1:
+        parser.error('--depth must be positive')
+    if args.simulations < 1:
+        parser.error('--simulations must be positive')
+    if args.threads < 1:
+        parser.error('--threads must be positive')
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
+    token = args.token_file.read_text().strip()
+    if not token:
+        parser.error('Token file is empty')
+    api = API(token)
+    account = api.request('/api/account')
+    if account.get('title') != 'BOT':
+        parser.error('Token must belong to a BOT account')
+    import torch
+    from core.chess_ai import ChessAI
+    from models.chess_net import load_chessnet_auto
+    torch.set_num_threads(args.threads)
+    bot = ChessAI(default_strategy=args.strategy, load_model_from_disk=False)
+    bot.model = load_chessnet_auto(args.model_path, len(bot.idx_to_move), bot.device)
+    bot.model.eval()
+    bot.mcts.model = bot.model
+    bot.mcts.draw_on_threefold = True
+    bot.model_id = args.model_path.name
+    bot.opening_config = (args.opening, args.book_moves)
+    LOG.info('Opening: %s, limit: %d full moves', *bot.opening_config)
+    bot.mcts.c_puct = MODELS[bot.model_id][2] if bot.model_id in MODELS else 0.75
+    mode_desc = f'mcts (base {args.simulations} sim, c_puct={bot.mcts.c_puct})' if args.strategy == 'mcts' else 'model adaptive top_n=3..7'
+    mode_desc += f' | base depth={args.depth} plies, adaptive clocks'
+    LOG.info('Account: %s | model: %s | %s | %s', account['username'], args.model_path.name, mode_desc, bot.device)
+    if args.check:
+        # Keep checking the actual inference path even when a book is installed.
+        bot.opening_config = ('off', 8)
+        move = choose_move(bot, chess.Board(), args.strategy, args.simulations, depth=args.depth)
+        if move not in chess.Board().legal_moves:
+            raise RuntimeError('Invalid smoke-test move')
+        LOG.info('Check OK. No game started or move sent. Local initial-position move: %s', move)
+        return
+    runner = Runner(
+        api,
+        bot,
+        account['id'].lower(),
+        args.allow_rated,
+        args.auto_challenge,
+        strategy=args.strategy,
+        simulations=args.simulations,
+        depth=args.depth,
+    )
+    LOG.info(
+        'Online. Accepting standard %s challenges (all time controls | auto-challenge: %s).',
+        'casual/rated' if runner.allow_rated else 'casual',
+        'ON' if args.auto_challenge else 'OFF',
+    )
+    try:
+        runner.run()
+    except KeyboardInterrupt:
+        runner.stop.set()
+        LOG.info('Stopped. Any unfinished games remain on Lichess; restart to reconnect.')
+
+
+if __name__ == '__main__':
+    main()

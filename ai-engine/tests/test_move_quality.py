@@ -1,7 +1,7 @@
 import chess
 import chess.engine
 import pytest
-import move_quality as q
+import core.move_quality as q
 
 @pytest.mark.parametrize('loss,brilliant,expected',[(0,False,'good'),(50,False,'good'),(51,False,'average'),(200,False,'blunder'),(10,True,'brilliant'),(40,True,'good')])
 def test_categories(loss,brilliant,expected):

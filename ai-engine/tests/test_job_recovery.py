@@ -5,8 +5,8 @@ import sys
 import time
 
 import pytest
-from job_supervisor import status, locked, atomic_json
-from training_process import DurableProcess
+from runtime.job_supervisor import status, locked, atomic_json
+from runtime.training_process import DurableProcess
 
 
 def wait_status(directory, states, timeout=10):
@@ -21,7 +21,7 @@ def wait_status(directory, states, timeout=10):
 
 def launch_detached(directory, lock, child_code):
     code = f'''from pathlib import Path
-from training_process import DurableProcess
+from runtime.training_process import DurableProcess
 import sys
 DurableProcess([sys.executable, '-u', '-c', {child_code!r}], Path({str(directory)!r}), Path({str(lock)!r}), None)
 '''

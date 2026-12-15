@@ -7,9 +7,9 @@ import chess
 import pytest
 import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import train_csv_danibot as t
-from scripts.pgn_to_fen_move_csv import export_fen_moves
-from training_process import TrainingProcess
+import training.supervised.train_csv as t
+from datasets.preparation.pgn_to_fen_move_csv import export_fen_moves
+from runtime.training_process import TrainingProcess
 
 
 def test_export_stable_ids(tmp_path):

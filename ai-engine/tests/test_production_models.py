@@ -1,12 +1,12 @@
 from unittest.mock import Mock
 import pytest
-from ChessAI import ChessAI
-from production_models import MODELS, DEFAULT_MODEL
+from core.chess_ai import ChessAI
+from models.production_models import MODELS, DEFAULT_MODEL
 
 
 @pytest.mark.parametrize('identifier', MODELS)
 def test_switch_updates_search_and_invalidates_old_evaluations(monkeypatch, identifier):
-    import ChessAI as module
+    import core.chess_ai as module
     model = Mock()
     loader = Mock(return_value=model)
     monkeypatch.setattr(module, 'load_chessnet_auto', loader)
@@ -24,7 +24,7 @@ def test_switch_updates_search_and_invalidates_old_evaluations(monkeypatch, iden
 
 
 def test_failed_load_keeps_previous_model(monkeypatch):
-    import ChessAI as module
+    import core.chess_ai as module
     bot = ChessAI.__new__(ChessAI)
     bot.device = 'cpu'
     bot.model = previous = Mock()

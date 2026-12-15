@@ -100,3 +100,4 @@ ai-engine/tools/cutechess/
 ai-engine/cutechess_runs/
 
 !ai-engine/cutechess_openings.pgn
+/ai-engine/syzygy/

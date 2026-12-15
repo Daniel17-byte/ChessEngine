@@ -4,8 +4,8 @@ import chess
 import chess.pgn
 import numpy as np
 import torch
-from archive_dataset import prepare_csv,csv_chunks,steps_per_epoch
-from ArchiveAlpha import read_game_chunks
+from training.archive_alpha.dataset import prepare_csv,csv_chunks,steps_per_epoch
+from training.archive_alpha.trainer import read_game_chunks
 
 
 def fixture(tmp_path):
@@ -47,9 +47,11 @@ def test_filter_change_rebuilds_cache(tmp_path):
 
 def test_pgn_checkpoint_resumes_identically_with_csv(tmp_path,monkeypatch):
     import sys
-    import ArchiveAlpha as aa
+    import training.archive_alpha.trainer as aa
     pgn,mapping=fixture(tmp_path)
     monkeypatch.chdir(tmp_path)
+    from config import paths
+    monkeypatch.setattr(paths, "MAPPING", tmp_path / "move_mapping.json")
     (tmp_path/'move_mapping.json').write_text(json.dumps(list(mapping)))
     class Tiny(torch.nn.Module):
         def __init__(self,n):

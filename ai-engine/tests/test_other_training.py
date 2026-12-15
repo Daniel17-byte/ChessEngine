@@ -4,9 +4,9 @@ import chess
 import chess.engine
 import pytest
 import torch
-import stockfish_trainer as trainer
-import precompute_stockfish as precompute
-import train_csv_danibot as csvtrainer
+import training.supervised.stockfish_trainer as trainer
+import datasets.labeling.precompute_stockfish as precompute
+import training.supervised.train_csv as csvtrainer
 
 
 def test_teacher_value_is_relative_to_side_to_move():
@@ -69,6 +69,8 @@ def test_stockfish_resume_matches_uninterrupted_run(tmp_path,monkeypatch):
     for move in ('e2e4','e7e5','g1f3','b8c6'):
         labels[board.fen()]={'move':move,'value':.3}; board.push_uci(move)
     (tmp_path/'labels.json').write_text(json.dumps(labels))
+    from config import paths
+    monkeypatch.setattr(paths, "MAPPING", tmp_path / "move_mapping.json")
     (tmp_path/'move_mapping.json').write_text(json.dumps(['e2e4','e7e5','g1f3','b8c6']))
     class Tiny(torch.nn.Module):
         def __init__(self,n):

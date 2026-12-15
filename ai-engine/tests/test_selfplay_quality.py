@@ -3,9 +3,9 @@ import chess
 import numpy as np
 import pytest
 import torch
-import MirrorMatch as mm
-from TrainingGame import TrainingGame
-from mcts import MCTS
+import training.mirror_match.trainer as mm
+from training.reinforcement.training_game import TrainingGame
+from search.mcts import MCTS
 
 class Search:
     def reset_tree(self): pass
@@ -79,7 +79,7 @@ def test_mcts_legal_softmax_is_stable(offset):
 
 def test_stockfish_dataset_rejects_illegal_and_unmapped_labels(tmp_path):
     import json
-    from stockfish_trainer import PrecomputedDataset
+    from training.supervised.stockfish_trainer import PrecomputedDataset
     mapping = tmp_path / 'moves.json'
     labels = tmp_path / 'labels.json'
     mapping.write_text(json.dumps(['e2e4', 'e2e5']))
@@ -97,7 +97,7 @@ def test_stockfish_dataset_rejects_illegal_and_unmapped_labels(tmp_path):
 
 def test_missing_stockfish_never_becomes_move_zero(tmp_path):
     import json
-    from stockfish_trainer import LiveStockfishDataset
+    from training.supervised.stockfish_trainer import LiveStockfishDataset
     mapping = tmp_path / 'moves.json'
     mapping.write_text(json.dumps(['e2e4']))
     with pytest.raises(FileNotFoundError):
