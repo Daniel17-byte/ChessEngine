@@ -82,11 +82,7 @@ def board_from_state(initial_fen, state):
 
 
 def challenge_allowed(challenge, allow_rated=False):
-    return (
-            challenge.get('variant', {}).get('key') == 'standard'
-            and challenge.get('speed') in ('bullet', 'blitz', 'rapid', 'classical')
-            and (allow_rated or not challenge.get('rated', False))
-    )
+    return challenge.get('variant', {}).get('key') == 'standard'
 
 
 class Runner:
@@ -279,7 +275,7 @@ class Runner:
             except HTTPError as exc:
                 LOG.warning('Auto-challenge HTTP %s; backing off', exc.code)
                 with self.lock:
-                    self.next_challenge = time.monotonic() + (90 if exc.code == 429 else 25)
+                    self.next_challenge = time.monotonic() + (300 if exc.code == 429 else 50)
                 if exc.code in (401, 403):
                     LOG.error('Auto-challenge stopped: check token challenge:write permission')
                     return
@@ -371,7 +367,7 @@ def main():
         depth=args.depth,
     )
     LOG.info(
-        'Online. Accepting standard %s challenges (Blitz 3+2 auto-challenge: %s).',
+        'Online. Accepting standard %s challenges (all time controls | auto-challenge: %s).',
         'casual/rated' if runner.allow_rated else 'casual',
         'ON' if args.auto_challenge else 'OFF',
     )
