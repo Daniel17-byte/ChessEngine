@@ -20,10 +20,10 @@ def model_label(model_path):
     return MODELS[path.name][0] if path.name in MODELS else path.stem
 
 
-def choose_model_move(bot, board: chess.Board, strategy: str, simulations: int = 50):
+def choose_model_move(bot, board: chess.Board, strategy: str, simulations: int = 50, top_n: int = 1, depth: int = 1):
     if strategy == "mcts" and hasattr(bot, "mcts") and bot.mcts is not None:
         return bot.mcts.search(board, simulations=simulations, add_noise=False)
-    return bot.get_best_move_from_model(board)
+    return bot.get_best_move_from_model(board, top_n=top_n, depth=depth)
 
 
 def play_match(
@@ -34,6 +34,8 @@ def play_match(
         max_moves,
         strategy="model",
         simulations=50,
+        top_n=1,
+        depth=1,
         verbose=False,
         move_time=0.1,
         stockfish_threads=1,
@@ -63,7 +65,7 @@ def play_match(
             move_count += 1
 
             if (board.turn == chess.WHITE) == bot_is_white:
-                move = choose_model_move(bot, board, strategy, simulations=simulations)
+                move = choose_model_move(bot, board, strategy, simulations=simulations, top_n=top_n, depth=depth)
                 if move is None or move not in board.legal_moves:
                     move = list(board.legal_moves)[0] if board.legal_moves else None
             else:
@@ -167,6 +169,8 @@ def main():
     parser.add_argument('--c-puct', type=float, default=None, help='Default: production model calibration')
     parser.add_argument('--verbose', action='store_true')
     parser.add_argument('--output', type=Path, default=Path('elo_estimate.json'))
+    parser.add_argument('--top-n', type=int, default=1, help='Top N candidate moves per ply for --strategy model (default: 1)')
+    parser.add_argument('--depth', type=int, default=1, help='Search depth in plies for --strategy model (default: 1)')
     args = parser.parse_args()
     if min(args.games,args.threads,args.stockfish_threads,args.max_moves,args.elo_step,args.simulations)<1:
         parser.error('Counts, threads and Elo step must be positive')
@@ -207,8 +211,9 @@ def main():
         for target in targets:
             print(f'── {label} vs Stockfish UCI Elo {target} ──', flush=True)
             w,d,l,u = play_match(bot,engine,target,args.games,args.max_moves,
-                                strategy=args.strategy, simulations=args.simulations,verbose=args.verbose,
-                                move_time=args.move_time,stockfish_threads=args.stockfish_threads)
+                                 strategy=args.strategy, simulations=args.simulations,
+                                 top_n=args.top_n, depth=args.depth, verbose=args.verbose,
+                                 move_time=args.move_time,stockfish_threads=args.stockfish_threads)
             results[target]=(w,d,l);unfinished[target]=u
             print(f'{w}W / {d}D / {l}L | {u} unfinished (excluded)', flush=True)
 

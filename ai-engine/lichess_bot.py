@@ -43,7 +43,7 @@ class API:
 
 
 def policy_move(bot, board, depth=DEFAULT_DEPTH, deadline=None):
-    return bot.get_best_move_from_model(board, top_n=1, depth=depth, deadline=deadline)
+    return bot.get_best_move_from_model(board, top_n=3, depth=depth, deadline=deadline)
 
 
 def choose_move(bot, board, strategy='mcts', simulations=4000, *, deadline=None, depth=DEFAULT_DEPTH):
@@ -351,7 +351,7 @@ def main():
     bot.mcts.draw_on_threefold = True
     bot.model_id = args.model_path.name
     bot.mcts.c_puct = MODELS[bot.model_id][2] if bot.model_id in MODELS else 0.75
-    mode_desc = f'mcts (max {args.simulations} sim, c_puct={bot.mcts.c_puct})' if args.strategy == 'mcts' else 'model top_n=1'
+    mode_desc = f'mcts (max {args.simulations} sim, c_puct={bot.mcts.c_puct})' if args.strategy == 'mcts' else 'model top_n=3'
     mode_desc += f' | mate depth={args.depth} plies'
     LOG.info('Account: %s | model: %s | %s | %s', account['username'], args.model_path.name, mode_desc, bot.device)
     if args.check:

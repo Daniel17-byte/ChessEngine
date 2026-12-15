@@ -2,72 +2,73 @@
   "schema_version": 2,
   "rating_scale": "Stockfish UCI_Elo targets",
   "engine": "Stockfish 17.1",
-  "model_path": "miguel_best.pth",
+  "model_name": "Miguel V2",
+  "model_path": "miguelV2_best.pth",
   "strategy": "model",
   "threads": 8,
   "stockfish_threads": 1,
   "move_time": 0.1,
   "simulations": null,
   "c_puct": null,
-  "estimated_elo": 1905,
+  "estimated_elo": 1835,
   "games_per_level": 10,
   "max_moves": 400,
   "results": {
     "1320": {
       "wins": 7,
-      "draws": 3,
-      "losses": 0,
+      "draws": 2,
+      "losses": 1,
       "unfinished": 0,
-      "score_rate": 0.85
+      "score_rate": 0.8
     },
     "1520": {
-      "wins": 4,
-      "draws": 4,
-      "losses": 2,
+      "wins": 6,
+      "draws": 1,
+      "losses": 3,
       "unfinished": 0,
-      "score_rate": 0.6
+      "score_rate": 0.65
     },
     "1720": {
-      "wins": 4,
+      "wins": 2,
       "draws": 2,
-      "losses": 4,
+      "losses": 6,
       "unfinished": 0,
-      "score_rate": 0.5
+      "score_rate": 0.3
     },
     "1920": {
-      "wins": 1,
-      "draws": 4,
-      "losses": 5,
+      "wins": 3,
+      "draws": 3,
+      "losses": 4,
       "unfinished": 0,
-      "score_rate": 0.3
+      "score_rate": 0.45
     },
     "2120": {
-      "wins": 2,
+      "wins": 1,
       "draws": 2,
-      "losses": 6,
-      "unfinished": 0,
-      "score_rate": 0.3
-    },
-    "2320": {
-      "wins": 2,
-      "draws": 2,
-      "losses": 6,
-      "unfinished": 0,
-      "score_rate": 0.3
-    },
-    "2520": {
-      "wins": 0,
-      "draws": 4,
-      "losses": 6,
+      "losses": 7,
       "unfinished": 0,
       "score_rate": 0.2
+    },
+    "2320": {
+      "wins": 1,
+      "draws": 2,
+      "losses": 7,
+      "unfinished": 0,
+      "score_rate": 0.2
+    },
+    "2520": {
+      "wins": 1,
+      "draws": 3,
+      "losses": 6,
+      "unfinished": 0,
+      "score_rate": 0.25
     },
     "2720": {
       "wins": 0,
-      "draws": 4,
-      "losses": 6,
+      "draws": 2,
+      "losses": 8,
       "unfinished": 0,
-      "score_rate": 0.2
+      "score_rate": 0.1
     },
     "2920": {
       "wins": 0,
@@ -78,10 +79,10 @@
     },
     "3120": {
       "wins": 0,
-      "draws": 1,
-      "losses": 9,
+      "draws": 0,
+      "losses": 10,
       "unfinished": 0,
-      "score_rate": 0.05
+      "score_rate": 0.0
     },
     "3190": {
       "wins": 0,
