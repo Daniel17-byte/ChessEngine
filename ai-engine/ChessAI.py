@@ -22,7 +22,7 @@ from ArchiveAlpha import encode_board_array
 from ChessNet import ChessNet, load_chessnet_auto
 from production_models import DEFAULT_MODEL, MODELS, model_path as production_model_path
 from mcts import MCTS
-from repetition import tactical_choice
+from repetition import tactical_choice, material
 from endgames import table_move
 from fastgame.tactics import ordered
 from mate_search import DEFAULT_DEPTH, forced_mate
@@ -65,6 +65,25 @@ if USE_CYTHON_EVAL:
         HAS_CYTHON_EVAL = False
 else:
     HAS_CYTHON_EVAL = False
+
+
+def adaptive_widths(seconds, base=3):
+    """Expand near the root without multiplying the entire search tree."""
+    if seconds >= 8:
+        return base + 4, base + 1
+    if seconds >= 3:
+        return base + 2, base + 1
+    if seconds >= 1:
+        return base + 1, base
+    return base, base
+
+
+def conversion_value(value, lead, remaining):
+    """Small preference for keeping material when both evaluations look winning."""
+    if lead < 2 or value < 0.35:
+        return value
+    loss = max(0, lead - remaining)
+    return value - min(0.08, 0.015 * loss, (value - 0.35) * 0.5)
 
 
 class ChessAI:
@@ -212,6 +231,7 @@ class ChessAI:
                 value = 0.0
         result = (policy, value)
         cache[cache_key] = result
+        cache[cache_key[1]] = policy
         return result
 
     def _predict_policy_cpu(self, board: chess.Board, cache: dict, cpu_model) -> np.ndarray:
@@ -287,6 +307,7 @@ class ChessAI:
         """
         self.board = board
         self.last_depth = 0
+        self.last_widths = (0, 0)
         mate_deadline = deadline
         if deadline is not None and top_n > 1 and depth and depth > 1:
             now = time.monotonic()
@@ -314,18 +335,30 @@ class ChessAI:
                 board, prediction, len(legal_moves), move_cache)[1]
 
         self.last_depth = 1
+        self.last_widths = (1, 0)
         if depth <= 1 or len(top_moves) == 1:
             return tactical_choice(board, top_moves[0], ranked_moves, deadline)
 
         root_turn = board.turn
+        lead = material(board, root_turn)
+        root_ply = len(board.move_stack)
+        widths = (top_n, top_n)
+        if deadline is not None and top_n == 3:
+            widths = adaptive_widths(deadline - time.monotonic(), top_n)
 
         def nn_eval(b):
             """Use neural network value head from root player's perspective."""
             _, val = self._predict_policy_and_value(b, prediction_cache)
-            return val if b.turn == root_turn else -val
+            score = val if b.turn == root_turn else -val
+            if lead >= 2 and score >= .35:
+                score = conversion_value(score, lead, material(b, root_turn))
+                # Prefer progress over returning to a known position while ahead.
+                if b.halfmove_clock >= 4 and b.is_repetition(2):
+                    score -= min(.04, (score - .35) * .5)
+            return score
 
         def model_minimax(board_, depth_, alpha, beta, maximizing):
-            if deadline is not None and time.monotonic() >= deadline - 0.015:
+            if deadline is not None and time.monotonic() >= deadline - 0.055:
                 raise TimeoutError
             if board_.is_repetition(3) or board_.is_fifty_moves():
                 return (0.0, None)
@@ -341,8 +374,10 @@ class ChessAI:
                     result = (nn_eval(board_), None)
                 return result
 
+            ply = len(board_.move_stack) - root_ply
+            width = widths[ply] if ply < 2 else top_n
             pred_ = self._predict_policy(board_, prediction_cache)
-            moves_, top_moves_ = self._get_legal_and_top_model_moves(board_, pred_, top_n, move_cache)
+            moves_, top_moves_ = self._get_legal_and_top_model_moves(board_, pred_, width, move_cache)
             if not moves_:
                 result = (nn_eval(board_), None)
                 return result
@@ -352,7 +387,12 @@ class ChessAI:
             best_eval = float('-inf') if maximizing else float('inf')
             best_move_ = None
 
-            for move in ordered(board_, top_moves_, deadline):
+            candidates = ordered(board_, top_moves_, deadline)
+            # Search the previous completed iteration's choice first for pruning.
+            if ply == 0 and self.last_depth > 1 and best_move in candidates:
+                candidates.remove(best_move)
+                candidates.insert(0, best_move)
+            for move in candidates:
                 board_.push(move)
                 try:
                     eval_, _ = model_minimax(board_, depth_ - 1, alpha, beta, not maximizing)
@@ -389,6 +429,7 @@ class ChessAI:
             if candidate is not None:
                 best_move = candidate
                 self.last_depth = target
+                self.last_widths = (min(widths[0], len(legal_moves)), widths[1])
             # A win in the restricted policy tree is not a proven forced mate.
         if best_move and best_move in legal_moves:
             return tactical_choice(board, best_move, ranked_moves, deadline)

@@ -52,3 +52,35 @@ def test_timeout_in_deeper_iteration_restores_stack_and_best_move():
         move = bot.get_best_move_from_model(board, top_n=2, depth=7, deadline=1)
     assert move == second and bot.last_depth == 2
     assert board.fen() == chess.STARTING_FEN and not board.move_stack
+
+
+def test_adaptive_root_can_find_fifth_move_without_widening_entire_tree():
+    from ChessAI import adaptive_widths
+    assert [adaptive_widths(t) for t in (.5, 1, 4, 9)] == [(3,3),(4,3),(5,4),(7,4)]
+    board = chess.Board()
+    bot = ChessAI.__new__(ChessAI)
+    bot._predict_policy = Mock(return_value=torch.zeros(1))
+    seen = set()
+    def moves(b, pred, width, cache):
+        seen.add((len(b.move_stack), width))
+        legal = list(b.legal_moves)
+        return legal, legal[:width]
+    bot._get_legal_and_top_model_moves = moves
+    fifth = list(board.legal_moves)[4]
+    def evaluation(b, cache):
+        score = float(b.move_stack[0] == fifth)
+        return None, score if b.turn else -score
+    bot._predict_policy_and_value = evaluation
+    with patch('ChessAI.time.monotonic', return_value=0):
+        move = bot.get_best_move_from_model(board, top_n=3, depth=3, deadline=5)
+    assert move == fifth and bot.last_widths == (5,4)
+    assert (1,4) in seen and (2,3) in seen
+    assert not board.move_stack
+
+
+def test_conversion_preference_is_bounded():
+    from ChessAI import conversion_value
+    assert conversion_value(.85, 5, 5) > conversion_value(.86, 5, 2)
+    assert conversion_value(.99, 5, -4) > conversion_value(.85, 5, 5)
+    assert conversion_value(.5, -2, -4) == .5
+    assert conversion_value(-.4, 5, 3) == -.4

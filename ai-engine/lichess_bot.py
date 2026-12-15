@@ -166,7 +166,9 @@ class Runner:
                             elif self.bot.last_mate:
                                 mode = f'model mate in {self.bot.last_mate[1]}'
                             else:
-                                mode = f'model depth={self.bot.last_depth}/{depth}'
+                                root_n, reply_n = self.bot.last_widths
+                                mode = (f'model depth={self.bot.last_depth}/{depth} '
+                                        f'root_n={root_n} reply_cap={reply_n}')
                         LOG.info('%s clocks (ms): white=%s black=%s', game_id, state.get('wtime'), state.get('btime'))
                         elapsed = time.monotonic() - started
                         if move is None or move not in board.legal_moves:
@@ -376,7 +378,7 @@ def main():
     bot.mcts.draw_on_threefold = True
     bot.model_id = args.model_path.name
     bot.mcts.c_puct = MODELS[bot.model_id][2] if bot.model_id in MODELS else 0.75
-    mode_desc = f'mcts (base {args.simulations} sim, c_puct={bot.mcts.c_puct})' if args.strategy == 'mcts' else 'model top_n=3'
+    mode_desc = f'mcts (base {args.simulations} sim, c_puct={bot.mcts.c_puct})' if args.strategy == 'mcts' else 'model adaptive top_n=3..7'
     mode_desc += f' | base depth={args.depth} plies, adaptive clocks'
     LOG.info('Account: %s | model: %s | %s | %s', account['username'], args.model_path.name, mode_desc, bot.device)
     if args.check:
