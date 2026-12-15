@@ -21,6 +21,7 @@ from ArchiveAlpha import encode_board_array
 from ChessNet import ChessNet, load_chessnet_auto
 from production_models import DEFAULT_MODEL, MODELS, model_path as production_model_path
 from mcts import MCTS
+from mate_search import DEFAULT_DEPTH, forced_mate
 
 def _fast_encode(board):
     """Use Cython encoding if available, else fallback."""
@@ -121,6 +122,7 @@ class ChessAI:
             idx_to_move=self.idx_to_move,
             encode_fn=_fast_encode,
             c_puct=MODELS[model_id][2],
+            mate_depth=DEFAULT_DEPTH,
         )
 
     def change_model(self, model_id):
@@ -137,7 +139,7 @@ class ChessAI:
     def move_to_index(self, move_uci: str) -> int:
         return self.move_to_idx.get(move_uci, -1)
 
-    def select_move(self, board: chess.Board, strategy: Optional[str] = None) -> Optional[chess.Move]:
+    def select_move(self, board: chess.Board, strategy: Optional[str] = None, *, depth=DEFAULT_DEPTH) -> Optional[chess.Move]:
         self.board = board
         if strategy is None:
             strategy = self.default_strategy
@@ -145,9 +147,9 @@ class ChessAI:
         if strategy == 'epsilon':
             return random.choice(list(self.board.legal_moves))
         elif strategy == 'model':
-            return self.get_best_move_from_model(board)
+            return self.get_best_move_from_model(board, top_n=1, depth=depth)
         elif strategy == 'mcts':
-            return self.mcts.search(board, simulations=200)
+            return self.mcts.search(board, simulations=200, mate_depth=depth)
         elif strategy == 'minimax':
             return self.select_move_minimax(board)
         elif strategy == 'stockfish':
@@ -270,8 +272,19 @@ class ChessAI:
     def _top_legal_model_moves(self, board: chess.Board, prediction: torch.Tensor, top_n: int):
         return self._get_legal_and_top_model_moves(board, prediction, top_n, cache={})
 
-    def get_best_move_from_model(self, board: chess.Board, top_n: int = 5, depth: int = 1) -> Optional[chess.Move]:
+    def get_best_move_from_model(self, board: chess.Board, top_n: int = 5, depth: int | None = None,
+                                 *, deadline=None) -> Optional[chess.Move]:
+        """Check all legal mating lines before narrowing to neural candidates.
+
+        By default use direct inference with a three-ply mate check. Explicit
+        depth also controls the existing minimax when top_n exceeds one.
+        """
         self.board = board
+        self.last_mate = forced_mate(board, DEFAULT_DEPTH if depth is None else depth, deadline)
+        if self.last_mate:
+            return self.last_mate[0]
+        if depth is None:
+            depth = 1
 
         prediction_cache = {}
         move_cache = {}

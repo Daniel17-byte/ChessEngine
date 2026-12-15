@@ -5,10 +5,12 @@
 """
 
 import math
+import time
 import random
 import numpy as np
 import torch
 import chess
+from mate_search import forced_mate
 
 try:
     from ArchiveAlpha import HAS_CYTHON_BATCH, cy_encode_board_batch
@@ -94,6 +96,7 @@ class MCTS:
             cache_size=300_000,
             reuse_tree=True,
             batch_size=16,
+            mate_depth=None,
     ):
         self.model = model
         self.device = device
@@ -102,6 +105,9 @@ class MCTS:
         self.encode_fn = encode_fn
         self.c_puct = c_puct
         self.batch_size = batch_size
+        self.mate_depth = mate_depth
+        self.last_simulations = 0
+        self.draw_on_threefold = False
 
         self._cache = {}
         self._cache_size = cache_size
@@ -264,9 +270,11 @@ class MCTS:
             self._root_key = key
         return root
 
-    def _run_simulations(self, root: _Node, board: chess.Board, simulations: int):
+    def _run_simulations(self, root: _Node, board: chess.Board, simulations: int, deadline=None):
         completed = 0
         while completed < simulations:
+            if deadline is not None and time.monotonic() >= deadline:
+                break
             current_batch = min(self.batch_size, simulations - completed)
             pending_leaves = []       # (node, key)
             to_evaluate_map = {}      # key -> sim_board (evită duplicate în același batch)
@@ -281,7 +289,7 @@ class MCTS:
                     sim_board.push(node.move)
 
                 # 2. Verificăm dacă e poziție terminală
-                if sim_board.is_game_over():
+                if sim_board.is_game_over() or (self.draw_on_threefold and sim_board.is_repetition(3)):
                     val = _terminal_value(sim_board)
                     self._backpropagate(node, val)
                     completed += 1
@@ -316,19 +324,36 @@ class MCTS:
                 self._backpropagate(node, val)
                 completed += 1
 
+        return completed
+
     def search(
             self,
             board: chess.Board,
             simulations: int = 200,
             add_noise: bool = False,
+            *, deadline: float | None = None, mate_depth=None,
     ) -> chess.Move | None:
         """
         Rulează Batched MCTS cu N simulări și returnează cea mai bună mutare.
         """
+        depth = self.mate_depth if mate_depth is None else mate_depth
+        self.last_mate = None
+        if depth is not None:
+            # Leave most of the clock budget for simulations.
+            now = time.monotonic()
+            cutoff = None if deadline is None else now + (deadline - now) * 0.25
+            self.last_mate = forced_mate(board, depth, cutoff)
+            if self.last_mate:
+                self.last_simulations = 0
+                self.reset_tree()
+                return self.last_mate[0]
         root = self._acquire_root(board, add_noise=add_noise)
-        self._run_simulations(root, board, simulations)
-
-        best = root.best_move_by_visits()
+        self.last_simulations = self._run_simulations(root, board, simulations, deadline)
+        # When even one batch would be too late, use the highest legal policy prior.
+        if self.last_simulations == 0 and root.children:
+            best = max(root.children, key=lambda child: child.prior).move
+        else:
+            best = root.best_move_by_visits()
         if best is None:
             legal = list(board.legal_moves)
             return random.choice(legal) if legal else None
