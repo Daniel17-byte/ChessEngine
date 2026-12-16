@@ -60,8 +60,8 @@ last_session_cleanup_ts = 0.0
 
 def create_session(game_type="ai", player_color=chess.WHITE, ai_strategy="model", model_id=DEFAULT_MODEL):
     now = time.time()
-    ai_white = ChessAI(is_white=True, default_strategy=ai_strategy, model_id=model_id) if game_type == "ai" and player_color == chess.BLACK else None
-    ai_black = ChessAI(is_white=False, default_strategy=ai_strategy, model_id=model_id) if game_type == "ai" and player_color == chess.WHITE else None
+    ai_white = ChessAI(shared_inference=True, is_white=True, default_strategy=ai_strategy, model_id=model_id) if game_type == "ai" and player_color == chess.BLACK else None
+    ai_black = ChessAI(shared_inference=True, is_white=False, default_strategy=ai_strategy, model_id=model_id) if game_type == "ai" and player_color == chess.WHITE else None
     return {
         "game": Game(ai_white, ai_black),
         "move_lock": threading.RLock(),
@@ -1525,7 +1525,7 @@ def run_elo_estimation(games_per_level, max_level, resource):
                                 if os.path.isfile(path) and os.access(path, os.X_OK)), None)
         if not engine_path:
             raise RuntimeError('Stockfish not found. Set STOCKFISH_PATH or install it on PATH.')
-        danibot = ChessAI(is_white=True, default_strategy='model')
+        danibot = ChessAI(shared_inference=True, is_white=True, default_strategy='model')
         danibot.epsilon = 0.0
 
         engine = ce.SimpleEngine.popen_uci(engine_path)

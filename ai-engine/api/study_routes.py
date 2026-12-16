@@ -145,7 +145,7 @@ def register_study_routes(app, current_sessions, session_lock, notify=lambda _: 
                     players[color] = engine
                     with lock: state[side] = label
                 else:
-                    players[color] = ChessAI(is_white=color, default_strategy=config['strategy'], model_id=config['modelId'])
+                    players[color] = ChessAI(shared_inference=True, is_white=color, default_strategy=config['strategy'], model_id=config['modelId'])
                     players[color].opening_config = book_settings(config)
             for _ in range(240):
                 with lock:

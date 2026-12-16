@@ -20,6 +20,7 @@ except ImportError:
     _cy_encode = None
 
 from training.common.encoding import encode_board_array
+from models.inference import shared_model
 from models.chess_net import ChessNet, load_chessnet_auto
 from models.production_models import DEFAULT_MODEL, MODELS, model_path as production_model_path
 from search.mcts import MCTS
@@ -89,7 +90,7 @@ def conversion_value(value, lead, remaining):
 
 
 class ChessAI:
-    def __init__(self, is_white=True, default_strategy: Optional[str] = None, load_model_from_disk: bool = True, model_id: str = DEFAULT_MODEL):
+    def __init__(self, is_white=True, default_strategy: Optional[str] = None, load_model_from_disk: bool = True, model_id: str = DEFAULT_MODEL, *, shared_inference=False, inference_path=None):
         self.opening_config = ("auto", 8)
         self.is_white = is_white
         self.board = chess.Board()
@@ -106,8 +107,14 @@ class ChessAI:
         else:
             self.device = torch.device('cpu')
 
+        if inference_path is not None and not (shared_inference and load_model_from_disk):
+            raise ValueError("inference_path requires shared inference")
+        self.shared_inference = shared_inference and load_model_from_disk
+        self._recent_predictions = {}
         self.model_id = model_id
-        if load_model_from_disk:
+        if self.shared_inference:
+            self.model = shared_model(inference_path or production_model_path(model_id), len(move_list), self.device)
+        elif load_model_from_disk:
             self.model = load_chessnet_auto(production_model_path(model_id), len(move_list), self.device)
         else:
             # Explicit training-only construction; disk weights always use auto detection.
@@ -149,13 +156,18 @@ class ChessAI:
             encode_fn=_fast_encode,
             c_puct=MODELS[model_id][2],
             mate_depth=DEFAULT_DEPTH,
+            cache_size=4096 if self.shared_inference else 300_000,
         )
         self.mcts.draw_on_threefold = True
 
     def change_model(self, model_id):
         # Load fully before replacing the working model; failures leave it intact.
-        model = load_chessnet_auto(production_model_path(model_id), len(move_list), self.device)
-        model.eval()
+        if getattr(self, "shared_inference", False):
+            model = shared_model(production_model_path(model_id), len(move_list), self.device)
+        else:
+            model = load_chessnet_auto(production_model_path(model_id), len(move_list), self.device)
+            model.eval()
+        self._recent_predictions = {}
         self.model = model
         self.model_id = model_id
         self.mcts.model = self.model
@@ -198,49 +210,37 @@ class ChessAI:
         return result.move
 
     def _board_cache_key(self, board: chess.Board):
-        # python-chess transposition key avoids expensive FEN string construction.
-        if hasattr(board, "_transposition_key"):
-            return board._transposition_key()
-        return f"{board.board_fen()}|{int(board.turn)}|{board.castling_xfen()}|{board.ep_square}"
+        # The encoder includes even non-capturable en passant targets.
+        return MCTS._position_key(board)
 
     def _predict_policy(self, board: chess.Board, cache: dict) -> torch.Tensor:
-        cache_key = self._board_cache_key(board)
-        cached = cache.get(cache_key)
-        if cached is not None:
-            return cached
-
-        board_array = _fast_encode(board)
-        board_tensor = torch.from_numpy(board_array).unsqueeze(0).to(self.device, non_blocking=(self.device.type == 'cuda'))
-        with torch.inference_mode():
-            output = self.model(board_tensor)
-            # Support both (policy, value) and policy-only models
-            if isinstance(output, tuple):
-                pred = output[0].squeeze(0)
-            else:
-                pred = output.squeeze(0)
-        cache[cache_key] = pred
-        return pred
+        return self._predict_policy_and_value(board, cache)[0]
 
     def _predict_policy_and_value(self, board: chess.Board, cache: dict):
-        """Predict policy + value. Returns (policy_tensor, value_float)."""
-        cache_key = ('pv', self._board_cache_key(board))
-        cached = cache.get(cache_key)
+        """Cache raw network heads only. Draws and tactical scores depend on history."""
+        key = ("pv", self._board_cache_key(board))
+        cached = cache.get(key)
         if cached is not None:
             return cached
+        recent = self._recent_predictions if self.shared_inference else None
+        if recent is not None and key in recent:
+            cache[key] = recent[key]
+            return cache[key]
 
-        board_array = _fast_encode(board)
-        board_tensor = torch.from_numpy(board_array).unsqueeze(0).to(self.device, non_blocking=(self.device.type == 'cuda'))
+        tensor = torch.from_numpy(_fast_encode(board)).unsqueeze(0).to(
+            self.device, non_blocking=self.device.type == "cuda")
         with torch.inference_mode():
-            output = self.model(board_tensor)
+            output = self.model(tensor)
             if isinstance(output, tuple):
-                policy = output[0].squeeze(0)
-                value = output[1].item()
+                result = output[0].squeeze(0), output[1].item()
             else:
-                policy = output.squeeze(0)
-                value = 0.0
-        result = (policy, value)
-        cache[cache_key] = result
-        cache[cache_key[1]] = policy
+                result = output.squeeze(0), 0.0
+        cache[key] = result
+        if recent is not None:
+            # At most ~2 MiB of float32 policy data per active game.
+            if len(recent) >= 256:
+                recent.pop(next(iter(recent)))
+            recent[key] = result
         return result
 
     def _predict_policy_cpu(self, board: chess.Board, cache: dict, cpu_model) -> np.ndarray:

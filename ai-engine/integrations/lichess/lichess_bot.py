@@ -121,7 +121,9 @@ def board_from_state(initial_fen, state):
 
 
 def challenge_allowed(challenge, allow_rated=False):
-    return challenge.get('variant', {}).get('key') == 'standard'
+    return (challenge.get('variant', {}).get('key') == 'standard'
+            and challenge.get('speed') in ('bullet', 'blitz', 'rapid', 'classical')
+            and (allow_rated or not challenge.get('rated', False)))
 
 
 CLOCKS = {"1+0": (60, 0, "bullet"), "3+2": (180, 2, "blitz")}
@@ -402,13 +404,9 @@ def main():
         parser.error('Token must belong to a BOT account')
     import torch
     from core.chess_ai import ChessAI
-    from models.chess_net import load_chessnet_auto
     torch.set_num_threads(args.threads)
-    bot = ChessAI(default_strategy=args.strategy, load_model_from_disk=False)
-    bot.model = load_chessnet_auto(args.model_path, len(bot.idx_to_move), bot.device)
-    bot.model.eval()
-    bot.mcts.model = bot.model
-    bot.mcts.draw_on_threefold = True
+    bot = ChessAI(default_strategy=args.strategy, shared_inference=True,
+                  inference_path=args.model_path)
     bot.model_id = args.model_path.name
     bot.opening_config = (args.opening, args.book_moves)
     LOG.info('Opening: %s, limit: %d full moves', *bot.opening_config)
