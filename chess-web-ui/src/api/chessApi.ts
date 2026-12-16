@@ -1,10 +1,11 @@
-export interface MoveEntry { uci: string; san: string; color: "white" | "black"; before_fen?: string; fen?: string; is_check?: boolean; quality?: { category: "book" | "blunder" | "good" | "brilliant" | "average" | "pending" | "unavailable"; loss_cp?: number } }
+export interface MoveEntry { uci: string; san: string; color: "white" | "black"; before_fen?: string; fen?: string; is_check?: boolean; quality?: { category: "book" | "blunder" | "good" | "brilliant" | "average" | "pending" | "unavailable"; loss_cp?: number; white_cp?:number; before_cp?:number; best?:{uci:string;san:string;fen:string;is_check:boolean} } }
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "/api/game";
 
 export interface GameRequestContext {
     matchId?: number | string | null;
     playerId?: string | null;
     deferAi?: boolean;
+    evaluation?: boolean;
     modelId?: string;
     opening?: string;
     bookMoves?: number;
@@ -50,7 +51,7 @@ export const getBoard = async (context?: GameRequestContext, onMissing?: () => v
     is_insufficient_material: boolean;
 } | null> => {
     try {
-        const res = await fetch(withMatchIdQuery("get_board", context));
+        const res = await fetch(withMatchIdQuery("get_board", context)+(context?.evaluation && context.matchId ? "&evaluation=1":""));
         if (res.status === 404) onMissing?.();
         if (!res.ok) return null;
         return await res.json();
@@ -127,6 +128,7 @@ export const startNewGame = async (
     context?: GameRequestContext
 ): Promise<{
     success: boolean;
+    chatToken?:string;
     moves?: MoveEntry[];
     last_move?: string | null;
     board?: string;

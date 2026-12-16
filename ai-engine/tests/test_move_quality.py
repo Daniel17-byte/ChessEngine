@@ -21,13 +21,15 @@ def test_black_score_perspective_and_cache(monkeypatch):
         def configure(self, opts): pass
         def quit(self): calls.append('closed')
         def analyse(self, board, limit, **kwargs):
-            info={'score':chess.engine.PovScore(chess.engine.Cp(0 if kwargs else 400),chess.WHITE),'pv':[chess.Move.from_uci('e7e5')]}
+            info={'score':chess.engine.PovScore(chess.engine.Cp(0 if kwargs else 400),chess.WHITE),'pv':[chess.Move.from_uci('d7d5')]}
             return [info,info] if kwargs else info
     monkeypatch.setattr(q,'stockfish_path',lambda:'fake')
     monkeypatch.setattr(chess.engine.SimpleEngine,'popen_uci',lambda *a,**k:Engine())
     move=chess.Move.from_uci('e7e5')
     assert q.review(b,move)['category']=='blunder'
     assert q.review(b,move)['loss_cp']==400
+    assert q.review(b,move)['white_cp']==400
+    assert q.review(b,move)['best']['san']=='d5'
     assert calls==['closed']
     q.cached_review.cache_clear()
 

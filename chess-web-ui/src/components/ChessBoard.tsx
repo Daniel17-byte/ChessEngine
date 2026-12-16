@@ -9,6 +9,7 @@ const pieceSymbols: Record<string, string> = {
     p: "♟", n: "♞", b: "♝", r: "♜", q: "♛", k: "♚",
 };
 
+const outline:Record<string,string>={K:"♔",Q:"♕",R:"♖",B:"♗",N:"♘",P:"♙"};
 function parseFEN(fen: string): string[][] {
     const board: string[][] = [];
     const rows = (fen ?? "").split(" ")[0].split("/");
@@ -39,7 +40,7 @@ const PROMOTION_PIECES_BLACK = [
     { symbol: "♞", piece: "n", label: "Knight" },
 ];
 
-const ChessBoard: React.FC<{ reviewPosition?: { fen: string; lastMove?: string; isCheck?: boolean } }> = ({ reviewPosition }) => {
+const ChessBoard: React.FC<{ outlinePieces?:boolean; reviewPosition?: { fen: string; lastMove?: string; isCheck?: boolean } }> = ({ reviewPosition,outlinePieces }) => {
     const { moves, lastAiMove, fen: liveFen, makePlayerMove, isLoading, boardFlipped, gameStarted, isCheck: liveCheck, playerColor, isGameOver, connectionLost } = useChess();
     const fen = reviewPosition?.fen ?? liveFen;
     const isCheck = reviewPosition ? reviewPosition.isCheck : liveCheck;
@@ -59,6 +60,9 @@ const ChessBoard: React.FC<{ reviewPosition?: { fen: string; lastMove?: string; 
         setDragPos(null);
         setPendingPromotion(null);
     }, [fen, boardFlipped, gameStarted, Boolean(reviewPosition)]);
+    const start=useRef<number|null>(null);
+    const [marks,setMarks]=useState<string[]>([]);
+    useEffect(()=>{setMarks([]);start.current=null},[fen,boardFlipped]);
     const boardRef = useRef<HTMLDivElement>(null);
 
     const getSquareName = (row: number, col: number) => {
@@ -173,6 +177,12 @@ const ChessBoard: React.FC<{ reviewPosition?: { fen: string; lastMove?: string; 
 
     // ---- Drag & drop ----
     const handlePointerDown = (e: React.PointerEvent, row: number, col: number) => {
+        if(e.button===2){
+            start.current=row*8+col;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            return;
+        }
+        setMarks([]);
         if (!canMove || pendingPromotion) return;
         const displayBoard = getBoardDisplay();
         if (!isOwnPiece(displayBoard[row][col])) return;
@@ -188,6 +198,15 @@ const ChessBoard: React.FC<{ reviewPosition?: { fen: string; lastMove?: string; 
     };
 
     const handlePointerUp = async (e: React.PointerEvent) => {
+        if(start.current!==null){
+            const pos=getSquareFromPoint(e.clientX,e.clientY);
+            if(pos){
+                const mark=start.current+"-"+(pos.row*8+pos.col);
+                setMarks(old=>old.includes(mark)?old.filter(x=>x!==mark):[...old,mark]);
+            }
+            start.current=null;
+            return;
+        }
         if (!dragging) return;
 
         const target = getSquareFromPoint(e.clientX, e.clientY);
@@ -222,7 +241,7 @@ const ChessBoard: React.FC<{ reviewPosition?: { fen: string; lastMove?: string; 
                         : "1px 1px 0 rgba(255,255,255,0.4)",
                 }}
             >
-                {pieceSymbols[piece]}
+                {(outlinePieces && outline[piece]) || pieceSymbols[piece]}
             </div>
         );
     };
@@ -271,9 +290,10 @@ const ChessBoard: React.FC<{ reviewPosition?: { fen: string; lastMove?: string; 
             <div
                 className={styles.board}
                 ref={boardRef}
+                onContextMenu={e=>e.preventDefault()}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
-                onPointerCancel={() => { setDragging(null); setDragPos(null); setSelected(null); }}
+                onPointerCancel={() => { start.current=null; setDragging(null); setDragPos(null); setSelected(null); }}
             >
                 {displayBoard.map((row, rowIndex) => (
                     <div className={styles.row} key={rowIndex}>
@@ -302,7 +322,7 @@ const ChessBoard: React.FC<{ reviewPosition?: { fen: string; lastMove?: string; 
                                                 : "none",
                                         }}
                                     >
-                                        {pieceSymbols[cell] || ""}
+                                        {(outlinePieces && outline[cell]) || pieceSymbols[cell] || ""}
                                     </span>
 
                                     {rowIndex === 7 && (
@@ -321,6 +341,14 @@ const ChessBoard: React.FC<{ reviewPosition?: { fen: string; lastMove?: string; 
                     </div>
                 ))}
 
+                <svg aria-hidden="true" viewBox="0 0 8 8" style={{position:"absolute",inset:0,pointerEvents:"none",width:"100%",zIndex:3}}>
+                    <defs><marker id="arrow-tip" markerWidth="3" markerHeight="3" refX="2.6" refY="1.5" orient="auto"><path d="M0 0L3 1.5L0 3Z" fill="#ff9b23"/></marker></defs>
+                    {marks.map(mark=>{
+                        const [a,b]=mark.split("-").map(Number);
+                        return a===b?<rect key={mark} x={a%8} y={Math.floor(a/8)} width={1} height={1} fill="#e04337" opacity=".56"/>:
+                        <line key={mark} x1={a%8+.5} y1={Math.floor(a/8)+.5} x2={b%8+.5} y2={Math.floor(b/8)+.5} stroke="#ff9b23" strokeWidth=".17" opacity=".86" markerEnd="url(#arrow-tip)"/>
+                    })}
+                </svg>
                 {/* Promotion picker on the board */}
                 {renderPromotionPicker()}
             </div>

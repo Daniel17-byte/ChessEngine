@@ -57,3 +57,10 @@
 .history { scrollbar-width:thin; }
 .quality { max-width:100%; }
 @media(max-width:950px) { .grid{grid-template-columns:minmax(0,680px)}.history{max-height:300px} }
+.workspace:fullscreen,.focus {background:#201f1b;overflow:auto;padding:0 12px}
+.focus {position:fixed;inset:0;z-index:90}
+.focus .panel {display:none}
+.focus .grid {grid-template-columns:minmax(0,680px)}
+.eval {height:22px;border-radius:6px;position:relative;overflow:hidden;background:#151515;margin-bottom:8px;text-align:center}
+.eval div {background:#f7f3e7;height:100%;transition:width .25s}
+.eval b {position:absolute;inset:0;color:white;text-shadow:0 1px 3px black;font:600 13px/22px system-ui;background:#0004}

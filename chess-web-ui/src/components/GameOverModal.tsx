@@ -5,6 +5,7 @@ import { useChess } from "../context/ChessContext";
 import styles from "./GameOverModal.module.css";
 
 interface GameOverModalProps {
+    onReview:()=>void;
     onNewGame: () => void;
 }
 
@@ -29,7 +30,7 @@ const resultConfig: Record<string, { emoji: string; title: string; subtitle: str
     },
 };
 
-export const GameOverModal: React.FC<GameOverModalProps> = ({ onNewGame }) => {
+export const GameOverModal: React.FC<GameOverModalProps> = ({ onNewGame,onReview }) => {
     const { gameResult, dismissGameResult, moveCount, isCheckmate, isStalemate } = useChess();
 
     if (!gameResult) return null;
@@ -56,11 +57,11 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({ onNewGame }) => {
                     </div>
                 </div>
                 <div className={styles.actions}>
-                    <button className={styles.newGameBtn} onClick={onNewGame}>
+                    <button className={styles.newGameBtn} onClick={()=>{dismissGameResult();onNewGame()}}>
                         🎮 New Game
                     </button>
-                    <button className={styles.closeBtn} onClick={dismissGameResult}>
-                        Close
+                    <button className={styles.closeBtn} onClick={()=>{dismissGameResult();onReview()}}>
+                        Game Review
                     </button>
                 </div>
             </div>

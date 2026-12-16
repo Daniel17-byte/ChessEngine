@@ -1,0 +1,19 @@
+.review {display:grid;grid-template-columns:minmax(0,600px) minmax(295px,380px);justify-content:center;gap:24px;color:#f5f2e8}
+.review section,.tools {background:#292923;border:1px solid #ffffff14;padding:18px;border-radius:14px;min-width:0}
+.review h2,.review h3 {margin:8px 0 14px}
+.review small,.review details,.review p {color:#cbc8ba;font-size:13px;line-height:1.55}
+.review summary {cursor:pointer;margin:8px 0}
+.buttons,.line,.tools {display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:10px 0}
+.line {justify-content:space-between;margin:16px 0}
+.buttons button,.tools button,.tools select,.tools input,.tools a {border:1px solid #ffffff19;border-radius:7px;background:#403f37;color:#f8f6ea;font:inherit;font-size:13px;padding:10px;cursor:pointer}
+.buttons button:hover,.buttons button[aria-pressed=true],.tools button[aria-pressed=true]{background:#52723e}
+.buttons button:disabled{opacity:.42}
+.scores {display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}
+.scores div {padding:14px;background:#393931;border-radius:9px;font-size:13px}
+.scores strong {display:block;font-size:28px;color:#b5dd87;margin:6px 0}
+.chart {height:98px;display:flex;background:linear-gradient(#767769 49%,#b1b19f 50%,#767769 51%);border-radius:8px;overflow:hidden}
+.chart button {position:relative;flex:1;min-width:0;border:0;padding:0;background:transparent;cursor:pointer}
+.chart i {position:absolute;left:0;right:0}
+.chart button[aria-pressed=true],.chart button:hover {background:#b4ed8499}
+.chart button[aria-pressed=true] i {background:#b5ef7f!important}
+@media(max-width:850px){.review{grid-template-columns:minmax(0,600px);gap:8px}}

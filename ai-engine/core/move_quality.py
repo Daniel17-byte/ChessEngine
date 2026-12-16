@@ -43,12 +43,13 @@ def review(board, move):
 
 
 @lru_cache(maxsize=4096)
-def cached_review(root, history, uci):
+def cached_review(root, history, uci, include_book=False):
     global ENGINE
     board = chess.Board(root)
     for previous in history: board.push_uci(previous)
     move = chess.Move.from_uci(uci)
-    if (' '.join(board.fen().split()[:4]), uci) in BOOK:
+    book = (' '.join(board.fen().split()[:4]), uci) in BOOK
+    if book and not include_book:
         return {'category': 'book', 'source': 'local_opening_repertoire'}
     if not stockfish_path():
         return {'category': 'unavailable', 'reason': 'Stockfish unavailable'}
@@ -60,6 +61,13 @@ def cached_review(root, history, uci):
             color = board.turn
             before = ENGINE.analyse(board, chess.engine.Limit(time=.08), multipv=2)
             best = before[0]['score'].pov(color).score(mate_score=100000)
+            candidate = before[0].get('pv', [None])[0]
+            suggestion = None
+            if candidate and candidate in board.legal_moves:
+                preview = board.copy(stack=False)
+                preview.push(candidate)
+                suggestion = dict(uci=candidate.uci(), san=board.san(candidate),
+                                  fen=preview.fen(), is_check=preview.is_check())
             moved = board.piece_at(move.from_square)
             captured = board.piece_at(move.to_square)
             board.push(move)
@@ -77,7 +85,12 @@ def cached_review(root, history, uci):
             brilliant = bool(sacrifice and gap >= 50 and after >= -50 and
                              VALUES[moved.piece_type] > (VALUES[captured.piece_type] if captured else 0) and
                              before[0].get('pv', [None])[0] == move)
-            return {'category': classify(loss, brilliant), 'loss_cp': loss, 'source': 'stockfish_estimate'}
+            if candidate == move:
+                loss = 0
+            return dict(category='book' if book else classify(loss, brilliant),
+                        loss_cp=loss, source='stockfish_estimate', best=suggestion,
+                        white_cp=after if color else -after,
+                        before_cp=best if color else -best)
         except (chess.engine.EngineError, TimeoutError, OSError, KeyError, IndexError, TypeError):
             close_engine()
             return {'category': 'unavailable', 'reason': 'Analysis unavailable'}
@@ -111,11 +124,14 @@ def _review_worker():
         JOBS.task_done()
 
 
-def review_async(board, move):
+def review_async(board, move, detailed=False):
     global WORKER_STARTED
-    if (' '.join(board.fen().split()[:4]), move.uci()) in BOOK:
+    book = (' '.join(board.fen().split()[:4]), move.uci()) in BOOK
+    if book and not detailed:
         return {'category': 'book', 'source': 'local_opening_repertoire'}
     key = (board.root().fen(), tuple(m.uci() for m in board.move_stack), move.uci())
+    if book:
+        key += (True,)
     with STATE_LOCK:
         if key in RESULTS:
             RESULTS.move_to_end(key)

@@ -230,15 +230,20 @@ def synchronized_game(handler):
     return wrapped
 
 
-def game_history(game):
+def game_history(game, *, evaluation=False):
     from core.move_quality import review_async
     snapshot = game.board.copy()
+    finished = snapshot.is_game_over()
     board = snapshot.root()
     moves = []
     for move in snapshot.move_stack:
+        quality = review_async(board, move, detailed=finished or evaluation)
+        if not finished:
+            allowed = ('category', 'loss_cp', 'white_cp') if evaluation else ('category', 'loss_cp')
+            quality = {k: v for k, v in quality.items() if k in allowed}
         entry = {'uci': move.uci(), 'san': board.san(move),
                  'color': 'white' if board.turn else 'black',
-                 'before_fen': board.fen(), 'quality': review_async(board, move)}
+                 'before_fen': board.fen(), 'quality': quality}
         board.push(move)
         entry.update(fen=board.fen(), is_check=board.is_check())
         moves.append(entry)
@@ -309,7 +314,8 @@ def get_board():
         'ai_pending': (session['game_type'] == 'ai' and
                        game.board.turn != session['default_player_color'] and not game.is_game_over()),
         'matchId': match_id,
-        'board': game.get_board_fen(), **game_history(game),
+        'board': game.get_board_fen(), **game_history(game, evaluation=(
+            session['game_type'] == 'ai' and request.args.get('evaluation') == '1')),
         'turn': 'white' if game.board.turn == chess.WHITE else 'black',
         'is_check': game.board.is_check(),
         'is_checkmate': game.board.is_checkmate(),
@@ -584,7 +590,14 @@ def start_new_game():
         ai_first_move = measured_move(game, chess.WHITE)
         print(f"🤖 AI (White) made first move: {ai_first_move}")
 
+    chat_token = None
+    if game_type == 'pvp':
+        import secrets
+        tokens = session.setdefault('chat_tokens', {})
+        if str(player_id) not in tokens:
+            chat_token = tokens[str(player_id)] = secrets.token_urlsafe(32)
     return jsonify({
+        'chatToken': chat_token,
         'message': 'New game started',
         'matchId': match_id,
         'playerColor': color,
@@ -593,6 +606,35 @@ def start_new_game():
         'ai_move': ai_first_move,
         'turn': 'white' if game.board.turn == chess.WHITE else 'black'
     })
+
+@app.route('/api/game/chat', methods=['POST'])
+def match_chat():
+    import secrets
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(error="Invalid request"), 400
+    match_id = resolve_match_id(data)
+    state = get_session(match_id)
+    if not state or state['game_type'] != 'pvp':
+        return jsonify(error="Unknown match"), 404
+    player = str(data.get('playerId'))
+    with state['move_lock']:
+        expected = state.get('chat_tokens', {}).get(player)
+        if not expected or not secrets.compare_digest(expected.encode(), str(data.get('token')).encode()):
+            return jsonify(error="Chat unavailable"), 403
+        messages = state.setdefault('chat', [])
+        if 'message' in data:
+            message = data['message']
+            if not isinstance(message, str) or not 1 <= len(message.strip()) <= 240:
+                return jsonify(error="Invalid message"), 400
+            color = 'white' if state['player_colors'][player] else 'black'
+            now = time.time()
+            if any(m['color'] == color and now - m['time'] < 1 for m in messages):
+                return jsonify(error="Wait one second"), 429
+            messages.append(dict(color=color, time=now, text=message.strip()))
+            del messages[:-50]
+        return jsonify(messages=messages)
+
 
 def recovered_metric_events(directory):
     """Read only complete events from a bounded tail of the durable log."""

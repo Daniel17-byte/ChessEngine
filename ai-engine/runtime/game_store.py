@@ -23,6 +23,7 @@ class GameStore:
         bot = game.ai_white or game.ai_black
         data = {field: state[field] for field in (
             "game_type", "default_player_color", "player_colors", "created_at")}
+        data["chat_tokens"] = state.get("chat_tokens", {})
         data.update(root=game.board.root().fen(), moves=[m.uci() for m in game.board.move_stack])
         if bot:
             data.update(model_id=bot.model_id, ai_strategy=bot.default_strategy,
@@ -41,7 +42,7 @@ class GameStore:
             board.push_uci(move)
         state = create(data["game_type"], data["default_player_color"],
                        **{k: data[k] for k in ("model_id", "ai_strategy") if k in data})
-        state.update(player_colors=data["player_colors"], created_at=data["created_at"])
+        state.update(chat_tokens=data.get("chat_tokens", {}), player_colors=data["player_colors"], created_at=data["created_at"])
         game = state["game"]
         game.board = board
         if "opening" in data:

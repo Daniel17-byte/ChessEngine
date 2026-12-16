@@ -140,3 +140,9 @@ def test_two_stockfish_instances_keep_separate_levels_and_close(client,monkeypat
     state=client.get('/api/game/live/'+result.json['id']).json
     assert len(state['moves'])==2
     assert state['white']=='Stockfish 1600 (UCI Elo)'
+
+
+def test_daily_puzzle_has_independent_attempts(client):
+    a, b = [client.get('/api/game/puzzles/next?daily=1').json for _ in range(2)]
+    assert a['puzzleId'] == b['puzzleId']
+    assert a['token'] != b['token']

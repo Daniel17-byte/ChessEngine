@@ -200,3 +200,33 @@ def test_deferred_move_returns_before_ai_and_reply_is_idempotent(client, monkeyp
     duplicate = client.post('/api/game/ai_reply', json={'matchId':'two-stage'})
     assert duplicate.json['board'] == reply.json['board']
     assert len(calls) == 1
+
+
+def test_private_match_chat(client):
+    data = dict(matchId='chat-test', gameType='pvp', playerId='a', playerColor='white')
+    start = '/api/game/start_new_game'
+    token = client.post(start, json=data).json['chatToken']
+    assert token and client.post(start, json=data).json['chatToken'] is None
+    other = dict(data, playerId='b', playerColor='black')
+    second = client.post(start, json=other).json['chatToken']
+    chat = '/api/game/chat'
+    assert client.post(chat, json=dict(other, token=token)).status_code == 403
+    assert client.post(chat, json=dict(data, token=token, message='Salut')).status_code == 200
+    assert client.post(chat, json=dict(data, token=token, message='spam')).status_code == 429
+    assert client.post(chat, json=dict(other, token=second)).json['messages'][0]['text'] == 'Salut'
+
+
+def test_game_review_only_after_finish(client, monkeypatch):
+    from core import move_quality
+    monkeypatch.setattr(move_quality, 'review_async', lambda *args, **kw: dict(
+        category='good', white_cp=32, best={'san':'e4'}, loss_cp=10))
+    data = dict(matchId='review', gameType='pvp', playerId='a', playerColor='white')
+    client.post('/api/game/start_new_game', json=data)
+    board = app_module.game_sessions['review']['game'].board
+    board.push_uci('f2f3')
+    url = '/api/game/get_board?matchId=review&evaluation=1'
+    assert client.get(url).json['moves'][0]['quality'] == dict(category='good', loss_cp=10)
+    for move in ('e7e5', 'g2g4', 'd8h4'):
+        board.push_uci(move)
+    assert board.is_checkmate()
+    assert client.get(url).json['moves'][0]['quality']['best']['san'] == 'e4'

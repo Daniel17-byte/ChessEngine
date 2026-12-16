@@ -17,3 +17,14 @@
 .card h2 { font-size:21px; margin:10px 0; letter-spacing:-.4px; }.card p { font-size:14px; line-height:1.8; color:#bcb7a9; margin-bottom:24px; }.card strong { margin-top:auto; font-size:13px; color:#c0dd9e; }
 .account { text-align:center; color:#aaa697; font-size:13px; line-height:1.8; padding:26px 12px; }.account a { color:#d5e9bb; text-decoration:underline; text-underline-offset:3px; }
 @media(max-width:850px) { .hero{grid-template-columns:1fr}.art{display:none}.cards{grid-template-columns:1fr}.card{padding:24px}.hero h1{letter-spacing:-1.3px}.hero small{max-width:30ch} }
+.hero {padding:clamp(22px,4vw,48px);grid-template-columns:1.55fr 1fr}
+.hero h1 {overflow-wrap:anywhere}
+.secondary {display:inline-block;margin:12px 18px;font-size:14px;color:#c7deaa}
+.daily {display:grid;place-items:center;gap:12px;border-radius:16px;background:radial-gradient(ellipse,#657648,#333b29);padding:24px;color:#f8f2de}
+.daily div {font-size:120px;line-height:1;text-shadow:4px 8px #0005}
+.row {display:grid;gap:6px;border:0;border-bottom:1px solid #ffffff14;background:none;text-align:left;color:inherit;padding:14px 0;overflow-wrap:anywhere;font-size:14px}
+.row small {color:#bcb9ac}
+button.row,a.row {cursor:pointer}
+button.row:hover,a.row:hover {color:#c4e394}
+.card a:last-child {margin-top:auto;padding-top:20px}
+@media(max-width:800px){.hero,.cards{grid-template-columns:1fr}.daily div{font-size:72px}}

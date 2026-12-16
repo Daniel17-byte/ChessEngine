@@ -17,13 +17,13 @@ from integrations.stockfish.stockfish_strength import configure_elo, installed_e
 from models.production_models import DEFAULT_MODEL, MODELS, model_path, available_models
 
 
-def puzzle_row(path, low, high):
+def puzzle_row(path, low, high, rng=random):
     with Path(path).open('rb') as stream:
         fields=stream.readline().decode('utf-8-sig').strip().split(',')
         start=stream.tell(); size=os.fstat(stream.fileno()).st_size
         if size <= start: raise ValueError('Puzzle CSV is empty')
         for _ in range(500):
-            stream.seek(random.randrange(start,size))
+            stream.seek(rng.randrange(start,size))
             stream.readline(); line=stream.readline()
             if not line: stream.seek(start);line=stream.readline()
             try:
@@ -96,7 +96,12 @@ def register_study_routes(app, current_sessions, session_lock, notify=lambda _: 
         try:
             low=int(request.args.get('minRating',800));high=int(request.args.get('maxRating',2000))
             if not 0<=low<=high<=4000:raise ValueError('Invalid rating interval')
-            row=puzzle_row(app.config.get('PUZZLE_CSV',layout.PUZZLE_CSV),low,high)
+            if request.args.get('daily') == '1':
+                low, high = 1000, 1800
+                rng = random.Random(int(time.time() // 86400))
+                row = puzzle_row(app.config.get('PUZZLE_CSV', layout.PUZZLE_CSV), low, high, rng)
+            else:
+                row=puzzle_row(app.config.get('PUZZLE_CSV',layout.PUZZLE_CSV),low,high)
         except (OSError,ValueError) as exc:return jsonify(error=str(exc)),400
         board=chess.Board(row['FEN']);line=row['Moves'].split();board.push_uci(line[0]);token=secrets.token_urlsafe(24)
         state=dict(row=row,line=line,index=1,board=board,color='white' if board.turn else 'black',token=token,time=time.time())

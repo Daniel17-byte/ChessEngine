@@ -38,6 +38,8 @@ interface ChessContextType {
     resetGame: () => void;
     lastAiMove: string | null;
     setLastAiMove: (move: string | null) => void;
+    evaluation:boolean;
+    setEvaluation:(enabled:boolean)=>void;
     isGameOver: boolean;
     gameResult: GameResult;
     dismissGameResult: () => void;
@@ -72,6 +74,7 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const [fen, setFen] = useState<string>("");
     const [isLoading, setIsLoading] = useState(false);
     const [lastAiMove, setLastAiMove] = useState<string | null>(null);
+    const [evaluation,setEvaluation]=useState(false);
     const [isGameOver, setIsGameOver] = useState(false);
     const [gameResult, setGameResult] = useState<GameResult>(null);
     const [boardFlipped, setBoardFlipped] = useState(false);
@@ -279,7 +282,7 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             }
             syncing = true;
             const startedAt = revision.current;
-            let boardState = await getBoard({ matchId }, () => {
+            let boardState = await getBoard({ matchId, evaluation: evaluation && gameType===GameType.AI }, () => {
                 if (stopped || startedAt !== revision.current) return;
                 setGameStarted(false);
                 setError("Partida nu mai este disponibilă.");
@@ -287,7 +290,7 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             });
             if (!stopped && startedAt === revision.current && boardState?.ai_pending && gameType === GameType.AI) {
                 const reply = await requestAiReply({ matchId, playerId: getPlayerIdentity().playerId });
-                if (!stopped && !reply.error) boardState = await getBoard({ matchId });
+                if (!stopped && !reply.error) boardState = await getBoard({ matchId, evaluation: evaluation && gameType===GameType.AI });
             }
             syncing = false;
             if (queued && !stopped) {
@@ -326,7 +329,7 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             if (retry !== undefined) window.clearTimeout(retry);
             unsubscribe();
         };
-    }, [gameType, gameStarted, determineResult, pvpMatchId, aiMatchId, playerColor]);
+    }, [gameType, gameStarted, determineResult, pvpMatchId, aiMatchId, playerColor, evaluation]);
 
     const dismissGameResult = () => {
         setGameResult(null);
@@ -400,6 +403,7 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             resetGame,
             lastAiMove,
             setLastAiMove,
+            evaluation,setEvaluation,
             isGameOver,
             gameResult,
             dismissGameResult,

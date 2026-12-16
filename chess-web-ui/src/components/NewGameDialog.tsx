@@ -61,6 +61,7 @@ const NewGameDialog: React.FC<NewGameDialogProps> = ({ isOpen, onClose }) => {
             setFen(responseData.board);
         }
 
+        if(responseData.chatToken) sessionStorage.setItem("chat:"+matchId,responseData.chatToken);
         setGameSettings(GameType.PVP, assignedColor, selectedOpponent, { matchId, opponentId: opponent });
         setMoveHistory(responseData.moves || []);
         setLastAiMove(null);
@@ -124,7 +125,7 @@ const NewGameDialog: React.FC<NewGameDialogProps> = ({ isOpen, onClose }) => {
                 return;
             }
 
-            const aiMatchId = `ai-${crypto.randomUUID()}`;
+            const aiMatchId = `ai-${crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("")}`;
             const responseData = await startNewGame(
                 selectedGameType,
                 backendPlayerColor,
