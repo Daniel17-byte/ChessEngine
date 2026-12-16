@@ -28,7 +28,7 @@ def prepare_inference(model, device):
         fold(block, "conv2", "bn2")
     for head in ("policy", "value"):
         fold(model, head + "_conv", head + "_bn")
-    return model
+    return model.to(memory_format=torch.channels_last)
 
 
 @lru_cache(maxsize=4)

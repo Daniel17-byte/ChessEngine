@@ -358,6 +358,13 @@ class MCTS:
 
         return completed
 
+    def shortlist(self, board, simulations, count):
+        """Rank the root without playing a move or committing to a subtree."""
+        root = self._acquire_root(board, add_noise=False)
+        self.last_simulations = self._run_simulations(root, board, simulations)
+        ranked = sorted(root.children, key=lambda child: (child.visit_count, child.prior), reverse=True)
+        return [child.move for child in ranked[:count]]
+
     def search(
             self,
             board: chess.Board,

@@ -23,8 +23,12 @@ export default function LiveSetup({busy,onStart}:{busy:boolean;onStart:(white:Li
   {value.modelId==='stockfish'?<label>Nivel Stockfish<select aria-label={`Nivel Stockfish ${title}`} value={value.rating} onChange={e=>set({...value,rating:Number(e.target.value)})}>
    {ratings.map(n=><option key={n} value={n}>{n} UCI Elo</option>)}
   </select></label>:<label>Strategie<select aria-label={`Strategie ${title}`} value={value.strategy} onChange={e=>set({...value,strategy:e.target.value})}>
-   <option value="model">Model</option><option value="mcts">MCTS</option></select></label>}
-  {value.modelId!=='stockfish' && <OpeningSelector side={title} options={openings} value={value} onChange={v=>set({...value,...v})}/>}
+   <option value="model">Model Search · Alpha-Beta</option>
+            <option value="pure_model">Model pur · fără căutare</option>
+            <option value="tactical">Model tactic · rapid</option>
+            <option value="mcts">MCTS</option>
+            <option value="hybrid">Hibrid · MCTS + Alpha-Beta</option></select></label>}
+  {value.modelId!=='stockfish' && value.strategy!=='pure_model' && <OpeningSelector side={title} options={openings} value={value} onChange={v=>set({...value,...v})}/>}
  </fieldset>;
  return <><div className={styles.liveSetup}>{side('Albe',white,setWhite)}{side('Negre',black,setBlack)}</div>
  <div className={styles.controls}><button disabled={busy||!models.length||!valid(white)||!valid(black)} className={styles.primary} onClick={()=>onStart(white,black)}>{busy?'Se pornește…':'Pornește partida AI'}</button>

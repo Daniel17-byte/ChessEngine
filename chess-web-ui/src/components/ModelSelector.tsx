@@ -47,10 +47,14 @@ export default function ModelSelector({matchId, disabled=false, onChange, onName
             {models.map(m=><option key={m.id} value={m.id} disabled={!m.available}>{m.name} — {m.difficulty}{!m.available?' (indisponibil)':''}</option>)}
         </select></label>{' '}
         <label>Strategie <select aria-label="Strategie AI" value={strategy} onChange={e=>void change(model,e.target.value)}>
-            <option value="model">Model</option><option value="mcts">MCTS</option>
+            <option value="model">Model Search · Alpha-Beta</option>
+            <option value="pure_model">Model pur · fără căutare</option>
+            <option value="tactical">Model tactic · rapid</option>
+            <option value="mcts">MCTS</option>
+            <option value="hybrid">Hibrid · MCTS + Alpha-Beta</option>
         </select></label>
-        <OpeningSelector options={openings} value={book} onChange={v=>void change(model,strategy,v)} />
-        {book.opening !== 'off' && <p>AI-ul revine la strategie când poziția iese din carte sau atinge limita.</p>}
+        {strategy !== "pure_model" && <OpeningSelector options={openings} value={book} onChange={v=>void change(model,strategy,v)} />}
+        {strategy !== 'pure_model' && book.opening !== 'off' && <p>AI-ul revine la strategie când poziția iese din carte sau atinge limita.</p>}
         {busy&&<p>Se încarcă modelul…</p>}{error&&<p role="alert">{error}</p>}
     </fieldset>;
 }

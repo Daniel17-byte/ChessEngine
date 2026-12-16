@@ -52,7 +52,7 @@ def install_metrics(app, sessions, default_id, training, benchmark, elo):
             model = "stockfish"
         elif model not in MODELS:
             model = "other"
-        if strategy not in ("model", "mcts", "stockfish"):
+        if strategy not in ("model", "mcts", "stockfish", "pure_model", "tactical", "hybrid"):
             strategy = "other"
         with inflight.track_inprogress(), failures.count_exceptions(), moves.labels(model, strategy).time():
             return game.ai_move(side)

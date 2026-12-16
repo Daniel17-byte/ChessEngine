@@ -27,7 +27,8 @@ from search.mcts import MCTS
 from search.repetition import tactical_choice, material
 from search.endgames import table_move
 from search.opening_book import book_move
-from fastgame.tactics import ordered
+from fastgame.tactics import quiet, balance, see
+from search.alpha_beta import Search
 from search.mate_search import DEFAULT_DEPTH, forced_mate
 
 def _fast_encode(board):
@@ -87,6 +88,9 @@ def conversion_value(value, lead, remaining):
         return value
     loss = max(0, lead - remaining)
     return value - min(0.08, 0.015 * loss, (value - 0.35) * 0.5)
+
+
+PLAY_STRATEGIES = ("model", "pure_model", "tactical", "mcts", "hybrid")
 
 
 class ChessAI:
@@ -180,19 +184,35 @@ class ChessAI:
 
     def select_move(self, board: chess.Board, strategy: Optional[str] = None, *, depth=DEFAULT_DEPTH) -> Optional[chess.Move]:
         self.board = board
+        self.last_search = {}
         if strategy is None:
             strategy = self.default_strategy
 
-        if strategy in ('model', 'mcts'):
+        if strategy in ('model', 'mcts', 'tactical', 'hybrid'):
             opening = book_move(board, getattr(self, 'opening_config', ('off', 8)))
             if opening is not None:
                 self.mcts.reset_tree()
                 return opening
 
+        if strategy == 'pure_model':
+            if board.is_game_over():
+                return None
+            policy = self._predict_policy(board, {})
+            _, top = self._top_legal_model_moves(board, policy, 1)
+            return top[0] if top else next(iter(board.legal_moves), None)
+
         if strategy == 'epsilon':
             return random.choice(list(self.board.legal_moves))
-        elif strategy == 'model':
+        elif strategy == 'tactical':
             return self.get_best_move_from_model(board, top_n=1, depth=depth)
+        elif strategy == 'hybrid':
+            # MCTS selects candidates, then alpha-beta checks their continuations.
+            if board.is_game_over():
+                return None
+            shortlist = self.mcts.shortlist(board, simulations=96, count=3)
+            return self.get_best_move_from_model(board, top_n=3, depth=depth, shortlist=shortlist)
+        elif strategy == 'model':
+            return self.get_best_move_from_model(board, top_n=3 if depth > 1 else 1, depth=depth)
         elif strategy == 'mcts':
             return self.mcts.search(board, simulations=200, mate_depth=depth)
         elif strategy == 'minimax':
@@ -308,13 +328,14 @@ class ChessAI:
         return self._get_legal_and_top_model_moves(board, prediction, top_n, cache={})
 
     def get_best_move_from_model(self, board: chess.Board, top_n: int = 5, depth: int | None = None,
-                                 *, deadline=None, extend_search=False) -> Optional[chess.Move]:
+                                 *, deadline=None, extend_search=False, shortlist=None) -> Optional[chess.Move]:
         """Check all legal mating lines before narrowing to neural candidates.
 
         By default use direct inference with a three-ply mate check. Explicit
         depth also controls the existing minimax when top_n exceeds one.
         """
         self.board = board
+        self.last_search = {}
         self.last_target = depth or 1
         self.last_depth = 0
         self.last_widths = (0, 0)
@@ -338,6 +359,8 @@ class ChessAI:
 
         if not legal_moves:
             return None
+        if shortlist:
+            top_moves = list(dict.fromkeys([m for m in shortlist if m in legal_moves] + top_moves[:1]))
         if not top_moves:
             return random.choice(legal_moves)
         def ranked_moves():
@@ -351,7 +374,7 @@ class ChessAI:
 
         root_turn = board.turn
         lead = material(board, root_turn)
-        root_ply = len(board.move_stack)
+        stop = None if deadline is None else deadline - .055
         widths = (top_n, top_n)
         if deadline is not None and top_n == 3:
             widths = adaptive_widths(deadline - time.monotonic(), top_n)
@@ -365,67 +388,35 @@ class ChessAI:
                 # Prefer progress over returning to a known position while ahead.
                 if b.halfmove_clock >= 4 and b.is_repetition(2):
                     score -= min(.04, (score - .35) * .5)
+            # Resolve hanging pieces and checks at the horizon, not every quiet leaf.
+            promotion_rank = chess.BB_RANK_7 if b.turn else chess.BB_RANK_2
+            if (b.is_check() or b.pieces_mask(chess.PAWN, b.turn) & promotion_rank
+                    or any(see(b, m, stop) >= 150 for m in b.generate_legal_captures())):
+                search.stats['qnodes'] += 1
+                tactical = quiet(b, depth=3, deadline=stop)
+                side = 1 if b.turn == root_turn else -1
+                if abs(tactical) >= 29000:
+                    return side * (9 if tactical > 0 else -9)
+                swing = (tactical - balance(b)) / 100
+                score = max(-1., min(1., score + side * max(-.35, min(.35, swing * .065))))
             return score
 
-        def model_minimax(board_, depth_, alpha, beta, maximizing):
-            if deadline is not None and time.monotonic() >= deadline - 0.055:
-                raise TimeoutError
-            if board_.is_repetition(3) or board_.is_fifty_moves():
-                return (0.0, None)
-
-            if depth_ == 0 or board_.is_game_over():
-                if board_.is_checkmate():
-                    # Evită matul imediat și preferă matul rapid
-                    score = -10.0 - depth_ if board_.turn == root_turn else 10.0 + depth_
-                    result = (score, None)
-                elif board_.is_stalemate() or board_.is_insufficient_material():
-                    result = (0.0, None)
-                else:
-                    result = (nn_eval(board_), None)
-                return result
-
-            ply = len(board_.move_stack) - root_ply
+        def candidates(b, ply):
             width = widths[ply] if ply < 2 else top_n
-            pred_ = self._predict_policy(board_, prediction_cache)
-            moves_, top_moves_ = self._get_legal_and_top_model_moves(board_, pred_, width, move_cache)
-            if not moves_:
-                result = (nn_eval(board_), None)
-                return result
-            if not top_moves_:
-                top_moves_ = moves_
+            pred = self._predict_policy(b, prediction_cache)
+            legal, top = self._get_legal_and_top_model_moves(b, pred, width, move_cache)
+            # Forced replies and promotions must survive the policy cut.
+            if ply == 0 and shortlist:
+                top = top_moves
+            if b.is_check() or not top:
+                return legal
+            if b.pieces_mask(chess.PAWN, b.turn) & (chess.BB_RANK_7 if b.turn else chess.BB_RANK_2):
+                return top + [m for m in legal if m.promotion and m not in top]
+            return top
 
-            best_eval = float('-inf') if maximizing else float('inf')
-            best_move_ = None
-
-            candidates = ordered(board_, top_moves_, deadline)
-            # Search the previous completed iteration's choice first for pruning.
-            if ply == 0 and self.last_depth > 1 and best_move in candidates:
-                candidates.remove(best_move)
-                candidates.insert(0, best_move)
-            for move in candidates:
-                board_.push(move)
-                try:
-                    eval_, _ = model_minimax(board_, depth_ - 1, alpha, beta, not maximizing)
-                finally:
-                    board_.pop()
-
-                if maximizing:
-                    if eval_ > best_eval:
-                        best_eval = eval_
-                        best_move_ = move
-                    alpha = max(alpha, best_eval)
-                else:
-                    if eval_ < best_eval:
-                        best_eval = eval_
-                        best_move_ = move
-                    beta = min(beta, best_eval)
-
-                if beta <= alpha:
-                    break
-
-            result = (best_eval, best_move_)
-            return result
-
+        search = Search(board, candidates, nn_eval, stop)
+        self.last_search = search.stats
+        previous = None
         # Only commit a fully searched root. A timeout keeps the previous move.
         best_move = top_moves[0]
         limit = depth + 2 if extend_search and deadline is not None else depth
@@ -439,7 +430,7 @@ class ChessAI:
                     break
                 self.last_target = target
             try:
-                _, candidate = model_minimax(board, target, float('-inf'), float('inf'), True)
+                previous, candidate = search.iteration(target, previous)
             except TimeoutError:
                 if deadline is None:
                     raise
@@ -480,67 +471,19 @@ class ChessAI:
         return self._evaluate_board_python(board)
 
     def select_move_minimax(self, board: chess.Board, depth: int = 2) -> Optional[chess.Move]:
-        eval_cache = {}
+        if depth < 1:
+            raise ValueError("depth must be positive")
+        root = board.turn
 
-        def move_order_key(board_ctx: chess.Board, move_: chess.Move):
-            # Captures/checks first -> better alpha-beta pruning.
-            score = 0
-            if board_ctx.is_capture(move_):
-                score += 100
-            if board_ctx.gives_check(move_):
-                score += 10
-            return score
+        def evaluate(b):
+            value = self.evaluate_board(b) * (1 if root == self.is_white else -1)
+            if b.is_check() or any(b.generate_legal_captures()):
+                value += (quiet(b, depth=3) - balance(b)) / 100 * (1 if b.turn == root else -1)
+            return value
 
-        def minimax(board_, depth_, alpha, beta, maximizing_player):
-            key = (self._board_cache_key(board_), depth_, maximizing_player)
-            cached = eval_cache.get(key)
-            if cached is not None:
-                return cached
-
-            if depth_ == 0 or board_.is_game_over():
-                result = (self.evaluate_board(board_), None)
-                eval_cache[key] = result
-                return result
-
-            ordered_moves = sorted(board_.legal_moves, key=lambda m: move_order_key(board_, m), reverse=True)
-            if not ordered_moves:
-                result = (self.evaluate_board(board_), None)
-                eval_cache[key] = result
-                return result
-
-            best_move_ = None
-            if maximizing_player:
-                max_eval = float('-inf')
-                for move in ordered_moves:
-                    board_.push(move)
-                    eval_, _ = minimax(board_, depth_ - 1, alpha, beta, False)
-                    board_.pop()
-                    if eval_ > max_eval:
-                        max_eval = eval_
-                        best_move_ = move
-                    alpha = max(alpha, max_eval)
-                    if beta <= alpha:
-                        break
-                result = (max_eval, best_move_)
-            else:
-                min_eval = float('inf')
-                for move in ordered_moves:
-                    board_.push(move)
-                    eval_, _ = minimax(board_, depth_ - 1, alpha, beta, True)
-                    board_.pop()
-                    if eval_ < min_eval:
-                        min_eval = eval_
-                        best_move_ = move
-                    beta = min(beta, min_eval)
-                    if beta <= alpha:
-                        break
-                result = (min_eval, best_move_)
-
-            eval_cache[key] = result
-            return result
-
-        _, best_move = minimax(board, depth, float('-inf'), float('inf'), board.turn == (chess.WHITE if self.is_white else chess.BLACK))
-        return best_move
+        search = Search(board, lambda b, _: list(b.legal_moves), evaluate, mate=1000.)
+        self.last_search = search.stats
+        return search.run(depth)[1]
 
     def get_fast_move_from_model(
         self,

@@ -16,7 +16,7 @@ from redis.exceptions import RedisError
 from runtime.game_store import GameStore, key
 from core.game import Game
 import chess
-from core.chess_ai import ChessAI
+from core.chess_ai import ChessAI, PLAY_STRATEGIES
 import json
 import threading
 from datetime import datetime
@@ -520,7 +520,7 @@ def game_models():
             if bot is None or session['game_type'] != 'ai':
                 return jsonify(error='Only AI games support model selection'), 400
             strategy = data.get('strategy', bot.default_strategy)
-            if strategy not in ('model', 'mcts'):
+            if strategy not in PLAY_STRATEGIES:
                 return jsonify(error='Invalid strategy'), 400
             try:
                 config = book_settings(data, bot.opening_config)
@@ -532,6 +532,8 @@ def game_models():
             except Exception:
                 app.logger.exception('Failed to load production model')
                 return jsonify(error='Model could not be loaded; previous model retained'), 503
+            if strategy != bot.default_strategy:
+                bot.mcts.reset_tree()
             bot.default_strategy = strategy
         opening, count = bot.opening_config if bot else ('auto', 8)
         return jsonify(models=available_models(), defaultModel=DEFAULT_MODEL,
@@ -566,7 +568,7 @@ def start_new_game():
         return jsonify({'error': 'Invalid player color'}), 400
 
     # Validate AI strategy
-    if ai_strategy not in ['model', 'mcts', 'stockfish']:
+    if ai_strategy not in (*PLAY_STRATEGIES, 'stockfish'):
         ai_strategy = 'model'
 
     # Set player color dynamically based on request

@@ -54,8 +54,9 @@ def participant_config(value):
         return dict(modelId='stockfish', strategy='stockfish', rating=rating)
     model_path(identifier)
     strategy = value.get('strategy', 'model')
-    if strategy not in ('model', 'mcts'):
-        raise ValueError('Model strategy must be model or mcts')
+    from core.chess_ai import PLAY_STRATEGIES
+    if strategy not in PLAY_STRATEGIES:
+        raise ValueError('Unknown model strategy')
     opening, count = book_settings(value)
     return dict(modelId=identifier, strategy=strategy, opening=opening, bookMoves=count)
 
@@ -63,7 +64,7 @@ def participant_config(value):
 def participant_label(config):
     if config['modelId'] == 'stockfish':
         return f"Stockfish {config['rating']} (UCI Elo)"
-    return f"{MODELS[config['modelId']][0]} · {config['strategy'].upper()}"
+    return f"{MODELS[config['modelId']][0]} · {config['strategy'].replace('_',' ').upper()}"
 
 
 def board_view(board):
@@ -192,7 +193,7 @@ def register_study_routes(app, current_sessions, session_lock, notify=lambda _: 
             stockfish = installed_elo_options()
         except Exception:
             stockfish = None
-        return jsonify(openings=OPENINGS, models=available_models(), defaultModel=DEFAULT_MODEL, strategies=['model','mcts'], stockfish=stockfish)
+        return jsonify(openings=OPENINGS, models=available_models(), defaultModel=DEFAULT_MODEL, strategies=['model','pure_model','tactical','mcts','hybrid'], stockfish=stockfish)
 
     @app.post('/api/game/live/create')
     def create_broadcast():
