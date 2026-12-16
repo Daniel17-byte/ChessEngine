@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { getPlayerStats, GameStat } from "../../api/statsApi";
@@ -36,6 +37,7 @@ export default function ProfilePage() {
             <Layout>
                 <div className={styles.container}>
                     <h1 className={styles.title}>👤 Profile</h1>
+                    <Link href="/progress" style={{color:"#bfdf91"}}>Clasament Glicko-2 · Progres și prieteni →</Link>
 
                     <div className={styles.profileCard}>
                         <div className={styles.header}>

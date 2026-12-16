@@ -12,6 +12,7 @@ import chess
 import chess.engine
 from search.repetition import played_result
 from flask import request, jsonify
+from api.progress import identity, puzzle_result
 from integrations.stockfish.stockfish_path import stockfish_path
 from integrations.stockfish.stockfish_strength import configure_elo, installed_elo_options
 from models.production_models import DEFAULT_MODEL, MODELS, model_path, available_models
@@ -104,7 +105,7 @@ def register_study_routes(app, current_sessions, session_lock, notify=lambda _: 
                 row=puzzle_row(app.config.get('PUZZLE_CSV',layout.PUZZLE_CSV),low,high)
         except (OSError,ValueError) as exc:return jsonify(error=str(exc)),400
         board=chess.Board(row['FEN']);line=row['Moves'].split();board.push_uci(line[0]);token=secrets.token_urlsafe(24)
-        state=dict(row=row,line=line,index=1,board=board,color='white' if board.turn else 'black',token=token,time=time.time())
+        state=dict(actor=identity(),row=row,line=line,index=1,board=board,color='white' if board.turn else 'black',token=token,time=time.time())
         with lock:
             clean()
             if len(puzzles)>=2000:puzzles.pop(next(iter(puzzles)))
@@ -118,11 +119,17 @@ def register_study_routes(app, current_sessions, session_lock, notify=lambda _: 
         with lock:
             clean(); state=puzzles.get(str(data.get('token','')))
             if state is None:return jsonify(error='Puzzle expired. Load another puzzle.'),404
+            if state.get('actor') and state['actor'] != identity():
+                return jsonify(error="Puzzle belongs to another account"),403
             if state['index']>=len(state['line']):return jsonify(**puzzle_view(state),correct=True)
-            if data.get('move')!=state['line'][state['index']]:return jsonify(**puzzle_view(state),correct=False)
+            if data.get('move')!=state['line'][state['index']]:
+                puzzle_result(state, 0)
+                return jsonify(**puzzle_view(state),correct=False)
             state['board'].push_uci(data['move']);state['index']+=1
             if state['index']<len(state['line']):
                 state['board'].push_uci(state['line'][state['index']]);state['index']+=1
+            if state["index"] >= len(state["line"]):
+                puzzle_result(state, 1)
             return jsonify(**puzzle_view(state),correct=True)
 
     @app.post('/api/game/puzzles/hint')
@@ -133,6 +140,9 @@ def register_study_routes(app, current_sessions, session_lock, notify=lambda _: 
             clean()
             state=puzzles.get(str(data.get('token','')))
             if state is None or state['index']>=len(state['line']):return jsonify(error='No active puzzle'),404
+            if state.get('actor') and state['actor'] != identity():
+                return jsonify(error="Puzzle belongs to another account"),403
+            puzzle_result(state, 0)
             return jsonify(square=state['line'][state['index']][:2])
 
     def play_broadcast(identifier):

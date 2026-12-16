@@ -146,3 +146,17 @@ def test_daily_puzzle_has_independent_attempts(client):
     a, b = [client.get('/api/game/puzzles/next?daily=1').json for _ in range(2)]
     assert a['puzzleId'] == b['puzzleId']
     assert a['token'] != b['token']
+
+
+def test_rated_puzzle_checks_owner_and_hint(client, monkeypatch):
+    monkeypatch.setattr(study, 'identity', lambda: ('one','Player'))
+    results = []
+    monkeypatch.setattr(study, 'puzzle_result', lambda state,score: results.append(score))
+    token = client.get('/api/game/puzzles/next?daily=1').json['token']
+    monkeypatch.setattr(study, 'identity', lambda: ('two','Other'))
+    assert client.post('/api/game/puzzles/hint',json={'token':token}).status_code==403
+    assert client.post('/api/game/puzzles/move',json={'token':token,'move':'d7d5'}).status_code==403
+    assert not results
+    monkeypatch.setattr(study, 'identity', lambda: ('one','Player'))
+    assert client.post('/api/game/puzzles/hint',json={'token':token}).status_code==200
+    assert results == [0]

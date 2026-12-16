@@ -1,0 +1,22 @@
+.page{color:#f5f2e7;max-width:1080px;margin:auto;overflow-wrap:anywhere}
+.page header span,.page a,.page strong,.page b{color:#bfdf91}
+.page h1{font-size:clamp(28px,5vw,46px);margin:10px 0}
+.page h2{font-size:21px;margin:6px 0 16px}
+.page p,.page time{color:#c3bfb3;line-height:1.55;font-size:14px;margin:12px 0}
+.page [role=alert]{color:#ffaca0}
+.grid{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(270px,1fr);align-items:start;gap:20px}
+.page section,.page details{padding:20px;border-radius:14px;background:#282722;border:1px solid #ffffff12;margin:12px 0}
+.page summary{cursor:pointer}
+.page details details,.page details section{padding:0;border:none}
+.page strong{font-size:29px;font-variant-numeric:tabular-nums}
+.page svg{width:100%;margin:12px 0;background:linear-gradient(#48563844,#303126);border-radius:8px}
+.row,.actions,.rank{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:10px 0;flex-wrap:wrap}
+.actions{justify-content:flex-start}
+.page button:not(.arena button),.page input,.arena .row button{padding:10px 13px;border:1px solid #ffffff19;border-radius:8px;background:#393932;color:inherit;cursor:pointer}
+.page button:not(.arena button):is(:hover,[aria-pressed=true]){background:#52763c}
+.page button:disabled{cursor:default}
+.page .rank,.page input,.page table{width:100%;text-align:left}
+.page td,.page th{padding:8px 0;border-bottom:1px solid #ffffff14;font-size:14px}
+.badge{color:#f4d893;background:#423b28;padding:7px 10px;border-radius:6px;font-size:13px}
+.arena{max-width:560px}
+@media(max-width:800px){.grid{grid-template-columns:minmax(0,1fr)}.page section{padding:12px}}

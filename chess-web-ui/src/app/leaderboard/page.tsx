@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import React, { useEffect, useState } from "react";
 import { getAllStats, GameStat } from "../../api/statsApi";
 import { Layout } from "../../components/Layout";
@@ -43,6 +44,7 @@ export default function LeaderboardPage() {
             <Layout>
                 <div className={styles.container}>
                     <h1 className={styles.title}>🏆 Leaderboard</h1>
+                    <Link href="/progress" style={{color:"#bfdf91"}}>Clasament Glicko-2 · Progres și prieteni →</Link>
 
                     {isLoading ? (
                         <div className={styles.loading}>Loading leaderboard...</div>

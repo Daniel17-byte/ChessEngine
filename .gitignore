@@ -101,3 +101,7 @@ ai-engine/cutechess_runs/
 
 !ai-engine/cutechess_openings.pgn
 /ai-engine/syzygy/
+
+/.progress-key
+
+/ai-engine/outputs/progress/

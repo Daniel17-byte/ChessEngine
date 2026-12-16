@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import React, { useState, useEffect } from "react";
 import styles from "../app/play/Play.module.css";
 import GameReview from "./GameReview";
@@ -116,6 +117,7 @@ export default function PlayContent() {
                             <span aria-hidden="true">♞</span><h2>Your next great move starts here.</h2>
                             <p>Practice with a computer or challenge another player.</p>
                             <button onClick={() => setShowNewGameDialog(true)}>Play a new game</button>
+                            <Link href="/progress">Partidă cotată · Glicko-2 →</Link>
                         </div>}
                     </div>
                     <div className={styles.player}><span className={styles.avatar}>♙</span><div><strong>You</strong><small>{playerColor === "white" ? "White pieces" : "Black pieces"}</small></div>{materialBadge(playerAdvantage)}<Quality move={latestFor(playerColor)} /></div>

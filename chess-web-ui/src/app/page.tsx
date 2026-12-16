@@ -3,6 +3,7 @@ import Link from "next/link";
 import {useEffect,useState} from "react";
 import {Layout} from "../components/Layout";
 import {useAuth} from "../context/AuthContext";
+import {progress,Progress} from "../api/progress";
 import {getBoard} from "../api/chessApi";
 import {getAllStats,GameStat,getPlayerStats} from "../api/statsApi";
 import {studyRequest,LiveMatch} from "../api/studyApi";
@@ -13,6 +14,7 @@ import styles from "./Home.module.css";
 
 export default function Home(){
     const {user,isLoading}=useAuth();
+    const [rated,setRated]=useState<Progress|null>(null);
     const [stats,setStats]=useState<GameStat|null>(null);
     const [live,setLive]=useState<LiveMatch[]>([]);
     const [leaders,setLeaders]=useState<GameStat[]>([]);
@@ -24,6 +26,8 @@ export default function Home(){
         setReview(null);
         setGames(recent(getPlayerIdentity().playerId));
         setStats(null);
+        setRated(null);
+        if(user)void progress("blitz").then(r=>{if(active)setRated(r)}).catch(()=>{});
         if(user)void getPlayerStats(user.username).then(data=>{if(active)setStats(data)});
         void getAllStats().then(data=>{if(active)setLeaders(data.filter(p=>p.totalGames>0)
             .sort((a,b)=>b.wins-a.wins||b.winRate-a.winRate||a.losses-b.losses).slice(0,5))});
@@ -65,8 +69,10 @@ export default function Home(){
             <div><span className={styles.eyebrow}>CHESS ENGINE · {user?"PROFIL":"GUEST"}</span>
                 <h1>{user?"Salut, "+user.username+"!":"E rândul tău."}</h1>
                 <p>{stats?stats.totalGames+" partide · "+stats.wins+" victorii · "+stats.draws+" remize · "+stats.losses+" înfrângeri":"Joacă împotriva unui model AI sau găsește un adversar online."}</p>
+                {rated?.profile&&<p>Blitz · <b>{rated.profile.rating}</b> {rated.profile.games?(" · "+(rated.profile.rating-1500>=0?"+":"")+(rated.profile.rating-1500)+" de la debut"):" · provizoriu"}</p>}
                 <Link className={styles.primary} href="/play?new=1">Partidă rapidă ↗</Link>
                 <Link className={styles.secondary} href="/play">Deschide tabla →</Link>
+                <div><Link href="/progress" className={styles.secondary}>{rated?.game&&!rated.game.result?"Reia partida cotată": "Arenă · Rating și prieteni"} {rated?.invites?.filter(i=>i.target===rated.me).length||""} →</Link></div>
             </div>
             <Link href="/puzzles?daily=1" className={styles.daily}>
                 <span className={styles.tag}>PUZZLE-UL ZILEI</span>

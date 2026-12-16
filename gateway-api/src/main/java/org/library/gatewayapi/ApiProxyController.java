@@ -12,6 +12,11 @@ import org.springframework.web.client.RestTemplate;
 
 import io.swagger.v3.oas.annotations.Hidden;
 import org.library.common.security.ApiHeadersFilter;
+import org.library.common.security.AccountAccess;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import org.springframework.web.server.ResponseStatusException;
 import java.util.List;
 import java.util.Map;
@@ -22,6 +27,9 @@ public class ApiProxyController {
 
     private static final List<String> SKIPPED_REQUEST_HEADERS = List.of("host", "content-length", "connection");
     private static final List<String> SKIPPED_RESPONSE_HEADERS = List.of("transfer-encoding", "connection", "content-length", "x-request-id");
+
+    @Value("${CHESS_PROGRESS_KEY:/run/secrets/progress_key}")
+    private String progressKey;
 
     private final RestTemplate restTemplate;
     private final String usersServiceBaseUrl;
@@ -79,6 +87,23 @@ public class ApiProxyController {
         String targetUrl = targetBaseUrl + path + (query == null ? "" : "?" + query);
 
         HttpHeaders headers = copyRequestHeaders(request);
+        // A missing access cookie must yield 401 so the UI can refresh the session.
+        if ((path.startsWith("/api/game/progress/") || path.startsWith("/api/game/puzzles/"))
+                && "1".equals(request.getHeader("X-Chess-Request"))) {
+            var actor = new AccountAccess(usersServiceBaseUrl, request).current();
+            try {
+                String name = Base64.getUrlEncoder().encodeToString(actor.username().getBytes(StandardCharsets.UTF_8));
+                String identity = actor.uuid() + "." + name + "." + System.currentTimeMillis();
+                var mac = javax.crypto.Mac.getInstance("HmacSHA256");
+                String key = Files.readString(Path.of(progressKey)).trim();
+                if (key.length() < 32) throw new java.io.IOException();
+                mac.init(new javax.crypto.spec.SecretKeySpec(key.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+                headers.set("X-Progress-Identity", identity + "." +
+                        java.util.HexFormat.of().formatHex(mac.doFinal(identity.getBytes(StandardCharsets.UTF_8))));
+            } catch (java.io.IOException | java.security.GeneralSecurityException ex) {
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+            }
+        }
         // Game/admin use their own session. Never send account credentials to the AI engine.
         if (path.startsWith("/api/game/") || path.startsWith("/api/admin/")) {
             var cookies = headers.getFirst(HttpHeaders.COOKIE);
@@ -145,7 +170,7 @@ public class ApiProxyController {
     private HttpHeaders copyRequestHeaders(HttpServletRequest request) {
         HttpHeaders headers = new HttpHeaders();
         request.getHeaderNames().asIterator().forEachRemaining(headerName -> {
-            if (SKIPPED_REQUEST_HEADERS.contains(headerName.toLowerCase())) {
+            if (headerName.replace('_', '-').equalsIgnoreCase("X-Progress-Identity") || SKIPPED_REQUEST_HEADERS.contains(headerName.toLowerCase())) {
                 return;
             }
             request.getHeaders(headerName).asIterator().forEachRemaining(value -> headers.add(headerName, value));

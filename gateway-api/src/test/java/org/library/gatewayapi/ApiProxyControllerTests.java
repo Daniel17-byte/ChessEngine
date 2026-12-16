@@ -55,4 +55,26 @@ class ApiProxyControllerTests {
             assertNull(observed.get());
         } finally { server.stop(0); }
     }
+
+    @Test
+    void stripsForgedProgressIdentityAndAccountCookies() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/game/progress/state", exchange -> {
+            var headers = exchange.getRequestHeaders();
+            boolean safe = !headers.containsKey("X-Progress-Identity") &&
+                    !headers.containsKey("X_Progress_Identity") && !headers.containsKey("Cookie");
+            exchange.sendResponseHeaders(safe ? 200 : 400, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            var proxy = new ApiProxyController(new WebConfig().restTemplate(), base, base, base, base, base);
+            var request = new MockHttpServletRequest("GET", "/api/game/progress/state");
+            request.addHeader("X-Progress-Identity", "forged");
+            request.addHeader("X_Progress_Identity", "forged");
+            request.addHeader("Cookie", "chess_access=fake; chess_refresh=fake");
+            assertEquals(200, proxy.proxyRequest(request, null).getStatusCode().value());
+        } finally { server.stop(0); }
+    }
 }

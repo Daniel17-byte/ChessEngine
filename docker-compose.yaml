@@ -4,6 +4,7 @@ networks:
     driver: bridge
 
 volumes:
+  chess_progress:
   chess_games:
   db_users_data:
   db_stats_data:
@@ -16,6 +17,8 @@ volumes:
   ai_job_runtime:
 
 secrets:
+  progress_key:
+    file: ./.progress-key
   chess_admin_token:
     file: ./ai-engine/.admin-token
 
@@ -148,13 +151,18 @@ services:
     container_name: ai-engine
     secrets:
       - chess_admin_token
+      - progress_key
+
     environment:
+      CHESS_PROGRESS_DB: /progress/ratings.db
+      CHESS_PROGRESS_KEY: /run/secrets/progress_key
       CHESS_REDIS_URL: redis://game-redis:6379/0
       CHESS_TRUST_PROXY: "1"
       CHESS_ADMIN_TOKEN_FILE: /run/secrets/chess_admin_token
       CHESS_ADMIN_ORIGINS: ${CHESS_ADMIN_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       CHESS_SECURE_COOKIES: ${CHESS_SECURE_COOKIES:-0}
     volumes:
+      - chess_progress:/progress
       - ai_training_runs:/app/training_runs
       - ./ai-engine/training-data:/app/training-data:ro
       - ai_benchmark_runs:/app/benchmark_runs
@@ -206,6 +214,7 @@ services:
       - my-network
 
   gateway-api:
+    secrets: [progress_key]
     build:
       context: ./gateway-api
       additional_contexts:
