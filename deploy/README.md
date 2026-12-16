@@ -3,13 +3,18 @@
 Din rădăcina repository-ului (directorul cu `docker-compose.yaml`):
 
 ```sh
-docker compose up --build -d
+sh deploy/bootstrap.sh
+docker compose up -d --build --wait --wait-timeout 300
+docker compose ps
 ```
 
-Sunt necesare configurația existentă `.env` pentru bazele de date/RabbitMQ și cheia
-Admin locală `ai-engine/.admin-token`. Păstrează cheia existentă. Dacă instalezi
-proiectul de la zero și fișierul lipsește, creează o cheie aleatorie de minimum
-32 de caractere, salvată în acel fișier cu permisiuni doar pentru proprietar.
+Scriptul generează doar fișiere lipsă (.env, .progress-key și ai-engine/.admin-token). Păstrează secretele existente. Dacă migrezi conturi și bazele de date, păstrează valoarea originală password.encoder.secret în configurația locală sau în CHESS_ENCODER_SECRET. Nu o regenera pentru utilizatorii existenți.
+
+Modelele de producție din ai-engine/models/production nu sunt în Git. Pune fișierele .pth înainte de build. Puzzle-urile necesită CSV-ul montat în ai-engine/training-data.
+
+Toate cele 14 servicii de bază au healthcheck. /healthz indică procesul AI pornit și /readyz verifică și Redis. Folosește `docker compose logs --tail 80 NUME_SERVICIU` pentru diagnostic. Actuator folosește portul intern 9091 în configurația de monitorizare. Restartul automat se aplică proceselor oprite, iar starea unhealthy singură nu repornește un container.
+
+GitHub Actions verifică Maven, Next.js, testele Python fără greutăți private, configurațiile Compose și pornirea payment-be fără chei. Vezi [Premium](../docs/PAYMENTS.md) pentru activarea ulterioară.
 
 De pe laptopul server: `http://localhost:3000`.
 De pe alt laptop din aceeași rețea: `http://IP_LAN_SERVER:3000`.

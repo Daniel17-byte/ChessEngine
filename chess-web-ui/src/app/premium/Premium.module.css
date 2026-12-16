@@ -1,0 +1,11 @@
+.page{max-width:980px;margin:6vh auto;display:grid;grid-template-columns:1fr 1fr;gap:6vw;color:#f5f2e8;align-items:center}
+.page small,.page a{color:#c3df96;letter-spacing:1px}
+.page h1{font-size:clamp(34px,4vw,56px);line-height:1.04;margin:22px 0}
+.page p{color:#c8c4ba;line-height:1.6;margin:14px 0}
+.page button,.page a{display:inline-block;margin:12px 8px 0 0;padding:12px 16px;border:1px solid #ffffff20;background:#363630;border-radius:8px;cursor:pointer}
+.page button[aria-pressed=true],.box button{background:#b4d788;color:#212c13}
+.box{padding:20px;border-radius:16px;background:#282722;border:1px solid #ffffff18}
+.board{display:grid;grid-template-columns:repeat(8,1fr);aspect-ratio:1;border-radius:12px;overflow:hidden;container-type:inline-size}
+.board span{display:grid;place-items:center;font-size:10cqw;line-height:1;text-shadow:0 1px 2px #151319}
+.board{grid-template-rows:repeat(8,1fr)}
+@media(max-width:720px){.page{grid-template-columns:1fr;margin:18px auto}}

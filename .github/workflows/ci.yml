@@ -1,0 +1,57 @@
+name: Chess Engine CI
+on: [push, pull_request]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  java:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: temurin
+          cache: maven
+      - run: mvn -B verify
+  ui:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: chess-web-ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: chess-web-ui/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+  engine:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ai-engine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: ai-engine/requirements.txt
+      - run: pip install torch~=2.7.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q tests/test_progress.py tests/test_metrics.py tests/test_move_quality.py tests/test_study_routes.py
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh deploy/bootstrap.sh
+      - run: sh deploy/monitoring/compose.sh --scale config -q
+      - run: docker compose up --build --wait --wait-timeout 180 --no-deps payment-be
+      - if: always()
+        run: docker compose down

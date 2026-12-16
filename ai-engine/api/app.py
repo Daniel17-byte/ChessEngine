@@ -89,6 +89,18 @@ def resolve_match_id(data=None):
 
 
 game_store = GameStore()
+
+
+@app.get('/readyz')
+def readiness():
+    try:
+        if game_store.client is not None:
+            game_store.client.ping()
+    except RedisError:
+        return jsonify(status="DOWN"), 503
+    return jsonify(status="UP")
+
+
 match_locks = [threading.RLock() for _ in range(256)]
 
 

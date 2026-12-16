@@ -2,6 +2,7 @@
 import Link from "next/link";
 import React, { useState, useEffect } from "react";
 import styles from "../app/play/Play.module.css";
+import {accountFetch} from "../api/authApi";
 import GameReview from "./GameReview";
 import MatchChat from "./MatchChat";
 import {getPlayerIdentity} from "../utils/playerIdentity";
@@ -32,6 +33,21 @@ export default function PlayContent() {
         isLoading, moves, undoPlayerMove, opponentId, fen } = useChess();
     const [modelName,setModelName] = useState("Miguel V2");
     const {aiMatchId,pvpMatchId,evaluation,setEvaluation} = useChess();
+    const [palettes,setPalettes]=useState<Record<string,{dark:string;light:string}>>({});
+    useEffect(()=>{
+        if(!sessionStorage.getItem("user"))return;
+        let active=true;
+        void accountFetch("/api/payments/me").then(async r=>{
+            if(r.ok&&(await r.json()).premium){
+                const result=await accountFetch("/api/payments/themes");
+                if(result.ok){
+                    const colors=await result.json();
+                    if(active)setPalettes(colors);
+                }
+            }
+        }).catch(()=>{});
+        return ()=>{active=false};
+    },[]);
     const [theme,setTheme]=useState("green");
     const [outline,setOutline]=useState(false);
     const [sound,setSound]=useState(true);
@@ -92,13 +108,13 @@ export default function PlayContent() {
         isLoading ? (gameType === "ai" && fen.split(" ")[1] !== (playerColor === "white" ? "w" : "b") ? "AI is thinking…" : "Sending move…") :
         fen.split(" ")[1] === (playerColor === "white" ? "w" : "b") ? "Your turn" : "Opponent’s turn";
     return (
-        <main ref={workspace} data-theme={theme} data-pieces={outline?"outline":"solid"} className={styles.workspace+" "+(focus?styles.focus:"")}>
+        <main ref={workspace} style={{"--board-dark":palettes[theme]?.dark,"--board-light":palettes[theme]?.light} as React.CSSProperties} data-theme={theme} data-pieces={outline?"outline":"solid"} className={styles.workspace+" "+(focus?styles.focus:"")}>
             {gameStarted&&<div className={ui.tools}>
                 <button aria-pressed={focus} onClick={()=>setFocus(!focus)}>{focus?"Ieși din Focus":"Focus"}</button>
                 <button onClick={async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await workspace.current?.requestFullscreen();setFullscreenError(false)}catch{setFullscreenError(true)}}}>⛶ Fullscreen</button>
                 {fullscreenError&&<span>Fullscreen indisponibil</span>}
                 {!focus&&<>
-                    <select aria-label="Tema tablei" value={theme} onChange={e=>setTheme(e.target.value)}><option value="green">Clasic</option><option value="ocean">Ocean</option><option value="wood">Lemn</option></select>
+                    <select aria-label="Tema tablei" value={theme} onChange={e=>setTheme(e.target.value)}><option value="green">Clasic</option><option value="ocean">Ocean</option><option value="wood">Lemn</option>{Object.keys(palettes).map(name=><option key={name}>{name}</option>)}</select>
                     <button aria-pressed={outline} onClick={()=>setOutline(!outline)}>Piese · {outline?"Contur":"Pline"}</button>
                     <button aria-pressed={sound} onClick={()=>setSound(!sound)}>Sunet {sound?"pornit":"oprit"}</button>
                     {gameType==="ai"&&<button aria-pressed={evaluation} onClick={()=>setEvaluation(!evaluation)}>Evaluare</button>}

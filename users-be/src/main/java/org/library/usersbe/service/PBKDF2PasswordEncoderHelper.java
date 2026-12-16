@@ -8,7 +8,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class PBKDF2PasswordEncoderHelper {
 
-    @Value("${password.encoder.secret}")
+    @Value("${password.encoder.secret:${CHESS_ENCODER_SECRET:}}")
     private String secret;
 
     @Value("${password.encoder.salt-length}")
@@ -24,6 +24,7 @@ public class PBKDF2PasswordEncoderHelper {
 
     @PostConstruct
     public void init() {
+        if (secret.isBlank()) throw new IllegalStateException("Configure CHESS_ENCODER_SECRET");
         this.passwordEncoder = new Pbkdf2PasswordEncoder(secret, saltLength, iterations, hashWidth);
     }
 

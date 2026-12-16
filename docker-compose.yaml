@@ -4,6 +4,7 @@ networks:
     driver: bridge
 
 volumes:
+  payment_data:
   chess_progress:
   chess_games:
   db_users_data:
@@ -22,8 +23,29 @@ secrets:
   chess_admin_token:
     file: ./ai-engine/.admin-token
 
+x-java-health: &java-health
+  test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/$${MANAGEMENT_SERVER_PORT:-$$SERVER_PORT}; printf 'GET /actuator/health HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3; read -r proto status rest <&3; test \"$$status\" = 200"]
+  interval: 15s
+  timeout: 6s
+  retries: 5
+  start_period: 60s
+
+x-db-health: &db-health
+  test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysql -h127.0.0.1 -uroot -e 'SELECT 1'"]
+  interval: 10s
+  timeout: 5s
+  retries: 10
+  start_period: 45s
+
 services:
   rabbitmq:
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 6s
+      retries: 6
+      start_period: 45s
     image: rabbitmq:3-management
     container_name: rabbitmq
     ports:
@@ -38,6 +60,8 @@ services:
       - my-network
 
   users-be:
+    restart: unless-stopped
+    healthcheck: *java-health
     build:
       context: ./users-be
       additional_contexts:
@@ -46,7 +70,11 @@ services:
       dockerfile: Dockerfile
     container_name: users-be
     environment:
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_USERNAME: ${RABBITMQ_DEFAULT_USER}
+      SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_DEFAULT_PASS}
       SERVER_PORT: 8081
+      CHESS_ENCODER_SECRET: ${CHESS_ENCODER_SECRET:-}
       CHESS_JWT_SECRET: ${CHESS_JWT_SECRET:-}
       CHESS_SECURE_COOKIES: ${CHESS_SECURE_COOKIES:-false}
       SPRING_DATASOURCE_URL: jdbc:mysql://db_users:3306/users
@@ -55,13 +83,16 @@ services:
     ports:
       - "127.0.0.1:8081:8081"
     depends_on:
-      - db_users
+      db_users: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
     volumes:
       - maven_cache:/root/.m2
     networks:
       - my-network
 
   game-be:
+    restart: unless-stopped
+    healthcheck: *java-health
     build:
       context: ./game-be
       additional_contexts:
@@ -70,6 +101,8 @@ services:
       dockerfile: Dockerfile
     container_name: game-be
     environment:
+      SPRING_RABBITMQ_USERNAME: ${RABBITMQ_DEFAULT_USER}
+      SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_DEFAULT_PASS}
       SERVER_PORT: 8084
       SPRING_DATASOURCE_URL: jdbc:mysql://db_game:3306/game
       SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME}
@@ -78,14 +111,17 @@ services:
     ports:
       - "127.0.0.1:8084:8084"
     depends_on:
-      - db_game
-      - ai-engine
+      db_game: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      ai-engine: {condition: service_healthy}
     volumes:
       - maven_cache:/root/.m2
     networks:
       - my-network
 
   stats-be:
+    restart: unless-stopped
+    healthcheck: *java-health
     build:
       context: ./stats-be
       additional_contexts:
@@ -96,19 +132,26 @@ services:
     ports:
       - "127.0.0.1:8082:8082"
     environment:
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_USERNAME: ${RABBITMQ_DEFAULT_USER}
+      SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_DEFAULT_PASS}
       USERS_SERVICE_BASE_URL: http://users-be:8081
       SERVER_PORT: 8082
       SPRING_DATASOURCE_URL: jdbc:mysql://db_stats:3306/stats
       SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME}
       SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD}
     depends_on:
-      - db_stats
+      db_stats: {condition: service_healthy}
+      users-be: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
     volumes:
       - maven_cache:/root/.m2
     networks:
       - my-network
 
   matchmaking-be:
+    restart: unless-stopped
+    healthcheck: *java-health
     build:
       context: ./matchmaking-be
       additional_contexts:
@@ -119,17 +162,21 @@ services:
     ports:
       - "127.0.0.1:8083:8083"
     environment:
+      SPRING_RABBITMQ_USERNAME: ${RABBITMQ_DEFAULT_USER}
+      SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_DEFAULT_PASS}
       USERS_SERVICE_BASE_URL: http://users-be:8081
       SERVER_PORT: 8083
       SPRING_RABBITMQ_HOST: rabbitmq
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS}
     depends_on:
-      - rabbitmq
+      rabbitmq: {condition: service_healthy}
+      users-be: {condition: service_healthy}
     networks:
       - my-network
 
   game-redis:
+    restart: unless-stopped
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
@@ -142,6 +189,13 @@ services:
       retries: 10
 
   ai-engine:
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5050/readyz', timeout=4)"]
+      interval: 15s
+      timeout: 6s
+      retries: 6
+      start_period: 45s
     depends_on:
       game-redis:
         condition: service_healthy
@@ -174,30 +228,48 @@ services:
       - my-network
 
   chess-web-ui:
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 6s
+      retries: 6
+      start_period: 45s
     build:
       context: ./chess-web-ui
       dockerfile: Dockerfile
     expose:
       - "3000"
     depends_on:
-      - gateway-api
+      gateway-api: {condition: service_healthy}
     networks:
       - my-network
 
   web-proxy:
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
+      interval: 15s
+      timeout: 6s
+      retries: 6
+      start_period: 45s
     image: nginx:1.28-alpine
     ports:
       - "${CHESS_HTTP_PORT:-3000}:80"
     volumes:
       - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
-      - chess-web-ui
-      - gateway-api
-      - ai-engine
+      chess-web-ui: {condition: service_healthy}
+      gateway-api: {condition: service_healthy}
+      ai-engine: {condition: service_healthy}
     networks:
       - my-network
 
   payment-be:
+    restart: unless-stopped
+    volumes:
+      - payment_data:/payments
+    healthcheck: *java-health
     build:
       context: ./payment-be
       additional_contexts:
@@ -205,6 +277,9 @@ services:
         shared-common: ./common
       dockerfile: Dockerfile
     environment:
+      SERVER_PORT: 8085
+      PAYMENT_DB: jdbc:h2:file:/payments/subscriptions
+      STRIPE_PREMIUM_PRICE_ID: ${STRIPE_PREMIUM_PRICE_ID:-}
       USERS_SERVICE_BASE_URL: http://users-be:8081
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
@@ -214,6 +289,8 @@ services:
       - my-network
 
   gateway-api:
+    restart: unless-stopped
+    healthcheck: *java-health
     secrets: [progress_key]
     build:
       context: ./gateway-api
@@ -224,11 +301,16 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
-      - users-be
-      - game-be
-      - stats-be
-      - payment-be
+      users-be: {condition: service_healthy}
+      game-be: {condition: service_healthy}
+      stats-be: {condition: service_healthy}
+      payment-be: {condition: service_healthy}
+      matchmaking-be: {condition: service_healthy}
+      ai-engine: {condition: service_healthy}
     environment:
+      SERVER_PORT: 8080
+      SPRING_RABBITMQ_USERNAME: ${RABBITMQ_DEFAULT_USER}
+      SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_DEFAULT_PASS}
       SERVER_FORWARD_HEADERS_STRATEGY: framework
       USERS_SERVICE_BASE_URL: http://users-be:8081
       STATS_SERVICE_BASE_URL: http://stats-be:8082
@@ -242,6 +324,8 @@ services:
       - my-network
 
   db_users:
+    restart: unless-stopped
+    healthcheck: *db-health
     image: mysql:8.0.4
     container_name: db_users
     platform: linux/amd64
@@ -256,6 +340,8 @@ services:
       - my-network
 
   db_game:
+    restart: unless-stopped
+    healthcheck: *db-health
     image: mysql:8.0.4
     container_name: db_game
     platform: linux/amd64
@@ -270,6 +356,8 @@ services:
       - my-network
 
   db_stats:
+    restart: unless-stopped
+    healthcheck: *db-health
     image: mysql:8.0.4
     container_name: db_stats
     platform: linux/amd64

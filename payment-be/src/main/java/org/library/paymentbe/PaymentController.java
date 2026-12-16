@@ -17,12 +17,14 @@ import java.util.UUID;
 class PaymentController {
     private static final Logger log = LoggerFactory.getLogger(PaymentController.class);
     private final StripeCheckout checkout;
+    private final PremiumStore store;
     private final String webhookSecret;
 
     private final org.library.common.security.AccountAccess access;
 
-    PaymentController(org.library.common.security.AccountAccess access, StripeCheckout checkout, @Value("${stripe.webhook.secret:}") String webhookSecret) {
+    PaymentController(org.library.common.security.AccountAccess access, StripeCheckout checkout, PremiumStore store, @Value("${stripe.webhook.secret:}") String webhookSecret) {
         this.access = access;
+        this.store = store;
         this.checkout = checkout;
         this.webhookSecret = webhookSecret;
     }
@@ -34,7 +36,7 @@ class PaymentController {
 
     @GetMapping("/api/payments/status")
     Map<String, Object> status() {
-        return Map.of("mode", "test", "configured", configured());
+        return Map.of("mode", "test", "configured", configured(), "premiumConfigured", premiumReady());
     }
 
     private boolean configured() {
@@ -52,6 +54,48 @@ class PaymentController {
         }
     }
 
+    private boolean premiumReady() {
+        return checkout.premiumReady() && webhookSecret.startsWith("whsec_") && webhookSecret.length() > 6;
+    }
+
+    @GetMapping("/api/payments/me")
+    PremiumStore.Plan plan() throws java.sql.SQLException {
+        return store.plan(access.current().uuid());
+    }
+
+    @GetMapping("/api/payments/themes")
+    ResponseEntity<?> themes() throws java.sql.SQLException {
+        if (!plan().premium()) return ResponseEntity.status(403).build();
+        return ResponseEntity.ok(Map.of(
+                "Amethyst", Map.of("light","#ede4fa", "dark","#86699f"),
+                "Midnight", Map.of("light","#b5ccdc", "dark","#354967")));
+    }
+
+    @PostMapping("/api/payments/subscribe")
+    ResponseEntity<?> subscribe() throws java.sql.SQLException {
+        if (!premiumReady()) return ResponseEntity.status(503).build();
+        String account = access.current().uuid();
+        var attempt = store.reserve(account);
+        if (attempt == null) return ResponseEntity.status(409).build();
+        try {
+            return ResponseEntity.ok(checkout.subscribe(account,attempt));
+        } catch (StripeException ex) {
+            return ResponseEntity.status(502).build();
+        }
+    }
+
+    @PostMapping("/api/payments/portal")
+    ResponseEntity<?> portal() throws java.sql.SQLException {
+        if (!premiumReady()) return ResponseEntity.status(503).build();
+        var customer = store.customer(access.current().uuid());
+        if (customer == null) return ResponseEntity.notFound().build();
+        try {
+            return ResponseEntity.ok(Map.of("url",checkout.portal(customer)));
+        } catch (StripeException ex) {
+            return ResponseEntity.status(502).build();
+        }
+    }
+
     @PostMapping("/api/payments/webhook")
     ResponseEntity<Void> webhook(@RequestHeader("Stripe-Signature") String signature, @RequestBody byte[] body) {
         if (!webhookSecret.startsWith("whsec_") || webhookSecret.length() <= 6) {
@@ -63,10 +107,18 @@ class PaymentController {
                     || !Boolean.FALSE.equals(event.getLivemode())) {
                 return ResponseEntity.badRequest().build();
             }
-            // Test integration only. No account changes or fulfillment on redirects or duplicate events.
+            if (event.getType().startsWith("customer.subscription.")) {
+                if (!premiumReady()) return ResponseEntity.status(503).build();
+                var id = new com.fasterxml.jackson.databind.ObjectMapper().readTree(body).at("/data/object/id").asText();
+                if (!id.matches("sub_[a-zA-Z0-9]+")) return ResponseEntity.badRequest().build();
+                store.process(event.getId(),id,checkout);
+            }
             log.info("Stripe test event {} ({})", event.getId(), event.getType());
             return ResponseEntity.noContent().build();
-        } catch (SignatureVerificationException | RuntimeException ex) {
+        } catch (StripeException | java.sql.SQLException ex) {
+            if (ex instanceof SignatureVerificationException) return ResponseEntity.badRequest().build();
+            return ResponseEntity.status(503).build();
+        } catch (java.io.IOException | RuntimeException ex) {
             return ResponseEntity.badRequest().build();
         }
     }

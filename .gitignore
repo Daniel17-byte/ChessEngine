@@ -105,3 +105,6 @@ ai-engine/cutechess_runs/
 /.progress-key
 
 /ai-engine/outputs/progress/
+
+!payment-be/src/test/resources/application.properties
+/payment-be/data/

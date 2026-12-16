@@ -37,6 +37,7 @@ export default function ProfilePage() {
             <Layout>
                 <div className={styles.container}>
                     <h1 className={styles.title}>👤 Profile</h1>
+                    <Link href="/premium" style={{color:"#f1da9c",marginRight:18}}>✦ Premium</Link>
                     <Link href="/progress" style={{color:"#bfdf91"}}>Clasament Glicko-2 · Progres și prieteni →</Link>
 
                     <div className={styles.profileCard}>
