@@ -38,11 +38,12 @@ export const setPlayerColor = async (color: "white" | "black", context?: GameReq
     }
 };
 
-export const getBoard = async (context?: GameRequestContext): Promise<{
+export const getBoard = async (context?: GameRequestContext, onMissing?: () => void): Promise<{
     moves?: MoveEntry[];
     last_move?: string | null;
     board: string;
     turn: "white" | "black";
+    ai_pending?: boolean;
     is_check: boolean;
     is_checkmate: boolean;
     is_stalemate: boolean;
@@ -50,6 +51,7 @@ export const getBoard = async (context?: GameRequestContext): Promise<{
 } | null> => {
     try {
         const res = await fetch(withMatchIdQuery("get_board", context));
+        if (res.status === 404) onMissing?.();
         if (!res.ok) return null;
         return await res.json();
     } catch {

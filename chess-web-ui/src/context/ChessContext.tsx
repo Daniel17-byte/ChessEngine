@@ -1,5 +1,6 @@
 "use client";
 
+import { watchGame } from "../api/gameUpdates";
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from "react";
 import { getBoard, makeMove, requestAiReply, resetBoard, undoMove, MoveEntry } from "../api/chessApi";
 import { recordWin, recordLoss, recordDraw } from "../api/statsApi";
@@ -87,6 +88,7 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     const resultHandled = useRef(false);
     const requestInFlight = useRef(false);
+    const revision = useRef(0);
 
     const getUserId = (): string | null => {
         try {
@@ -137,6 +139,7 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const move = from + to + (promotion || "");
         const playerId = getPlayerIdentity().playerId;
 
+        revision.current++;
         requestInFlight.current = true;
 
         setError(null);
@@ -199,6 +202,7 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     const undoPlayerMove = async () => {
         if (gameType !== GameType.AI || requestInFlight.current || isGameOver) return;
+        revision.current++;
         requestInFlight.current = true;
         setIsLoading(true);
         setError(null);
@@ -219,6 +223,7 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     const resetGame = async () => {
         if (requestInFlight.current) return;
+        revision.current++;
         requestInFlight.current = true;
         setError(null);
         setIsLoading(true);
@@ -236,11 +241,12 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             setIsGameOver(false);
             setGameResult(null);
             setMoves([]);
-        setMoveCount(0);
+            setMoveCount(0);
             setIsCheck(false);
             setIsCheckmate(false);
             setIsStalemate(false);
             setGameStarted(false);
+            sessionStorage.removeItem("activeGame");
             setPvpMatchId(null);
             setOpponentId(null);
         } catch (err) {
@@ -259,18 +265,46 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
         let stopped = false;
         let syncing = false;
+        let queued = false;
+        let retry: number | undefined;
+        const matchId = gameType === GameType.PVP ? pvpMatchId : aiMatchId;
 
         const syncBoard = async () => {
-            if (syncing || requestInFlight.current) return;
+            if (stopped) return;
+            if (syncing) { queued = true; return; }
+            if (requestInFlight.current) {
+                window.clearTimeout(retry);
+                retry = window.setTimeout(syncBoard, 300);
+                return;
+            }
             syncing = true;
-            const boardState = await getBoard({ matchId: gameType === GameType.PVP ? pvpMatchId : aiMatchId });
+            const startedAt = revision.current;
+            let boardState = await getBoard({ matchId }, () => {
+                if (stopped || startedAt !== revision.current) return;
+                setGameStarted(false);
+                setError("Partida nu mai este disponibilă.");
+                sessionStorage.removeItem("activeGame");
+            });
+            if (!stopped && startedAt === revision.current && boardState?.ai_pending && gameType === GameType.AI) {
+                const reply = await requestAiReply({ matchId, playerId: getPlayerIdentity().playerId });
+                if (!stopped && !reply.error) boardState = await getBoard({ matchId });
+            }
             syncing = false;
-            if (stopped || requestInFlight.current) return;
+            if (queued && !stopped) {
+                queued = false;
+                void syncBoard();
+            }
+            if (stopped || requestInFlight.current || startedAt !== revision.current) return;
             setConnectionLost(!boardState);
             if (!boardState) return;
 
+            if (boardState.moves?.some(m => m.quality?.category === "pending")) {
+                window.clearTimeout(retry);
+                retry = window.setTimeout(syncBoard, 1200);
+            }
             setFen(boardState.board ?? "");
             setMoves(boardState.moves || []);
+            setMoveCount(boardState.moves?.filter(m => m.color === playerColor).length ?? 0);
             setIsCheck(boardState.is_check || false);
             setIsCheckmate(boardState.is_checkmate || false);
             setIsStalemate(boardState.is_stalemate || false);
@@ -286,15 +320,13 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         };
 
         void syncBoard();
-        const interval = window.setInterval(() => {
-            void syncBoard();
-        }, 1200);
-
+        const unsubscribe = watchGame(String(matchId ?? "default"), syncBoard);
         return () => {
             stopped = true;
-            window.clearInterval(interval);
+            if (retry !== undefined) window.clearTimeout(retry);
+            unsubscribe();
         };
-    }, [gameType, gameStarted, determineResult, pvpMatchId, aiMatchId]);
+    }, [gameType, gameStarted, determineResult, pvpMatchId, aiMatchId, playerColor]);
 
     const dismissGameResult = () => {
         setGameResult(null);
@@ -329,7 +361,30 @@ export const ChessProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setIsCheckmate(false);
         setIsStalemate(false);
         setGameStarted(true);
+        if (multiplayerOptions?.aiMatchId || multiplayerOptions?.matchId != null) {
+            sessionStorage.setItem("activeGame", JSON.stringify({
+                owner: getPlayerIdentity().playerId, type: newGameType, color: newPlayerColor,
+                opponent: newAiOpponent, options: multiplayerOptions
+            }));
+        }
     };
+
+    useEffect(() => {
+        try {
+            const saved = JSON.parse(sessionStorage.getItem("activeGame") || "null");
+            if (saved && saved.owner === getPlayerIdentity().playerId &&
+                (saved.type === GameType.AI ? saved.options.aiMatchId : saved.options.matchId)) {
+                setGameSettings(saved.type, saved.color, saved.opponent, saved.options);
+                setConnectionLost(true);
+            }
+        } catch {
+            sessionStorage.removeItem("activeGame");
+        }
+    }, []);
+
+    useEffect(() => {
+        if (isGameOver) sessionStorage.removeItem("activeGame");
+    }, [isGameOver]);
 
     return (
         <ChessContext.Provider value={{

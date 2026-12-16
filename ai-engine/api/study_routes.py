@@ -74,7 +74,7 @@ def board_view(board):
     return {'board':board.fen(),'moves':moves,'result':result, 'finished':result != '*'}
 
 
-def register_study_routes(app, current_sessions, session_lock):
+def register_study_routes(app, current_sessions, session_lock, notify=lambda _: None):
     puzzles={}; broadcasts={}; lock=threading.RLock()
 
     def clean():
@@ -160,11 +160,13 @@ def register_study_routes(app, current_sessions, session_lock):
                 with lock:
                     if state['stop']: break
                     state['board'].push(move)
+                notify(identifier)
                 time.sleep(.35)
             with lock:state['status']='finished' if played_result(state['board']) != '*' else 'stopped'
         except Exception as exc:
             with lock:broadcasts[identifier].update(status='error',error=str(exc))
         finally:
+            notify(identifier)
             for engine in engines:
                 try:engine.quit()
                 except Exception:pass

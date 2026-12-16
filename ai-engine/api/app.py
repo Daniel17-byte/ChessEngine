@@ -11,7 +11,9 @@ from runtime.training_runs import RunStore, datasets, now
 from pathlib import Path
 from flask import Flask, request, jsonify, session
 from flask_cors import CORS
-from flask_socketio import SocketIO, emit, join_room
+from flask_socketio import SocketIO, emit, join_room, rooms, leave_room
+from redis.exceptions import RedisError
+from runtime.game_store import GameStore, key
 from core.game import Game
 import chess
 from core.chess_ai import ChessAI
@@ -85,6 +87,26 @@ def resolve_match_id(data=None):
     return DEFAULT_SESSION_ID
 
 
+
+game_store = GameStore()
+match_locks = [threading.RLock() for _ in range(256)]
+
+
+@socketio.on("subscribe", namespace="/games")
+def subscribe_game(identifier):
+    if not isinstance(identifier, str) or not 0 < len(identifier) <= 256:
+        return False
+    for room in rooms():
+        if room != request.sid:
+            leave_room(room)
+    join_room(key(identifier))
+    return True
+
+
+def notify_game(identifier):
+    socketio.emit("board_changed", {}, to=key(identifier), namespace="/games")
+
+
 def get_session(match_id, create_if_missing=False):
     global last_session_cleanup_ts
 
@@ -95,12 +117,17 @@ def get_session(match_id, create_if_missing=False):
             last_session_cleanup_ts = now
 
         session = game_sessions.get(match_id)
-        if not session and create_if_missing:
-            session = create_session()
-            game_sessions[match_id] = session
         if session:
             session["last_accessed"] = now
-        return session
+            return session
+
+    restored = game_store.load(match_id, create_session)
+    if restored is None and create_if_missing:
+        restored = create_session()
+    if restored is not None:
+        with session_lock:
+            return game_sessions.setdefault(match_id, restored)
+    return None
 
 
 def cleanup_expired_sessions(now=None):
@@ -180,11 +207,26 @@ def synchronized_game(handler):
     def wrapped(*args, **kwargs):
         data = request.get_json(silent=True) or {}
         match_id = resolve_match_id(data)
-        session = get_session(match_id, create_if_missing=(match_id == DEFAULT_SESSION_ID))
-        if session is None:
-            return handler(*args, **kwargs)
-        with session['move_lock']:
-            return handler(*args, **kwargs)
+        with match_locks[hash(match_id) % len(match_locks)]:
+            try:
+                state = get_session(match_id)
+                with state["move_lock"] if state else threading.RLock():
+                    response = app.make_response(handler(*args, **kwargs))
+                    if request.method == "POST" and response.status_code < 300:
+                        if handler.__name__ == "ai_reply" and not response.get_json().get("ai_move"):
+                            return response
+                        state = game_sessions.get(match_id)
+                        if state:
+                            if match_id != DEFAULT_SESSION_ID:
+                                game_store.save(match_id, state)
+                            notify_game(match_id)
+                    return response
+            except RedisError:
+                app.logger.exception("Game storage unavailable")
+                if match_id != DEFAULT_SESSION_ID:
+                    with session_lock:
+                        game_sessions.pop(match_id, None)
+                return jsonify(error="Game storage unavailable. Reconnect to verify the position."), 503
     return wrapped
 
 
@@ -264,6 +306,8 @@ def get_board():
 
     game = session['game']
     return jsonify({
+        'ai_pending': (session['game_type'] == 'ai' and
+                       game.board.turn != session['default_player_color'] and not game.is_game_over()),
         'matchId': match_id,
         'board': game.get_board_fen(), **game_history(game),
         'turn': 'white' if game.board.turn == chess.WHITE else 'black',
@@ -415,7 +459,7 @@ def ai_reply():
 
 
 from api.study_routes import register_study_routes
-register_study_routes(app, lambda: game_sessions, session_lock)
+register_study_routes(app, lambda: game_sessions, session_lock, notify_game)
 
 
 @app.route('/api/game/reset', methods=['POST'])
@@ -441,6 +485,7 @@ def reset():
     })
 
 @app.route('/api/game/models', methods=['GET', 'POST'])
+@synchronized_game
 def game_models():
     data = request.get_json(silent=True) or {} if request.method == 'POST' else {}
     if not isinstance(data, dict):
@@ -475,6 +520,7 @@ def game_models():
                        strategy=bot.default_strategy if bot else None)
 
 @app.route('/api/game/start_new_game', methods=['POST'])
+@synchronized_game
 def start_new_game():
     """Start a new game with specified settings."""
     data = request.get_json(silent=True) or {}

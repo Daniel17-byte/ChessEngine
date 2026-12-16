@@ -39,7 +39,7 @@ test('guests keep the same identity even with corrupt or null saved login', () =
     }
 });
 
-function provider(api) {
+function provider(api, saved = null) {
     const slots = [];
     let index = 0;
     let effects = [];
@@ -61,13 +61,15 @@ function provider(api) {
     };
     const module = load('src/context/ChessContext.tsx', {
         react,
+        '../api/gameUpdates': { watchGame: () => () => {} },
         '../api/chessApi': { setPlayerColor: async () => true, ...api },
         '../api/statsApi': {},
         '../utils/playerIdentity': { getPlayerIdentity: () => ({ playerId: 'uuid' }) },
-    }, { window: { setInterval: () => 1, clearInterval() {} }, sessionStorage: { getItem: () => null }, localStorage: { getItem: () => null } });
+    }, { window: { setInterval: () => 1, clearInterval() {} }, sessionStorage: { getItem: key => key === "activeGame" ? saved : null, setItem() {}, removeItem() {} }, localStorage: { getItem: () => null } });
     return {
         render() { index = 0; effects = []; module.ChessProvider({ children: null }); return value; },
         sync() { return effects[0](); },
+        restore() { effects[1](); },
     };
 }
 
@@ -175,4 +177,28 @@ test('accepted player move is visible while the separate AI reply is pending', a
     assert.equal(await pending,true);
     assert.equal(p.render().fen,'AI position');
     assert.equal(p.render().isLoading,false);
+});
+
+test('reload resumes the pending AI move only for the original player', async () => {
+    let calls = 0;
+    const saved = owner => JSON.stringify({ owner, type: 'ai', color: 'white', options: { aiMatchId: 'ai-one' } });
+    const other = provider({}, saved('different'));
+    other.render();
+    other.restore();
+    assert.equal(other.render().gameStarted, false);
+    const p = provider({
+        getBoard: async () => calls ? { board: 'answered' } : { board: 'pending', ai_pending: true },
+        requestAiReply: async ({matchId}) => {
+            assert.equal(matchId, 'ai-one');
+            calls++;
+            return {};
+        },
+    }, saved('uuid'));
+    p.render();
+    p.restore();
+    assert.equal(p.render().gameStarted, true);
+    p.sync();
+    await new Promise(setImmediate);
+    assert.equal(p.render().fen, 'answered');
+    assert.equal(calls, 1);
 });

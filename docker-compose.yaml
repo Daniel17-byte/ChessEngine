@@ -4,6 +4,7 @@ networks:
     driver: bridge
 
 volumes:
+  chess_games:
   db_users_data:
   db_stats_data:
   db_game_data:
@@ -125,7 +126,22 @@ services:
     networks:
       - my-network
 
+  game-redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - chess_games:/data
+    networks: [my-network]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   ai-engine:
+    depends_on:
+      game-redis:
+        condition: service_healthy
     build:
       context: ./ai-engine
       dockerfile: Dockerfile
@@ -133,6 +149,7 @@ services:
     secrets:
       - chess_admin_token
     environment:
+      CHESS_REDIS_URL: redis://game-redis:6379/0
       CHESS_TRUST_PROXY: "1"
       CHESS_ADMIN_TOKEN_FILE: /run/secrets/chess_admin_token
       CHESS_ADMIN_ORIGINS: ${CHESS_ADMIN_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}

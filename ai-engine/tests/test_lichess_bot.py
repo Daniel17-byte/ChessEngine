@@ -219,3 +219,11 @@ def test_partial_mate_proof_never_overrides_model():
     with patch('search.mate_search.time.monotonic', side_effect=[1, 3]):
         assert forced_mate(board, depth=5, deadline=2) is None
     assert board.fen() == before and not board.move_stack
+
+
+def test_bullet_clock():
+    runner = auto_runner()
+    runner.clock = '1+0'
+    runner.auto_step()
+    runner.api.request.assert_any_call('/api/challenge/otherbot', post=True,
+        data={'rated':'true','clock.limit':60,'clock.increment':0,'color':'random','variant':'standard'})

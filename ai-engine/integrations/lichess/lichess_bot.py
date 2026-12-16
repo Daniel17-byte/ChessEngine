@@ -1,4 +1,11 @@
 """Lichess BOT bridge: Clock-aware MCTS or neural minimax."""
+from pathlib import Path
+
+# Direct script launches only put integrations/lichess on the import path.
+if __name__ == "__main__" and not __package__:
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 from config import paths as layout
 import argparse
 import json
@@ -7,7 +14,6 @@ import threading
 import time
 import random
 from urllib.parse import urlencode, quote
-from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 import chess
@@ -118,11 +124,15 @@ def challenge_allowed(challenge, allow_rated=False):
     return challenge.get('variant', {}).get('key') == 'standard'
 
 
+CLOCKS = {"1+0": (60, 0, "bullet"), "3+2": (180, 2, "blitz")}
+
+
 class Runner:
-    def __init__(self, api, bot, account_id, allow_rated=False, auto_challenge=False, strategy='mcts', simulations=4000, depth=DEFAULT_DEPTH):
+    def __init__(self, api, bot, account_id, allow_rated=False, auto_challenge=False, strategy='mcts', simulations=4000, depth=DEFAULT_DEPTH, clock=None):
         self.api, self.bot, self.account_id = api, bot, account_id
         self.allow_rated = allow_rated or auto_challenge
         self.auto_challenge = auto_challenge
+        self.clock = clock
         self.strategy = strategy
         self.simulations = simulations
         self.depth = depth
@@ -228,6 +238,9 @@ class Runner:
             with self.lock:
                 busy = bool(self.active) or (self.pending is not None and time.monotonic() < self.pending_until)
                 accept = not busy and challenge_allowed(challenge, self.allow_rated)
+                if self.clock:
+                    control = challenge.get("timeControl") or {}
+                    accept = accept and (control.get("limit"), control.get("increment")) == CLOCKS[self.clock][:2]
                 if accept:
                     self.pending = challenge['id']
                     self.pending_until = time.monotonic() + 25
@@ -272,7 +285,8 @@ class Runner:
             self.pending = None
 
         account = self.api.request('/api/account')
-        rating = account.get('perfs', {}).get('blitz', {}).get('rating', 1500)
+        limit, increment, speed = CLOCKS[self.clock or "3+2"]
+        rating = account.get('perfs', {}).get(speed, {}).get('rating', 1500)
         candidates = []
         for user in self.api.stream('/api/bot/online'):
             identifier = user.get('id', user.get('username', '')).lower()
@@ -280,7 +294,7 @@ class Runner:
                 continue
             if now - self.recent_opponents.get(identifier, -3600) < 1200:
                 continue
-            strength = user.get('perfs', {}).get('blitz', {}).get('rating', 1500)
+            strength = user.get('perfs', {}).get(speed, {}).get('rating', 1500)
             candidates.append((abs(strength - rating), identifier))
 
         if not candidates:
@@ -296,14 +310,14 @@ class Runner:
             self.pending_until = now + 25
 
         self.recent_opponents[opponent] = now
-        LOG.info('Challenging %s: rated standard 3+2 (Blitz)', opponent)
+        LOG.info('Challenging %s: rated standard %s (%s)', opponent, self.clock or '3+2', speed)
         response = self.api.request(
             '/api/challenge/' + quote(opponent, safe=''),
             post=True,
             data={
                 'rated': 'true',
-                'clock.limit': 180,
-                'clock.increment': 2,
+                'clock.limit': limit,
+                'clock.increment': increment,
                 'color': 'random',
                 'variant': 'standard',
             },
@@ -368,7 +382,8 @@ def main():
     parser.add_argument('--book-moves', type=int, choices=range(1,21), default=8, help='Full moves in book')
     parser.add_argument('--threads', type=int, default=8, help='PyTorch CPU threads')
     parser.add_argument('--allow-rated', action='store_true', help='Also accept rated challenges')
-    parser.add_argument('--auto-challenge', action='store_true', help='Automatically challenge online BOTs to rated Blitz (3+2)')
+    parser.add_argument('--clock', choices=CLOCKS, help='Restrict incoming and outgoing challenges to this clock')
+    parser.add_argument('--auto-challenge', action='store_true', help='Automatically challenge online BOTs to rated games (default 3+2)')
     parser.add_argument('--check', action='store_true', help='Check account/model without accepting or playing games')
     args = parser.parse_args()
     if args.depth < 1:
@@ -418,9 +433,10 @@ def main():
         strategy=args.strategy,
         simulations=args.simulations,
         depth=args.depth,
+        clock=args.clock,
     )
     LOG.info(
-        'Online. Accepting standard %s challenges (all time controls | auto-challenge: %s).',
+        'Online. Accepting standard %s challenges (%s | auto-challenge: %s).',
         'casual/rated' if runner.allow_rated else 'casual',
         'ON' if args.auto_challenge else 'OFF',
     )
