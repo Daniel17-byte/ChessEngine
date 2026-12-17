@@ -53,12 +53,14 @@ class API:
                     yield json.loads(line)
 
 
-def policy_move(bot, board, depth=DEFAULT_DEPTH, deadline=None, extend=False):
+def policy_move(bot, board, depth=DEFAULT_DEPTH, deadline=None, extend=False, soft_deadline=None):
     options = {'extend_search': True} if extend else {}
+    if soft_deadline is not None:
+        options['soft_deadline'] = soft_deadline
     return bot.get_best_move_from_model(board, top_n=3, depth=depth, deadline=deadline, **options)
 
 
-def choose_move(bot, board, strategy='mcts', simulations=4000, *, deadline=None, depth=DEFAULT_DEPTH, extend=False):
+def choose_move(bot, board, strategy='mcts', simulations=4000, *, deadline=None, depth=DEFAULT_DEPTH, extend=False, soft_deadline=None):
     if strategy not in ('model', 'mcts', 'hybrid') or (strategy != 'model' and simulations < 1):
         raise ValueError('Expected model, hybrid or mcts with positive simulations')
     bot.is_white = board.turn
@@ -79,10 +81,10 @@ def choose_move(bot, board, strategy='mcts', simulations=4000, *, deadline=None,
             cutoff = None if remaining is None else now + remaining * .25
             shortlist = bot.mcts.shortlist(board, min(simulations, HYBRID_CAP), 3, deadline=cutoff)
         move = bot.get_best_move_from_model(board, top_n=3, depth=depth, deadline=deadline,
-                                            extend_search=extend, shortlist=shortlist)
+                                            extend_search=extend, shortlist=shortlist, soft_deadline=soft_deadline)
         mate = bot.last_mate
     elif strategy == 'model':
-        move = policy_move(bot, board, depth, deadline, extend)
+        move = policy_move(bot, board, depth, deadline, extend, soft_deadline)
         mate = bot.last_mate
     else:
         move = bot.mcts.search(board, simulations=simulations, add_noise=False,
@@ -124,6 +126,16 @@ def search_plan(state, color, depth, simulations, *, previous_extra=0):
     # Taper the extra time as the clocks converge, keeping a network reserve.
     budget = min(usable / 5, base * factor, base + 6, base + lead / 8)
     return budget, depth + extra, int(simulations * factor)
+
+
+def clock_limits(state, color, depth, simulations, strategy, previous_extra=0):
+    """Normal and maximum seconds, with a network reserve even on unstable roots."""
+    base, target, cap = search_plan(state, color, depth, simulations, previous_extra=previous_extra)
+    if base is None or strategy == 'mcts' or depth <= 1 or base < .35:
+        return None, base, depth if depth == 1 and strategy != 'mcts' else target, cap
+    remaining = state['wtime' if color else 'btime'] / 1000
+    maximum = min((remaining - .5) / 5, base * 1.35, base + 3)
+    return base, maximum, target, cap
 
 
 def search_budget(state, color):
@@ -175,7 +187,8 @@ class Ponder:
             if self.board.is_game_over() or time.monotonic() >= self.until:
                 return
             move = choose_move(bot, self.board, self.runner.strategy, self.simulations,
-                               deadline=self.until, depth=self.depth)
+                               deadline=self.until, depth=self.depth,
+                               soft_deadline=self.until if self.depth > 1 else None)
             if self.cancel.is_set() or move not in self.board.legal_moves:
                 return
             if bot.last_book_move or (self.runner.strategy == 'mcts' and bot.mcts.last_mate) or (
@@ -211,7 +224,10 @@ class Ponder:
                 live.mcts._store(key, value)
         if self.runner.strategy == 'hybrid' and not (bot.last_book_move or bot.last_mate):
             complete = complete and bot.mcts.last_simulations >= min(simulations, HYBRID_CAP)
-        if complete and depth <= self.depth and (self.runner.strategy != 'mcts' or simulations <= self.simulations):
+        reached = self.depth
+        if self.runner.strategy != 'mcts':
+            reached = depth if bot.last_book_move or bot.last_mate else bot.last_depth
+        if complete and depth <= reached and (self.runner.strategy != 'mcts' or simulations <= self.simulations):
             live.board, live.is_white = board, board.turn
             live.mcts.reset_tree()
             return move
@@ -276,18 +292,21 @@ class Runner:
                         moves = state.get('moves', '')
                         if board.turn != color or board.is_game_over() or submitted == moves:
                             continue
-                        budget, depth, simulations = search_plan(
-                            state, color, self.depth, self.simulations, previous_extra=previous_extra)
+                        normal, budget, depth, simulations = clock_limits(
+                            state, color, self.depth, self.simulations, self.strategy, previous_extra)
                         previous_extra = depth - self.depth
                         deadline = None if budget is None else started + budget
                         with self.inference_lock:
-                            move = ponder.consume(board, depth, simulations) if ponder else None
+                            # Reuse shallow hits as cached evaluations when there is time to go deeper.
+                            required = depth + 2 if normal is not None and normal > self.ponder_seconds else depth
+                            move = ponder.consume(board, required, simulations) if ponder else None
                             ponder = None
                             if move is not None:
                                 mode = f'{self.strategy} ponder hit'
                             else:
                                 move = choose_move(self.bot, board, self.strategy, simulations,
-                                                   deadline=deadline, depth=depth, extend=previous_extra > 0)
+                                                   deadline=deadline, depth=depth, extend=previous_extra > 0,
+                                                   soft_deadline=None if normal is None else started + normal)
                                 if self.bot.last_book_move is not None:
                                     name, count = self.bot.opening_config
                                     mode = f'book {name} move={board.fullmove_number}/{count}'
@@ -299,6 +318,8 @@ class Runner:
                                     root_n, reply_n = self.bot.last_widths
                                     mode = (f'{self.strategy} depth={self.bot.last_depth}/{self.bot.last_target} base={self.depth} '
                                             f'root_n={root_n} reply_cap={reply_n}')
+                                    if normal is not None:
+                                        mode += f' normal={normal:.3f}s extensions={self.bot.last_search.get("time_extensions", 0)}'
                                 if self.strategy == 'hybrid' and self.bot.last_book_move is None:
                                     mode += f' mcts={self.bot.mcts.last_simulations}/{min(simulations, HYBRID_CAP)}'
                         LOG.info('%s clocks (ms): white=%s black=%s', game_id, state.get('wtime'), state.get('btime'))
@@ -498,11 +519,11 @@ def main():
     parser.add_argument('--token-file', type=Path, default=layout.SECRETS / 'token_lichess.txt')
     parser.add_argument('--model-path', type=Path, default=layout.PRODUCTION / DEFAULT_MODEL)
     parser.add_argument('--strategy', choices=['model', 'mcts', 'hybrid'], default='mcts')
-    parser.add_argument('--ponder', action='store_true', help='Predict one opponent reply and search while waiting')
+    parser.add_argument('--ponder', action=argparse.BooleanOptionalAction, help='Predict one opponent reply and search while waiting')
     parser.add_argument('--ponder-seconds', type=float, default=5., help='Maximum background seconds per reply')
     parser.add_argument('--simulations', type=int, default=4000, help='Base MCTS simulations (default 4000, up to 2x with clock advantage)')
     parser.add_argument('--depth', type=int, default=DEFAULT_DEPTH,
-                        help='Base depth in plies for model and mate search (up to 4 extra with clock advantage, plus 2 opportunistic model plies)')
+                        help='Base depth in plies for model and mate search (adaptive model search up to 16 plies, depth 1 stays fixed)')
     parser.add_argument('--opening', choices=OPTIONS, default='auto', help='Preferred line, auto or off')
     parser.add_argument('--book-moves', type=int, choices=range(1,21), default=8, help='Full moves in book')
     parser.add_argument('--threads', type=int, default=8, help='PyTorch CPU threads')
@@ -511,6 +532,8 @@ def main():
     parser.add_argument('--auto-challenge', action='store_true', help='Automatically challenge online BOTs to rated games (default 3+2)')
     parser.add_argument('--check', action='store_true', help='Check account/model without accepting or playing games')
     args = parser.parse_args()
+    if args.ponder is None:
+        args.ponder = args.strategy in ('model', 'hybrid') and args.depth > 1
     if not math.isfinite(args.ponder_seconds) or args.ponder_seconds <= 0:
         parser.error('--ponder-seconds must be finite and positive')
     if args.depth < 1:

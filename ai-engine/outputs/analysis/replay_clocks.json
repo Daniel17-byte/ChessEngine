@@ -1,0 +1,1065 @@
+{
+  "model": "miguelV2_best.pth",
+  "conversion": "1",
+  "settings": {
+    "pgn": "/Users/daniellungu/Desktop/ChessEngine/ChessEngine/ai-engine/evaluation/benchmarks/mistakes.json",
+    "output": "outputs/analysis/replay_clocks.json",
+    "depth": 5,
+    "clocks": "../lichess_MiguelV2_BOT_2026-12-17 (1).pgn",
+    "seconds": 0.7,
+    "judge_depth": 16
+  },
+  "cases": [
+    {
+      "game": "7yb6QmdJ",
+      "ply": 34,
+      "original": "c6b4",
+      "reference": "f6h5",
+      "clocks": {
+        "wtime": 51000,
+        "btime": 52000,
+        "winc": 0,
+        "binc": 0
+      },
+      "normal": 1.4714285714285715,
+      "maximum": 1.9864285714285717,
+      "chosen": "g4h3",
+      "scores": {
+        "f6h5": "+269",
+        "g4h3": "+260",
+        "c6b4": "-58"
+      },
+      "ms": 1547,
+      "depth": 8,
+      "stats": {
+        "nodes": 1197,
+        "extra_candidates": 2,
+        "qnodes": 124,
+        "cutoffs": 348,
+        "order_hits": 317,
+        "reductions": 27,
+        "scouts": 40,
+        "check_extensions": 9,
+        "null_probes": 25,
+        "null_cutoffs": 14,
+        "swings": 0,
+        "close_calls": 4,
+        "time_extensions": 4,
+        "lmr_research": 3,
+        "hits": 15
+      }
+    },
+    {
+      "game": "W7RBtJH0",
+      "ply": 125,
+      "original": "c4e4",
+      "reference": "g2g3",
+      "clocks": {
+        "wtime": 21000,
+        "btime": 10000,
+        "winc": 0,
+        "binc": 0
+      },
+      "normal": 0.5857142857142857,
+      "maximum": 0.7907142857142858,
+      "chosen": "g2g3",
+      "scores": {
+        "g2g3": "+310",
+        "c4e4": "+3"
+      },
+      "ms": 753,
+      "depth": 6,
+      "stats": {
+        "nodes": 779,
+        "extra_candidates": 3,
+        "qnodes": 65,
+        "cutoffs": 234,
+        "order_hits": 186,
+        "swings": 0,
+        "close_calls": 2,
+        "time_extensions": 3,
+        "reductions": 14,
+        "scouts": 27,
+        "lmr_research": 2,
+        "null_probes": 3,
+        "check_extensions": 1,
+        "null_cutoffs": 1,
+        "hits": 7,
+        "finish_checks": 1
+      }
+    },
+    {
+      "game": "yb1mO2AA",
+      "ply": 17,
+      "original": "c3b5",
+      "reference": "b3c4",
+      "clocks": {
+        "wtime": 57000,
+        "btime": 55000,
+        "winc": 0,
+        "binc": 0
+      },
+      "normal": 1.6142857142857143,
+      "maximum": 2.1792857142857143,
+      "chosen": "b3c4",
+      "scores": {
+        "b3c4": "+259",
+        "c3b5": "+67"
+      },
+      "ms": 1701,
+      "depth": 8,
+      "stats": {
+        "nodes": 1581,
+        "extra_candidates": 1,
+        "qnodes": 187,
+        "cutoffs": 530,
+        "order_hits": 396,
+        "swings": 0,
+        "close_calls": 3,
+        "time_extensions": 5,
+        "reductions": 20,
+        "scouts": 37,
+        "pvs_research": 5,
+        "hits": 62,
+        "check_extensions": 8,
+        "null_probes": 32,
+        "lmr_research": 4,
+        "null_cutoffs": 3
+      }
+    },
+    {
+      "game": "p0qK1H1Y",
+      "ply": 33,
+      "original": "e5c4",
+      "reference": "h5f7",
+      "clocks": {
+        "wtime": 55000,
+        "btime": 50000,
+        "winc": 0,
+        "binc": 0
+      },
+      "normal": 1.5571428571428572,
+      "maximum": 2.1021428571428573,
+      "chosen": "h5f7",
+      "scores": {
+        "h5f7": "+462",
+        "e5c4": "-158"
+      },
+      "ms": 2054,
+      "depth": 7,
+      "stats": {
+        "nodes": 1852,
+        "extra_candidates": 3,
+        "qnodes": 170,
+        "cutoffs": 577,
+        "order_hits": 484,
+        "check_extensions": 7,
+        "swings": 4,
+        "close_calls": 2,
+        "time_extensions": 5,
+        "scouts": 78,
+        "retries": 5,
+        "hits": 220,
+        "reductions": 30,
+        "null_probes": 54,
+        "null_cutoffs": 31,
+        "pvs_research": 9,
+        "lmr_research": 2
+      }
+    },
+    {
+      "game": "bcIw50Mh",
+      "ply": 40,
+      "original": "f8f4",
+      "reference": "h5c5",
+      "clocks": {
+        "wtime": 40000,
+        "btime": 49000,
+        "winc": 0,
+        "binc": 0
+      },
+      "normal": 1.3857142857142857,
+      "maximum": 1.8707142857142858,
+      "chosen": "h5e5",
+      "scores": {
+        "h5c5": "+339",
+        "h5e5": "+297",
+        "f8f4": "+7"
+      },
+      "ms": 1820,
+      "depth": 7,
+      "stats": {
+        "nodes": 1706,
+        "extra_candidates": 6,
+        "qnodes": 374,
+        "cutoffs": 550,
+        "order_hits": 449,
+        "check_extensions": 19,
+        "swings": 1,
+        "close_calls": 3,
+        "time_extensions": 4,
+        "scouts": 54,
+        "reductions": 19,
+        "lmr_research": 1,
+        "pvs_research": 1,
+        "hits": 13,
+        "null_probes": 35,
+        "null_cutoffs": 16
+      }
+    },
+    {
+      "game": "3lodPelA",
+      "ply": 66,
+      "original": "d3e4",
+      "reference": "d3b1",
+      "clocks": {
+        "wtime": 26000,
+        "btime": 46000,
+        "winc": 0,
+        "binc": 0
+      },
+      "normal": 1.3,
+      "maximum": 1.7550000000000001,
+      "chosen": "d3b1",
+      "scores": {
+        "d3b1": "+279",
+        "d3e4": "+17"
+      },
+      "ms": 1416,
+      "depth": 8,
+      "stats": {
+        "nodes": 1448,
+        "extra_candidates": 3,
+        "qnodes": 149,
+        "cutoffs": 459,
+        "order_hits": 395,
+        "check_extensions": 14,
+        "scouts": 50,
+        "reductions": 32,
+        "hits": 39,
+        "null_probes": 32,
+        "null_cutoffs": 20,
+        "swings": 0,
+        "close_calls": 4,
+        "time_extensions": 4,
+        "pvs_research": 2
+      }
+    },
+    {
+      "game": "AmZSRFBk",
+      "ply": 100,
+      "original": "c5b6",
+      "reference": "d8d3",
+      "clocks": {
+        "wtime": 22000,
+        "btime": 42000,
+        "winc": 0,
+        "binc": 0
+      },
+      "normal": 1.1857142857142857,
+      "maximum": 1.6007142857142858,
+      "chosen": "d8d3",
+      "scores": {
+        "d8d3": "+365",
+        "c5b6": "0"
+      },
+      "ms": 1549,
+      "depth": 6,
+      "stats": {
+        "nodes": 1568,
+        "extra_candidates": 5,
+        "qnodes": 347,
+        "cutoffs": 476,
+        "order_hits": 374,
+        "swings": 4,
+        "close_calls": 1,
+        "time_extensions": 4,
+        "check_extensions": 7,
+        "reductions": 24,
+        "lmr_research": 1,
+        "scouts": 53,
+        "retries": 4,
+        "hits": 161,
+        "null_probes": 27,
+        "pvs_research": 3,
+        "null_cutoffs": 10
+      }
+    },
+    {
+      "game": "GpqlsYSx",
+      "ply": 87,
+      "original": "h5h6",
+      "reference": "b7g7",
+      "clocks": {
+        "wtime": 29000,
+        "btime": 18000,
+        "winc": 0,
+        "binc": 0
+      },
+      "normal": 0.8142857142857143,
+      "maximum": 1.0992857142857144,
+      "chosen": "g5g6",
+      "scores": {
+        "g5g6": "+327",
+        "b7g7": "+297",
+        "h5h6": "0"
+      },
+      "ms": 1047,
+      "depth": 7,
+      "stats": {
+        "nodes": 1154,
+        "extra_candidates": 0,
+        "qnodes": 176,
+        "cutoffs": 364,
+        "order_hits": 323,
+        "check_extensions": 33,
+        "swings": 0,
+        "close_calls": 3,
+        "time_extensions": 4,
+        "reductions": 33,
+        "scouts": 39,
+        "null_probes": 8,
+        "hits": 48,
+        "pvs_research": 4,
+        "lmr_research": 5,
+        "null_cutoffs": 1
+      }
+    },
+    {
+      "game": "xTlwSHXG",
+      "ply": 159,
+      "original": "g7g6",
+      "reference": "g5h7",
+      "clocks": {
+        "wtime": 133000,
+        "btime": 116000,
+        "winc": 2000,
+        "binc": 2000
+      },
+      "normal": 5.285714285714286,
+      "maximum": 7.135714285714286,
+      "chosen": "g5h7",
+      "scores": {
+        "g5h7": "+427",
+        "g7g6": "+27"
+      },
+      "ms": 84,
+      "depth": 0,
+      "stats": {}
+    },
+    {
+      "game": "xxFMxUQr",
+      "ply": 81,
+      "original": "b8b7",
+      "reference": "g3h4",
+      "clocks": {
+        "wtime": 203000,
+        "btime": 176000,
+        "winc": 2000,
+        "binc": 2000
+      },
+      "normal": 7.285714285714286,
+      "maximum": 9.835714285714285,
+      "chosen": "b8b7",
+      "scores": {
+        "g3h4": "+289",
+        "b8b7": "+13"
+      },
+      "ms": 9783,
+      "depth": 9,
+      "stats": {
+        "nodes": 11627,
+        "extra_candidates": 0,
+        "qnodes": 2936,
+        "cutoffs": 3706,
+        "order_hits": 2866,
+        "scouts": 147,
+        "hits": 499,
+        "reductions": 122,
+        "lmr_research": 6,
+        "pvs_research": 9,
+        "null_probes": 192,
+        "null_cutoffs": 114,
+        "swings": 0,
+        "close_calls": 5,
+        "time_extensions": 5,
+        "check_extensions": 18,
+        "null_rejected": 2
+      }
+    },
+    {
+      "game": "Vfrs1F9k",
+      "ply": 71,
+      "original": "g5g6",
+      "reference": "h1h4",
+      "clocks": {
+        "wtime": 119000,
+        "btime": 61000,
+        "winc": 2000,
+        "binc": 2000
+      },
+      "normal": 8.794285714285715,
+      "maximum": 11.794285714285715,
+      "chosen": "a6d3",
+      "scores": {
+        "h1h4": "+239",
+        "g5g6": "-224",
+        "a6d3": "-262"
+      },
+      "ms": 11741,
+      "depth": 9,
+      "stats": {
+        "nodes": 11059,
+        "extra_candidates": 0,
+        "qnodes": 2544,
+        "cutoffs": 3334,
+        "order_hits": 2365,
+        "swings": 0,
+        "close_calls": 7,
+        "time_extensions": 7,
+        "reductions": 295,
+        "scouts": 187,
+        "pvs_research": 28,
+        "hits": 642,
+        "lmr_research": 56,
+        "null_probes": 206,
+        "null_rejected": 8,
+        "check_extensions": 35,
+        "null_cutoffs": 53
+      }
+    },
+    {
+      "game": "dztn2nNN",
+      "ply": 45,
+      "original": "b5b8",
+      "reference": "a1d1",
+      "clocks": {
+        "wtime": 200000,
+        "btime": 208000,
+        "winc": 2000,
+        "binc": 2000
+      },
+      "normal": 7.2,
+      "maximum": 9.72,
+      "chosen": "h2h4",
+      "scores": {
+        "a1d1": "+510",
+        "h2h4": "+488",
+        "b5b8": "0"
+      },
+      "ms": 9667,
+      "depth": 8,
+      "stats": {
+        "nodes": 7904,
+        "extra_candidates": 4,
+        "cutoffs": 2379,
+        "qnodes": 1158,
+        "order_hits": 1344,
+        "check_extensions": 109,
+        "hits": 387,
+        "swings": 0,
+        "close_calls": 6,
+        "time_extensions": 6,
+        "reductions": 98,
+        "lmr_research": 16,
+        "scouts": 185,
+        "pvs_research": 30,
+        "null_probes": 55,
+        "null_cutoffs": 40
+      }
+    },
+    {
+      "game": "fDadXWHr",
+      "ply": 48,
+      "original": "f8g7",
+      "reference": "c3c2",
+      "clocks": {
+        "wtime": 161000,
+        "btime": 204000,
+        "winc": 2000,
+        "binc": 2000
+      },
+      "normal": 10.971428571428572,
+      "maximum": 13.971428571428572,
+      "chosen": "c3c2",
+      "scores": {
+        "c3c2": "+445",
+        "f8g7": "#-7"
+      },
+      "ms": 13918,
+      "depth": 11,
+      "stats": {
+        "nodes": 16331,
+        "extra_candidates": 8,
+        "cutoffs": 5259,
+        "qnodes": 2798,
+        "check_extensions": 227,
+        "order_hits": 4479,
+        "scouts": 190,
+        "reductions": 139,
+        "null_probes": 263,
+        "null_cutoffs": 168,
+        "hits": 330,
+        "swings": 0,
+        "close_calls": 7,
+        "time_extensions": 7,
+        "lmr_research": 16,
+        "pvs_research": 16
+      }
+    },
+    {
+      "game": "mvzdVpHH",
+      "ply": 53,
+      "original": "e4e5",
+      "reference": "d5c6",
+      "clocks": {
+        "wtime": 204000,
+        "btime": 77000,
+        "winc": 2000,
+        "binc": 2000
+      },
+      "normal": 13.165714285714285,
+      "maximum": 16.165714285714287,
+      "chosen": "d5c6",
+      "scores": {
+        "d5c6": "+594",
+        "e4e5": "0"
+      },
+      "ms": 12447,
+      "depth": 10,
+      "stats": {
+        "nodes": 10110,
+        "extra_candidates": 2,
+        "qnodes": 1532,
+        "cutoffs": 3242,
+        "order_hits": 2393,
+        "check_extensions": 70,
+        "swings": 0,
+        "close_calls": 8,
+        "time_extensions": 8,
+        "reductions": 191,
+        "scouts": 160,
+        "null_probes": 115,
+        "null_cutoffs": 50,
+        "pvs_research": 15,
+        "hits": 251,
+        "lmr_research": 10,
+        "null_rejected": 1
+      }
+    },
+    {
+      "game": "dkqUq8Sm",
+      "ply": 74,
+      "original": "g8g5",
+      "reference": "f2f4",
+      "clocks": {
+        "wtime": 119000,
+        "btime": 216000,
+        "winc": 2000,
+        "binc": 2000
+      },
+      "normal": 13.657142857142858,
+      "maximum": 16.65714285714286,
+      "chosen": "g8h8",
+      "scores": {
+        "f2f4": "+714",
+        "g8h8": "+662",
+        "g8g5": "-378"
+      },
+      "ms": 16607,
+      "depth": 15,
+      "stats": {
+        "nodes": 29565,
+        "extra_candidates": 4,
+        "cutoffs": 10943,
+        "qnodes": 3928,
+        "check_extensions": 252,
+        "order_hits": 11372,
+        "swings": 6,
+        "close_calls": 10,
+        "time_extensions": 13,
+        "retries": 5,
+        "hits": 885,
+        "scouts": 261,
+        "reductions": 142,
+        "pvs_research": 13,
+        "null_probes": 644,
+        "null_cutoffs": 339,
+        "finish_checks": 1
+      }
+    },
+    {
+      "game": "B7nGcqys",
+      "ply": 111,
+      "original": "c7b7",
+      "reference": "e7e8q",
+      "clocks": {
+        "wtime": 7000,
+        "btime": 2000,
+        "winc": 0,
+        "binc": 0
+      },
+      "normal": null,
+      "maximum": 0.18571428571428572,
+      "chosen": "e7e8r",
+      "scores": {
+        "e7e8q": "+513",
+        "e7e8r": "+492",
+        "c7b7": "0"
+      },
+      "ms": 140,
+      "depth": 2,
+      "stats": {
+        "nodes": 49,
+        "qnodes": 29,
+        "cutoffs": 6,
+        "hits": 3,
+        "order_hits": 3,
+        "check_extensions": 3,
+        "finish_checks": 1
+      }
+    },
+    {
+      "game": "GOHFzPZY",
+      "ply": 80,
+      "original": "h8e8",
+      "reference": "h8h2",
+      "clocks": {
+        "wtime": 78000,
+        "btime": 194000,
+        "winc": 2000,
+        "binc": 2000
+      },
+      "normal": 12.651428571428571,
+      "maximum": 15.651428571428571,
+      "chosen": "f3h2",
+      "scores": {
+        "h8h2": "+576",
+        "f3h2": "+531",
+        "h8e8": "0"
+      },
+      "ms": 14360,
+      "depth": 10,
+      "stats": {
+        "nodes": 14333,
+        "extra_candidates": 3,
+        "cutoffs": 4566,
+        "qnodes": 2031,
+        "order_hits": 3294,
+        "check_extensions": 300,
+        "swings": 0,
+        "close_calls": 8,
+        "time_extensions": 8,
+        "scouts": 241,
+        "reductions": 261,
+        "pvs_research": 39,
+        "hits": 760,
+        "lmr_research": 41,
+        "null_probes": 41,
+        "null_cutoffs": 21
+      }
+    },
+    {
+      "game": "YmabKcSC",
+      "ply": 59,
+      "original": "e7f6",
+      "reference": "g1g2",
+      "clocks": {
+        "wtime": 202000,
+        "btime": 100000,
+        "winc": 2000,
+        "binc": 2000
+      },
+      "normal": 13.062857142857142,
+      "maximum": 16.06285714285714,
+      "chosen": "h6g5",
+      "scores": {
+        "g1g2": "+399",
+        "h6g5": "+174",
+        "e7f6": "0"
+      },
+      "ms": 14499,
+      "depth": 11,
+      "stats": {
+        "nodes": 14191,
+        "extra_candidates": 0,
+        "cutoffs": 4865,
+        "qnodes": 1736,
+        "order_hits": 3661,
+        "check_extensions": 74,
+        "swings": 0,
+        "close_calls": 7,
+        "time_extensions": 8,
+        "scouts": 225,
+        "pvs_research": 34,
+        "hits": 714,
+        "reductions": 208,
+        "null_probes": 282,
+        "null_cutoffs": 133,
+        "lmr_research": 30,
+        "null_rejected": 9
+      }
+    },
+    {
+      "game": "XnyAYlDE",
+      "ply": 66,
+      "original": "d6g3",
+      "reference": "f8b8",
+      "clocks": {
+        "wtime": 87000,
+        "btime": 232000,
+        "winc": 2000,
+        "binc": 2000
+      },
+      "normal": 14.114285714285714,
+      "maximum": 17.114285714285714,
+      "chosen": "d6g3",
+      "scores": {
+        "f8b8": "+183",
+        "d6g3": "0"
+      },
+      "ms": 16021,
+      "depth": 11,
+      "stats": {
+        "nodes": 14078,
+        "extra_candidates": 2,
+        "qnodes": 2720,
+        "cutoffs": 4790,
+        "order_hits": 3370,
+        "check_extensions": 148,
+        "swings": 2,
+        "close_calls": 6,
+        "time_extensions": 8,
+        "scouts": 171,
+        "reductions": 181,
+        "lmr_research": 15,
+        "null_probes": 325,
+        "hits": 619,
+        "retries": 1,
+        "pvs_research": 16,
+        "null_rejected": 3,
+        "null_cutoffs": 147
+      }
+    },
+    {
+      "game": "NbaDUGcZ",
+      "ply": 100,
+      "original": "g3f3",
+      "reference": "f8g7",
+      "clocks": {
+        "wtime": 15000,
+        "btime": 53000,
+        "winc": 0,
+        "binc": 0
+      },
+      "normal": 2.25,
+      "maximum": 3.0375,
+      "chosen": "f8g7",
+      "scores": {
+        "f8g7": "#+2",
+        "g3f3": "+1098"
+      },
+      "ms": 0,
+      "depth": 0,
+      "stats": {}
+    },
+    {
+      "game": "NbaDUGcZ",
+      "ply": 104,
+      "original": "f8d6",
+      "reference": "e4f6",
+      "clocks": {
+        "wtime": 14000,
+        "btime": 52000,
+        "winc": 0,
+        "binc": 0
+      },
+      "normal": 2.2071428571428573,
+      "maximum": 2.9796428571428577,
+      "chosen": "e4f6",
+      "scores": {
+        "e4f6": "#+6",
+        "f8d6": "0"
+      },
+      "ms": 110,
+      "depth": 0,
+      "stats": {}
+    },
+    {
+      "game": "BeXbg4yn",
+      "ply": 13,
+      "original": "g2g3",
+      "reference": "d1f3",
+      "clocks": {
+        "wtime": 59000,
+        "btime": 51000,
+        "winc": 0,
+        "binc": 0
+      },
+      "normal": 1.6714285714285715,
+      "maximum": 2.2564285714285717,
+      "chosen": "d1f3",
+      "scores": {
+        "d1f3": "+405",
+        "g2g3": "-184"
+      },
+      "ms": 2206,
+      "depth": 7,
+      "stats": {
+        "nodes": 2023,
+        "extra_candidates": 4,
+        "qnodes": 280,
+        "cutoffs": 608,
+        "order_hits": 491,
+        "hits": 124,
+        "swings": 0,
+        "close_calls": 5,
+        "time_extensions": 5,
+        "check_extensions": 12,
+        "scouts": 56,
+        "pvs_research": 11,
+        "null_probes": 32,
+        "reductions": 30,
+        "null_cutoffs": 9,
+        "lmr_research": 6
+      }
+    },
+    {
+      "game": "c8oOUMSY",
+      "ply": 143,
+      "original": "g6f4",
+      "reference": "g5f6",
+      "clocks": {
+        "wtime": 48000,
+        "btime": 7000,
+        "winc": 0,
+        "binc": 0
+      },
+      "normal": 2.0357142857142856,
+      "maximum": 2.748214285714286,
+      "chosen": "g6e7",
+      "scores": {
+        "g5f6": "#+6",
+        "g6e7": "#+9",
+        "g6f4": "0"
+      },
+      "ms": 301,
+      "depth": 0,
+      "stats": {}
+    },
+    {
+      "game": "zkqTKRYg",
+      "ply": 23,
+      "original": "b5a4",
+      "reference": "c4c5",
+      "clocks": {
+        "wtime": 128000,
+        "btime": 79000,
+        "winc": 1000,
+        "binc": 1000
+      },
+      "normal": 6.5892857142857135,
+      "maximum": 8.895535714285714,
+      "chosen": "c4c5",
+      "scores": {
+        "c4c5": "+274",
+        "b5a4": "-96"
+      },
+      "ms": 8844,
+      "depth": 10,
+      "stats": {
+        "nodes": 10661,
+        "extra_candidates": 0,
+        "cutoffs": 3585,
+        "qnodes": 739,
+        "order_hits": 2984,
+        "reductions": 85,
+        "scouts": 164,
+        "null_probes": 219,
+        "null_cutoffs": 138,
+        "swings": 0,
+        "close_calls": 6,
+        "time_extensions": 6,
+        "hits": 560,
+        "pvs_research": 26,
+        "lmr_research": 7,
+        "check_extensions": 3
+      }
+    },
+    {
+      "game": "5dl32QfO",
+      "ply": 104,
+      "original": "f5f4",
+      "reference": "f5e4",
+      "clocks": {
+        "wtime": 20000,
+        "btime": 52000,
+        "winc": 0,
+        "binc": 0
+      },
+      "normal": 2.2071428571428573,
+      "maximum": 2.9796428571428577,
+      "chosen": "g4e5",
+      "scores": {
+        "g4e5": "+496",
+        "f5e4": "+481",
+        "f5f4": "0"
+      },
+      "ms": 2929,
+      "depth": 7,
+      "stats": {
+        "nodes": 2792,
+        "extra_candidates": 6,
+        "qnodes": 280,
+        "cutoffs": 854,
+        "order_hits": 692,
+        "check_extensions": 39,
+        "swings": 0,
+        "close_calls": 5,
+        "time_extensions": 5,
+        "reductions": 55,
+        "scouts": 77,
+        "pvs_research": 12,
+        "hits": 165,
+        "table_hits": 27,
+        "lmr_research": 5
+      }
+    },
+    {
+      "game": "UPA8Eggl",
+      "ply": 87,
+      "original": "b8b1",
+      "reference": "b8h8",
+      "clocks": {
+        "wtime": 53000,
+        "btime": 26000,
+        "winc": 0,
+        "binc": 0
+      },
+      "normal": 2.25,
+      "maximum": 3.0375,
+      "chosen": "b8h8",
+      "scores": {
+        "b8h8": "#+5",
+        "b8b1": "0"
+      },
+      "ms": 279,
+      "depth": 0,
+      "stats": {}
+    },
+    {
+      "game": "JLb7oKv5",
+      "ply": 101,
+      "original": "b5b6",
+      "reference": "e2b2",
+      "clocks": {
+        "wtime": 51000,
+        "btime": 23000,
+        "winc": 0,
+        "binc": 0
+      },
+      "normal": 2.164285714285714,
+      "maximum": 2.9217857142857144,
+      "chosen": "e2f2",
+      "scores": {
+        "e2b2": "+578",
+        "e2f2": "+541",
+        "b5b6": "0"
+      },
+      "ms": 2869,
+      "depth": 6,
+      "stats": {
+        "nodes": 2259,
+        "extra_candidates": 4,
+        "cutoffs": 662,
+        "qnodes": 328,
+        "order_hits": 414,
+        "check_extensions": 37,
+        "swings": 0,
+        "close_calls": 4,
+        "time_extensions": 4,
+        "reductions": 27,
+        "lmr_research": 9,
+        "scouts": 63,
+        "hits": 147,
+        "pvs_research": 15
+      }
+    },
+    {
+      "game": "J8EOYCPE",
+      "ply": 94,
+      "original": "h2a2",
+      "reference": "c8d7",
+      "clocks": {
+        "wtime": 21000,
+        "btime": 53000,
+        "winc": 0,
+        "binc": 0
+      },
+      "normal": 2.25,
+      "maximum": 3.0375,
+      "chosen": "c8d7",
+      "scores": {
+        "c8d7": "+299",
+        "h2a2": "-388"
+      },
+      "ms": 2666,
+      "depth": 8,
+      "stats": {
+        "nodes": 2465,
+        "extra_candidates": 6,
+        "qnodes": 282,
+        "cutoffs": 791,
+        "order_hits": 558,
+        "swings": 0,
+        "close_calls": 5,
+        "time_extensions": 5,
+        "scouts": 70,
+        "reductions": 50,
+        "lmr_research": 2,
+        "check_extensions": 13,
+        "hits": 114,
+        "pvs_research": 5,
+        "null_probes": 29,
+        "null_cutoffs": 5
+      }
+    },
+    {
+      "game": "71UPsfY9",
+      "ply": 82,
+      "original": "d8e8",
+      "reference": "d8c8",
+      "clocks": {
+        "wtime": 26000,
+        "btime": 53000,
+        "winc": 0,
+        "binc": 0
+      },
+      "normal": 2.25,
+      "maximum": 3.0375,
+      "chosen": "d8c8",
+      "scores": {
+        "d8c8": "+767",
+        "d8e8": "0"
+      },
+      "ms": 2984,
+      "depth": 7,
+      "stats": {
+        "nodes": 2989,
+        "extra_candidates": 3,
+        "cutoffs": 938,
+        "order_hits": 673,
+        "qnodes": 104,
+        "check_extensions": 11,
+        "swings": 0,
+        "close_calls": 5,
+        "time_extensions": 5,
+        "scouts": 77,
+        "reductions": 42,
+        "pvs_research": 8,
+        "hits": 136,
+        "lmr_research": 7
+      }
+    }
+  ]
+}

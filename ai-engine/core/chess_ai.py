@@ -328,7 +328,7 @@ class ChessAI:
         return self._get_legal_and_top_model_moves(board, prediction, top_n, cache={})
 
     def get_best_move_from_model(self, board: chess.Board, top_n: int = 5, depth: int | None = None,
-                                 *, deadline=None, extend_search=False, shortlist=None) -> Optional[chess.Move]:
+                                 *, deadline=None, extend_search=False, shortlist=None, soft_deadline=None) -> Optional[chess.Move]:
         """Check all legal mating lines before narrowing to neural candidates.
 
         By default use direct inference with a three-ply mate check. Explicit
@@ -378,7 +378,9 @@ class ChessAI:
 
         root_turn = board.turn
         lead = material(board, root_turn)
-        stop = None if deadline is None else deadline - .055
+        timed = deadline is not None and soft_deadline is not None
+        normal_stop = min(deadline, soft_deadline) - .055 if timed else None
+        stop = normal_stop if timed else (None if deadline is None else deadline - .055)
         converting = improve and lead >= 2
         cycle = improve and board.halfmove_clock >= 3 and (
             board.is_repetition(2) or board.can_claim_threefold_repetition())
@@ -471,16 +473,22 @@ class ChessAI:
         # Only commit a fully searched root. A timeout keeps the previous move.
         best_move = top_moves[0]
         limit = depth + 2 if extend_search and deadline is not None else depth
+        if timed:
+            limit = max(depth, 16)
         iterations = range(2, limit + 1) if deadline is not None else (depth,)
         last_cost = 0.0
         for target in iterations:
             started = time.monotonic() if deadline is not None else 0.0
             if target > depth:
                 # Avoid spending the lead on an iteration unlikely to finish.
-                if deadline - started < max(.15, 1.5 * last_cost + .055):
+                if timed:
+                    if stop - started < max(.025, .85 * last_cost):
+                        break
+                elif deadline - started < max(.15, 1.5 * last_cost + .055):
                     break
                 self.last_target = target
             try:
+                before = previous
                 previous, candidate = search.iteration(target, previous)
             except TimeoutError:
                 if deadline is None or (search.cancel_event is not None and search.cancel_event.is_set()):
@@ -489,6 +497,15 @@ class ChessAI:
             if deadline is not None:
                 last_cost = time.monotonic() - started
             if candidate is not None:
+                if timed and target >= 3:
+                    swing = before is not None and abs(previous - before) >= .22
+                    close = any(m != candidate and v >= previous - .055
+                                for m, v in search.root_scores.items())
+                    if swing or close or candidate != best_move:
+                        search.stats['swings'] += int(swing)
+                        search.stats['close_calls'] += int(close)
+                        search.stats['time_extensions'] += 1
+                        stop = search.deadline = deadline - .055
                 best_move = candidate
                 self.last_depth = target
                 self.last_widths = (min(widths[0], len(legal_moves)), widths[1])

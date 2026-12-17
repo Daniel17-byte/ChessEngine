@@ -41,3 +41,29 @@ CHESS_INFERENCE_DEVICE=cpu venv/bin/python -m evaluation.benchmarks.run_suite \
 ```
 
 Varianta off păstrează cele patru optimizări Alpha-Beta active. Opțiunea implicită all compară în continuare cele patru optimizări inițiale, cu aceeași configurație tactică pentru ambele variante. Pentru dezactivarea extensiei în joc setează CHESS_TACTICAL=0 la pornire.
+
+## Rejucarea pozițiilor cu ceasurile Lichess
+
+Din ai-engine, pentru cele 29 de decizii din mistakes.json, folosește exportul cu
+anotări [%clk]. Pozițiile se potrivesc după ID, istoric, FEN și mutarea jucată.
+
+```bash
+CHESS_INFERENCE_DEVICE=cpu venv/bin/python -m evaluation.benchmarks.replay_mistakes \
+  --clocks '../lichess_MiguelV2_BOT_2026-12-17 (1).pgn' \
+  --depth 5 --output outputs/analysis/replay_clocks.json
+```
+
+Fiecare ceas este ultima valoare raportată înaintea mutării analizate, inclusiv
+incrementul acordat anterior. Rezoluția depinde de export. Câmpurile wtime și
+btime sunt în milisecunde, normal și maximum în secunde. Cu --clocks, bugetul
+dinamic înlocuiește --seconds. Motorul folosește strategia model cu două fire
+PyTorch, fără carte, calcul în fundal sau trafic de rețea. Stockfish evaluează
+după alegerea mutării. Acest set măsoară decizii individuale, fără a estima Elo.
+
+În clientul Lichess, strategiile model și hybrid cu adâncime peste 1 calculează
+implicit până la 5 secunde pe timpul adversarului. Folosește --no-ponder pentru
+dezactivare sau --ponder-seconds pentru ajustare. Parametrul --depth indică
+adâncimea de bază. La ceas suficient, căutarea poate continua până la 16
+semimutări sau până la adâncimea cerută dacă este mai mare. O schimbare a
+mutării preferate, un salt al evaluării sau un candidat apropiat pot crește
+bugetul normal cu cel mult 35% și cel mult 3 secunde în total.

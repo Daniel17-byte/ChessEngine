@@ -116,3 +116,50 @@ def test_spare_time_extends_only_when_enabled():
             assert move in board.legal_moves
             assert bot.last_depth == bot.last_target == target
             assert not board.move_stack
+
+
+def test_clock_limits_equal_clocks_and_reserve():
+    from integrations.lichess.lichess_bot import clock_limits
+    state = dict(wtime=180000, btime=180000, winc=2000, binc=2000)
+    normal, maximum, depth, _ = clock_limits(state, False, 5, 4000, 'model')
+    assert 6 < normal < maximum < 10 and depth == 5
+    assert clock_limits(state, True, 5, 4000, 'mcts')[0] is None
+    state['btime'] = 1000
+    assert clock_limits(state, False, 5, 4000, 'model')[:2] == (None, .1)
+    assert clock_limits(state, True, 1, 4000, 'model')[2] == 1
+
+
+@pytest.mark.parametrize('gap,swing,extended', [(.01, 0, True), (.4, .3, True), (.4, 0, False)])
+def test_clock_extends_for_close_scores_or_swings(gap, swing, extended):
+    board = chess.Board()
+    bot = ChessAI.__new__(ChessAI)
+    bot._predict_policy = Mock(return_value=None)
+    moves = list(board.legal_moves)
+    bot._get_legal_and_top_model_moves = lambda *_: (moves, moves[:2])
+    def iteration(search, depth, previous):
+        value = swing if depth >= 3 else 0
+        search.root_scores = {moves[0]: value, moves[1]: value-gap}
+        if depth == 4:
+            assert search.deadline == pytest.approx((5 if extended else 3)-.055)
+            raise TimeoutError
+        return value, moves[0]
+    with patch('core.chess_ai.time.monotonic', return_value=0), patch('core.chess_ai.Search.iteration', iteration):
+        assert bot.get_best_move_from_model(board, top_n=2, depth=3,
+            deadline=5, soft_deadline=3) == moves[0]
+    assert bot.last_depth == 3 and not board.move_stack
+
+
+def test_replay_uses_pre_move_clocks(tmp_path):
+    from evaluation.benchmarks.replay_mistakes import clock_states
+    pgn = tmp_path / 'clock.pgn'
+    pgn.write_text('''[GameId "sample"]
+[TimeControl "180+2"]
+
+1. e4 { [%clk 0:03:00] } e5 { [%clk 0:02:58] } 2. Nf3 { [%clk 0:02:51] } *
+''')
+    board = chess.Board()
+    board.push_san('e4')
+    board.push_san('e5')
+    state, plan = clock_states(pgn, [('sample', board, board.parse_san('Nf3'), None)], 5)['sample', 3]
+    assert state == dict(wtime=180000, btime=178000, winc=2000, binc=2000)
+    assert plan[0] < plan[1]

@@ -27,6 +27,7 @@ class Search:
         self.killers = {}
         self.history = Counter()
         self.stats = Counter()
+        self.root_scores = {}
 
     def key(self, ply):
         b = self.board
@@ -169,6 +170,9 @@ class Search:
                                             probe=probe, extended=extended)
             finally:
                 b.pop()
+            if ply == 0:
+                # Scout failures are upper bounds, sufficient to rule out distant rivals.
+                self.root_scores[move] = score
             if best is None or (score > value if maximizing else score < value):
                 value, best = score, move
             if maximizing:
@@ -188,6 +192,7 @@ class Search:
         return value, best
 
     def iteration(self, depth, previous):
+        self.root_scores.clear()
         if previous is not None and depth >= 4 and abs(previous) <= 1:
             low, high = previous - .22, previous + .22
             score, move = self.run(depth, low, high)
