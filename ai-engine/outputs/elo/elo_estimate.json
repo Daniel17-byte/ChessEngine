@@ -3,93 +3,23 @@
   "rating_scale": "Stockfish UCI_Elo targets",
   "engine": "Stockfish 17.1",
   "model_name": "Miguel V2",
-  "model_path": "miguelV2_best.pth",
+  "model_path": "models/production/miguelV2_best.pth",
   "strategy": "model",
   "threads": 8,
   "stockfish_threads": 1,
   "move_time": 0.1,
   "simulations": null,
   "c_puct": null,
-  "estimated_elo": 2530,
-  "games_per_level": 10,
+  "estimated_elo": 400,
+  "games_per_level": 1,
   "max_moves": 400,
   "results": {
-    "1320": {
-      "wins": 10,
-      "draws": 0,
-      "losses": 0,
-      "unfinished": 0,
-      "score_rate": 1.0
-    },
-    "1520": {
-      "wins": 9,
-      "draws": 1,
-      "losses": 0,
-      "unfinished": 0,
-      "score_rate": 0.95
-    },
-    "1720": {
-      "wins": 6,
-      "draws": 2,
-      "losses": 2,
-      "unfinished": 0,
-      "score_rate": 0.7
-    },
-    "1920": {
-      "wins": 7,
-      "draws": 3,
-      "losses": 0,
-      "unfinished": 0,
-      "score_rate": 0.85
-    },
-    "2120": {
-      "wins": 10,
-      "draws": 0,
-      "losses": 0,
-      "unfinished": 0,
-      "score_rate": 1.0
-    },
-    "2320": {
-      "wins": 7,
-      "draws": 3,
-      "losses": 0,
-      "unfinished": 0,
-      "score_rate": 0.85
-    },
-    "2520": {
-      "wins": 5,
-      "draws": 3,
-      "losses": 2,
-      "unfinished": 0,
-      "score_rate": 0.65
-    },
-    "2720": {
-      "wins": 0,
-      "draws": 4,
-      "losses": 6,
-      "unfinished": 0,
-      "score_rate": 0.2
-    },
-    "2920": {
-      "wins": 0,
-      "draws": 2,
-      "losses": 8,
-      "unfinished": 0,
-      "score_rate": 0.1
-    },
-    "3120": {
-      "wins": 0,
-      "draws": 3,
-      "losses": 7,
-      "unfinished": 0,
-      "score_rate": 0.15
-    },
     "3190": {
       "wins": 0,
-      "draws": 2,
-      "losses": 8,
+      "draws": 0,
+      "losses": 1,
       "unfinished": 0,
-      "score_rate": 0.1
+      "score_rate": 0.0
     }
   }
 }

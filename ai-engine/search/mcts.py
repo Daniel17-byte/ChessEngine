@@ -305,6 +305,8 @@ class MCTS:
     def _run_simulations(self, root: _Node, board: chess.Board, simulations: int, deadline=None):
         completed = 0
         while completed < simulations:
+            if getattr(self, "cancel_event", None) is not None and self.cancel_event.is_set():
+                raise TimeoutError
             if deadline is not None and time.monotonic() >= deadline:
                 break
             current_batch = min(self.batch_size, simulations - completed)
@@ -358,10 +360,10 @@ class MCTS:
 
         return completed
 
-    def shortlist(self, board, simulations, count):
+    def shortlist(self, board, simulations, count, deadline=None):
         """Rank the root without playing a move or committing to a subtree."""
         root = self._acquire_root(board, add_noise=False)
-        self.last_simulations = self._run_simulations(root, board, simulations)
+        self.last_simulations = self._run_simulations(root, board, simulations, deadline)
         ranked = sorted(root.children, key=lambda child: (child.visit_count, child.prior), reverse=True)
         return [child.move for child in ranked[:count]]
 
@@ -381,7 +383,10 @@ class MCTS:
             # Leave most of the clock budget for simulations.
             now = time.monotonic()
             cutoff = None if deadline is None else now + (deadline - now) * 0.25
-            self.last_mate = forced_mate(board, depth, cutoff)
+            cancel = getattr(self, "cancel_event", None)
+            self.last_mate = forced_mate(board, depth, cutoff, **({"cancel": cancel} if cancel else {}))
+            if cancel is not None and cancel.is_set():
+                raise TimeoutError
             if self.last_mate:
                 self.last_simulations = 0
                 self.reset_tree()

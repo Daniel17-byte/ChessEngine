@@ -8,6 +8,8 @@ if __name__ == "__main__" and not __package__:
 
 from config import paths as layout
 import argparse
+import copy
+import math
 import json
 import logging
 import threading
@@ -20,6 +22,8 @@ import chess
 from search.mate_search import DEFAULT_DEPTH
 from search.opening_book import OPTIONS, book_move
 from models.production_models import MODELS, DEFAULT_MODEL
+
+HYBRID_CAP = 96  # Same shortlist budget as local play.
 
 LOG = logging.getLogger('lichess-bot')
 
@@ -55,8 +59,8 @@ def policy_move(bot, board, depth=DEFAULT_DEPTH, deadline=None, extend=False):
 
 
 def choose_move(bot, board, strategy='mcts', simulations=4000, *, deadline=None, depth=DEFAULT_DEPTH, extend=False):
-    if strategy not in ('model', 'mcts') or (strategy == 'mcts' and simulations < 1):
-        raise ValueError('Expected model or mcts with positive simulations')
+    if strategy not in ('model', 'mcts', 'hybrid') or (strategy != 'model' and simulations < 1):
+        raise ValueError('Expected model, hybrid or mcts with positive simulations')
     bot.is_white = board.turn
     bot.board = board
     config = getattr(bot, 'opening_config', None)
@@ -64,7 +68,19 @@ def choose_move(bot, board, strategy='mcts', simulations=4000, *, deadline=None,
     if bot.last_book_move is not None:
         bot.mcts.reset_tree()
         return bot.last_book_move
-    if strategy == 'model':
+    if strategy == 'hybrid':
+        # Leave at least 75% of the budget for the neural alpha-beta search.
+        now = time.monotonic()
+        remaining = None if deadline is None else deadline - now
+        shortlist = None
+        bot.mcts.last_simulations = 0
+        if depth > 1 and (remaining is None or remaining >= .4):
+            cutoff = None if remaining is None else now + remaining * .25
+            shortlist = bot.mcts.shortlist(board, min(simulations, HYBRID_CAP), 3, deadline=cutoff)
+        move = bot.get_best_move_from_model(board, top_n=3, depth=depth, deadline=deadline,
+                                            extend_search=extend, shortlist=shortlist)
+        mate = bot.last_mate
+    elif strategy == 'model':
         move = policy_move(bot, board, depth, deadline, extend)
         mate = bot.last_mate
     else:
@@ -129,12 +145,87 @@ def challenge_allowed(challenge, allow_rated=False):
 CLOCKS = {"1+0": (60, 0, "bullet"), "3+2": (180, 2, "blitz")}
 
 
+class Ponder:
+    """One speculative line. Only the game-stream thread may submit a move."""
+    def __init__(self, runner, board, seconds, depth, simulations):
+        self.runner = runner
+        self.board = board.copy()
+        self.until = time.monotonic() + seconds
+        self.depth, self.simulations = depth, simulations
+        self.cancel = threading.Event()
+        self.done = threading.Event()
+        self.result = None
+
+    def run(self):
+        try:
+            # Share only read-only weights/mappings. Never advance the live tree.
+            bot = copy.copy(self.runner.bot)
+            bot.mcts = copy.copy(bot.mcts)
+            bot.mcts.reset_tree()
+            bot.mcts._cache = {}
+            bot._recent_predictions = {}
+            bot.cancel_event = bot.mcts.cancel_event = self.cancel
+            if self.cancel.is_set() or self.runner.stop.is_set():
+                return
+            reply = bot.select_move(self.board, 'pure_model')
+            if not reply or self.cancel.is_set() or self.runner.stop.is_set():
+                return
+            self.board.push(reply)
+            if self.board.is_game_over() or time.monotonic() >= self.until:
+                return
+            move = choose_move(bot, self.board, self.runner.strategy, self.simulations,
+                               deadline=self.until, depth=self.depth)
+            if self.cancel.is_set() or move not in self.board.legal_moves:
+                return
+            if bot.last_book_move or (self.runner.strategy == 'mcts' and bot.mcts.last_mate) or (
+                    self.runner.strategy != 'mcts' and bot.last_mate):
+                complete = True
+            elif self.runner.strategy == 'mcts':
+                complete = bot.mcts.last_simulations >= self.simulations
+            else:
+                complete = bot.last_depth >= self.depth
+            self.result = (move, complete, bot)
+            LOG.info("Ponder: expected=%s response=%s complete=%s", reply, move, complete)
+        except TimeoutError:
+            pass
+        except Exception:
+            LOG.exception('Ponder failed; using regular search')
+        finally:
+            self.done.set()
+
+    def consume(self, board, depth, simulations):
+        self.cancel.set()
+        if not self.done.is_set() or not self.result:
+            return None
+        if self.board.move_stack != board.move_stack or self.board.fen() != board.fen():
+            return None
+        move, complete, bot = self.result
+        if move not in board.legal_moves:
+            return None
+        live = self.runner.bot
+        live._recent_predictions = bot._recent_predictions
+        if self.runner.strategy != 'model':
+            # Import only immutable inference results, never a speculative subtree.
+            for key, value in bot.mcts._cache.items():
+                live.mcts._store(key, value)
+        if self.runner.strategy == 'hybrid' and not (bot.last_book_move or bot.last_mate):
+            complete = complete and bot.mcts.last_simulations >= min(simulations, HYBRID_CAP)
+        if complete and depth <= self.depth and (self.runner.strategy != 'mcts' or simulations <= self.simulations):
+            live.board, live.is_white = board, board.turn
+            live.mcts.reset_tree()
+            return move
+        return None
+
+
 class Runner:
-    def __init__(self, api, bot, account_id, allow_rated=False, auto_challenge=False, strategy='mcts', simulations=4000, depth=DEFAULT_DEPTH, clock=None):
+    def __init__(self, api, bot, account_id, allow_rated=False, auto_challenge=False, strategy='mcts', simulations=4000, depth=DEFAULT_DEPTH, clock=None, ponder_seconds=0):
         self.api, self.bot, self.account_id = api, bot, account_id
         self.allow_rated = allow_rated or auto_challenge
         self.auto_challenge = auto_challenge
         self.clock = clock
+        self.ponder_seconds = ponder_seconds
+        self.ponder_worker = None
+        self.current_ponder = None
         self.strategy = strategy
         self.simulations = simulations
         self.depth = depth
@@ -150,9 +241,13 @@ class Runner:
 
     def game(self, game_id):
         previous_extra = 0
+        ponder = None
         try:
             while not self.stop.is_set():
                 try:
+                    if ponder:
+                        ponder.cancel.set()
+                        ponder = None
                     color, initial_fen = None, 'startpos'
                     submitted = None
                     if hasattr(self.bot, 'mcts') and self.bot.mcts is not None:
@@ -184,37 +279,61 @@ class Runner:
                         previous_extra = depth - self.depth
                         deadline = None if budget is None else started + budget
                         with self.inference_lock:
-                            move = choose_move(self.bot, board, self.strategy, simulations,
-                                               deadline=deadline, depth=depth, extend=previous_extra > 0)
-                            if self.bot.last_book_move is not None:
-                                name, count = self.bot.opening_config
-                                mode = f'book {name} move={board.fullmove_number}/{count}'
-                            elif self.strategy == 'mcts':
-                                mode = f'mcts {self.bot.mcts.last_simulations}/{simulations}, mate target={depth}'
-                            elif self.bot.last_mate:
-                                mode = f'model mate in {self.bot.last_mate[1]}'
+                            move = ponder.consume(board, depth, simulations) if ponder else None
+                            ponder = None
+                            if move is not None:
+                                mode = f'{self.strategy} ponder hit'
                             else:
-                                root_n, reply_n = self.bot.last_widths
-                                mode = (f'model depth={self.bot.last_depth}/{self.bot.last_target} base={self.depth} '
-                                        f'root_n={root_n} reply_cap={reply_n}')
+                                move = choose_move(self.bot, board, self.strategy, simulations,
+                                                   deadline=deadline, depth=depth, extend=previous_extra > 0)
+                                if self.bot.last_book_move is not None:
+                                    name, count = self.bot.opening_config
+                                    mode = f'book {name} move={board.fullmove_number}/{count}'
+                                elif self.strategy == 'mcts':
+                                    mode = f'mcts {self.bot.mcts.last_simulations}/{simulations}, mate target={depth}'
+                                elif self.bot.last_mate:
+                                    mode = f'{self.strategy} mate in {self.bot.last_mate[1]}'
+                                else:
+                                    root_n, reply_n = self.bot.last_widths
+                                    mode = (f'{self.strategy} depth={self.bot.last_depth}/{self.bot.last_target} base={self.depth} '
+                                            f'root_n={root_n} reply_cap={reply_n}')
+                                if self.strategy == 'hybrid' and self.bot.last_book_move is None:
+                                    mode += f' mcts={self.bot.mcts.last_simulations}/{min(simulations, HYBRID_CAP)}'
                         LOG.info('%s clocks (ms): white=%s black=%s', game_id, state.get('wtime'), state.get('btime'))
                         elapsed = time.monotonic() - started
                         if move is None or move not in board.legal_moves:
                             raise ValueError('Model returned an illegal move')
                         self.api.request(f'/api/bot/game/{game_id}/move/{move.uci()}', post=True)
                         submitted = moves
+                        if (self.ponder_seconds and not self.stop.is_set() and
+                                (budget is None or budget - elapsed > -0.1) and
+                                state.get('wtime' if color else 'btime', 60000) > 5000):
+                            after = board.copy()
+                            after.push(move)
+                            with self.lock:
+                                if not after.is_game_over() and not (self.ponder_worker and self.ponder_worker.is_alive()):
+                                    ponder = Ponder(self, after, self.ponder_seconds, depth, simulations)
+                                    self.current_ponder = ponder
+                                    self.ponder_worker = threading.Thread(target=ponder.run, daemon=True, name='ponder')
+                                    self.ponder_worker.start()
                         LOG.info('%s: %s (%s, %.3fs, budget=%s)', game_id, move.uci(), mode,
                                  elapsed, 'none' if budget is None else f'{budget:.3f}s')
                 except HTTPError as exc:
+                    if ponder:
+                        ponder.cancel.set()
                     if exc.code in (401, 403, 404):
                         LOG.error('Game %s: HTTP %s; stopping stream', game_id, exc.code)
                         return
                     LOG.warning('Game %s: HTTP %s; reconnecting', game_id, exc.code)
                     self.stop.wait(60 if exc.code == 429 else 3)
                 except (URLError, OSError, ValueError):
+                    if ponder:
+                        ponder.cancel.set()
                     LOG.warning('Game %s: stream interrupted; reconnecting', game_id)
                     self.stop.wait(3)
         finally:
+            if ponder:
+                ponder.cancel.set()
             with self.lock:
                 self.active.discard(game_id)
 
@@ -227,7 +346,7 @@ class Runner:
                 if game_id in self.active:
                     return
                 self.active.add(game_id)
-            LOG.info('Following https://lichess.org', game_id)
+            LOG.info('Following https://lichess.org/%s', game_id)
             threading.Thread(target=self.game, args=(game_id,), daemon=True).start()
         elif kind in ('challengeCanceled', 'challengeDeclined'):
             with self.lock:
@@ -376,7 +495,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--token-file', type=Path, default=layout.SECRETS / 'token_lichess.txt')
     parser.add_argument('--model-path', type=Path, default=layout.PRODUCTION / DEFAULT_MODEL)
-    parser.add_argument('--strategy', choices=['model', 'mcts'], default='mcts', help='Strategy: mcts (default) or model')
+    parser.add_argument('--strategy', choices=['model', 'mcts', 'hybrid'], default='mcts')
+    parser.add_argument('--ponder', action='store_true', help='Predict one opponent reply and search while waiting')
+    parser.add_argument('--ponder-seconds', type=float, default=5., help='Maximum background seconds per reply')
     parser.add_argument('--simulations', type=int, default=4000, help='Base MCTS simulations (default 4000, up to 2x with clock advantage)')
     parser.add_argument('--depth', type=int, default=DEFAULT_DEPTH,
                         help='Base depth in plies for model and mate search (up to 4 extra with clock advantage, plus 2 opportunistic model plies)')
@@ -388,6 +509,8 @@ def main():
     parser.add_argument('--auto-challenge', action='store_true', help='Automatically challenge online BOTs to rated games (default 3+2)')
     parser.add_argument('--check', action='store_true', help='Check account/model without accepting or playing games')
     args = parser.parse_args()
+    if not math.isfinite(args.ponder_seconds) or args.ponder_seconds <= 0:
+        parser.error('--ponder-seconds must be finite and positive')
     if args.depth < 1:
         parser.error('--depth must be positive')
     if args.simulations < 1:
@@ -412,6 +535,10 @@ def main():
     LOG.info('Opening: %s, limit: %d full moves', *bot.opening_config)
     bot.mcts.c_puct = MODELS[bot.model_id][2] if bot.model_id in MODELS else 0.75
     mode_desc = f'mcts (base {args.simulations} sim, c_puct={bot.mcts.c_puct})' if args.strategy == 'mcts' else 'model adaptive top_n=3..7'
+    if args.strategy == 'hybrid':
+        mode_desc = f'hybrid MCTS (cap {min(args.simulations, HYBRID_CAP)}) + alpha-beta'
+    if args.ponder:
+        mode_desc += f' | ponder {args.ponder_seconds:g}s'
     mode_desc += f' | base depth={args.depth} plies, adaptive clocks'
     LOG.info('Account: %s | model: %s | %s | %s', account['username'], args.model_path.name, mode_desc, bot.device)
     if args.check:
@@ -432,9 +559,10 @@ def main():
         simulations=args.simulations,
         depth=args.depth,
         clock=args.clock,
+        ponder_seconds=args.ponder_seconds if args.ponder else 0,
     )
     LOG.info(
-        'Online. Accepting standard %s challenges (%s | auto-challenge: %s).',
+        'Online. Accepting standard %s challenges (auto-challenge: %s).',
         'casual/rated' if runner.allow_rated else 'casual',
         'ON' if args.auto_challenge else 'OFF',
     )
@@ -442,6 +570,9 @@ def main():
         runner.run()
     except KeyboardInterrupt:
         runner.stop.set()
+        if runner.current_ponder:
+            runner.current_ponder.cancel.set()
+            runner.ponder_worker.join(timeout=1)
         LOG.info('Stopped. Any unfinished games remain on Lichess; restart to reconnect.')
 
 

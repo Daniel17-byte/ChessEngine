@@ -25,7 +25,7 @@ from models.chess_net import ChessNet, load_chessnet_auto
 from models.production_models import DEFAULT_MODEL, MODELS, model_path as production_model_path
 from search.mcts import MCTS
 from search.repetition import tactical_choice, material
-from search.endgames import table_move
+from search.endgames import table_move, table_value
 from search.opening_book import book_move
 from fastgame.tactics import quiet, balance, see
 from search.alpha_beta import Search
@@ -343,7 +343,10 @@ class ChessAI:
         if deadline is not None and top_n > 1 and depth and depth > 1:
             now = time.monotonic()
             mate_deadline = now + (deadline - now) * (0.10 if extend_search else 0.20)
-        self.last_mate = forced_mate(board, DEFAULT_DEPTH if depth is None else depth, mate_deadline)
+        cancel = getattr(self, "cancel_event", None)
+        self.last_mate = forced_mate(board, DEFAULT_DEPTH if depth is None else depth, mate_deadline, **({"cancel": cancel} if cancel else {}))
+        if cancel is not None and cancel.is_set():
+            raise TimeoutError
         if self.last_mate:
             return self.last_mate[0]
         exact = table_move(board, deadline)
@@ -381,6 +384,10 @@ class ChessAI:
 
         def nn_eval(b):
             """Use neural network value head from root player's perspective."""
+            outcome = table_value(b)
+            if outcome is not None:
+                search.stats['table_hits'] += 1
+                return outcome * (2.0 if b.turn == root_turn else -2.0)
             _, val = self._predict_policy_and_value(b, prediction_cache)
             score = val if b.turn == root_turn else -val
             if lead >= 2 and score >= .35:
@@ -414,7 +421,13 @@ class ChessAI:
                 return top + [m for m in legal if m.promotion and m not in top]
             return top
 
+        def static_value(b):
+            _, value = self._predict_policy_and_value(b, prediction_cache)
+            return value if b.turn == root_turn else -value
+
         search = Search(board, candidates, nn_eval, stop)
+        search.static = static_value
+        search.cancel_event = getattr(self, "cancel_event", None)
         self.last_search = search.stats
         previous = None
         # Only commit a fully searched root. A timeout keeps the previous move.
@@ -432,7 +445,7 @@ class ChessAI:
             try:
                 previous, candidate = search.iteration(target, previous)
             except TimeoutError:
-                if deadline is None:
+                if deadline is None or (search.cancel_event is not None and search.cancel_event.is_set()):
                     raise
                 break
             if deadline is not None:

@@ -44,3 +44,21 @@ def table_move(board, deadline=None):
     except (KeyError, OSError):
         return None
     return max(scores, key=lambda pair: pair[0])[1] if scores else None
+
+
+def table_value(board):
+    """Side-to-move outcome for a nonterminal leaf, respecting the 50-move clock."""
+    if board.castling_rights or board.occupied.bit_count() > 7:
+        return None
+    tb = tables()
+    if tb is None:
+        return None
+    try:
+        wdl = tb.probe_wdl(board)
+        if abs(wdl) < 2:
+            return 0
+        if board.halfmove_clock and abs(tb.probe_dtz(board)) + board.halfmove_clock > 100:
+            return 0
+        return wdl // 2
+    except (KeyError, OSError):
+        return None

@@ -1,33 +1,66 @@
-"""Install only the three/four-man regular Syzygy files, verifying Git blob IDs."""
-from config import paths as layout
-import concurrent.futures
+"""Run from ai-engine with python -m scripts.fetch_syzygy --pieces 5."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
-import json
+import os
 from pathlib import Path
+import tempfile
 import urllib.request
+
 import chess.syzygy
+from config import paths as layout
+
+BASE = 'https://tablebase.lichess.ovh/tables/standard/'
 
 
-def install(item):
-    path = layout.RESOURCES / 'syzygy' / item['name']
+def digest(stream, out=None):
+    checksum = hashlib.sha256()
+    while chunk := stream.read(1024 * 1024):
+        checksum.update(chunk)
+        if out is not None:
+            out.write(chunk)
+    return checksum.hexdigest()
+
+
+def install(path, expected):
     if path.exists():
-        data = path.read_bytes()
-    else:
-        with urllib.request.urlopen(item['download_url'], timeout=40) as response:
-            data = response.read()
-    assert_blob = hashlib.sha1(f'blob {len(data)}\0'.encode() + data).hexdigest()
-    if assert_blob != item['sha']:
-        raise ValueError(f'Checksum failed: {path}')
-    path.parent.mkdir(exist_ok=True)
-    if not path.exists():
-        path.write_bytes(data)
+        with path.open('rb') as src:
+            if digest(src) == expected:
+                return
+        print(f'Preserving alternate version of {path.name}', flush=True)
+    group = '6' if len(path.stem) == 7 else '3-4-5'
+    kind = 'wdl' if path.suffix == '.rtbw' else 'dtz'
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        tmp = Path(out.name)
+        try:
+            with urllib.request.urlopen(f'{BASE}{group}-{kind}/{path.name}', timeout=90) as src:
+                if digest(src, out) != expected:
+                    raise ValueError(f'Checksum failed: {path}')
+            out.close()
+            if path.exists():
+                backup = path.with_name(path.name + '.previous')
+                backup.hardlink_to(path)
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--pieces', type=int, choices=(4, 5, 6), default=4)
+    args = parser.parse_args()
+    folder = Path(os.getenv('SYZYGY_PATH', layout.RESOURCES / 'syzygy'))
+    folder.mkdir(parents=True, exist_ok=True)
+    names = sorted({name + ext for name in chess.syzygy.tablenames(piece_count=args.pieces)
+                    for ext in ('.rtbw', '.rtbz')})
+    with urllib.request.urlopen(BASE + 'sha256', timeout=30) as resp:
+        checks = {name: sha for sha, name in (line.decode().split() for line in resp)}
+    jobs = [(folder / name, checks[name]) for name in names]
+    with ThreadPoolExecutor(4) as pool:
+        for i, _ in enumerate(pool.map(lambda job: install(*job), jobs), 1):
+            if i % 25 == 0 or i == len(jobs):
+                print(f'{i}/{len(jobs)} verified', flush=True)
 
 
 if __name__ == '__main__':
-    names = {name + ext for name in chess.syzygy.tablenames(piece_count=4)
-             for ext in ('.rtbw', '.rtbz')}
-    with urllib.request.urlopen('https://api.github.com/repos/niklasf/python-chess/contents/data/syzygy/regular',timeout=30) as resp:
-        files = [x for x in json.load(resp) if x['name'] in names]
-    with concurrent.futures.ThreadPoolExecutor(5) as pool:
-        list(pool.map(install, files))
-    print(len(files), 'verified tables, missing:', names - {x['name'] for x in files})
+    main()

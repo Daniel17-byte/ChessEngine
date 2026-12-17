@@ -71,3 +71,54 @@ def test_hybrid_shortlist_can_override_policy(monkeypatch):
     bot._predict_policy_and_value = lambda b, _: (None,float(b.move_stack[0]==choice))
     assert bot.select_move(board,'hybrid',depth=2) == choice
     assert not board.move_stack
+
+
+@pytest.mark.parametrize("line,value", [("e4", -.8), ("e4 e5", .8)])
+def test_verified_null_cutoff(line, value):
+    board = chess.Board()
+    search = Search(board, branches, lambda b: value)
+    for san in line.split():
+        board.push_san(san)
+    before = board.fen(), board.move_stack.copy()
+    _, move = search.run(4, 0., 1e-12, pv=False)
+    assert search.stats["null_cutoffs"] == 1
+    assert (board.fen(), board.move_stack) == before
+    assert move in board.legal_moves
+
+
+def test_null_requires_real_move_and_restores_on_timeout():
+    board = chess.Board()
+    search = Search(board, branches, Mock(side_effect=TimeoutError))
+    board.push_san("e4")
+    before = board.fen(), board.move_stack.copy()
+    with pytest.raises(TimeoutError):
+        search.run(4, 0., 1e-12, pv=False)
+    assert (board.fen(), board.move_stack) == before
+    search.evaluate = lambda b: -.8 if chess.Move.null() in b.move_stack else .8
+    assert search.run(4, 0., 1e-12, pv=False)[0] > 0
+    assert search.stats["null_rejected"] == 1
+    assert (board.fen(), board.move_stack) == before
+
+
+def test_null_guards_and_check_extension():
+    board = chess.Board()
+    search = Search(board, branches, lambda b: 0.)
+    assert not search.null_safe(5, 0, 0.)
+    assert not search.null_safe(5, 1, 10.)
+    board.set_fen("7k/8/8/8/8/8/P7/K7 w - - 0 1")
+    assert not search.null_safe(5, 1, 0.)
+    board.set_fen("7k/8/8/8/8/8/8/K6R b - - 0 1")
+    search = Search(board, branches, lambda b: 0.)
+    assert search.run(0)[1] in board.legal_moves
+    assert search.stats["check_extensions"] == 1
+
+
+def test_order_cache_reuses_shortlist_across_depths():
+    board = chess.Board()
+    shortlist = Mock(side_effect=branches)
+    search = Search(board, shortlist, lambda b: 0.)
+    search.run(1)
+    search.run(2)
+    assert search.stats['order_hits'] == 1
+    assert sum(call.args[1] == 0 for call in shortlist.call_args_list) == 1
+    assert not board.move_stack

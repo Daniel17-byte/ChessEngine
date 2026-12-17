@@ -1,0 +1,284 @@
+{
+  "model": "miguelV2_best.pth",
+  "device": "cpu",
+  "judge": {
+    "name": "Stockfish 17.1",
+    "author": "the Stockfish developers (see AUTHORS file)"
+  },
+  "settings": {
+    "feature": "NULL_MOVE",
+    "fen_file": null,
+    "depth": 7,
+    "seconds": 6.0,
+    "judge_depth": 16,
+    "output": "outputs/search_ab.json"
+  },
+  "positions": [
+    {
+      "fen": "rnbqkbnr/pp2pppp/3p4/8/3NP3/8/PPP2PPP/RNBQKB1R b KQkq - 0 4",
+      "best": "g8f6",
+      "reference": "-43",
+      "off": {
+        "move": "e7e5",
+        "ms": 2311.0,
+        "depth": 7,
+        "stats": {
+          "nodes": 1046,
+          "qnodes": 78,
+          "cutoffs": 305,
+          "order_hits": 236,
+          "reductions": 30,
+          "scouts": 31,
+          "pvs_research": 3,
+          "hits": 35,
+          "lmr_research": 6,
+          "check_extensions": 1
+        },
+        "score": "-52",
+        "match": false,
+        "loss_cp": 9
+      },
+      "on": {
+        "move": "e7e5",
+        "ms": 2321.0,
+        "depth": 7,
+        "stats": {
+          "nodes": 1049,
+          "qnodes": 81,
+          "cutoffs": 308,
+          "order_hits": 236,
+          "reductions": 30,
+          "scouts": 31,
+          "pvs_research": 3,
+          "hits": 35,
+          "lmr_research": 6,
+          "check_extensions": 1,
+          "null_probes": 4,
+          "null_cutoffs": 1
+        },
+        "score": "-52",
+        "match": false,
+        "loss_cp": 9
+      }
+    },
+    {
+      "fen": "r1bqk2r/1pppbppp/p1n2n2/4p3/B3P3/5N2/PPPP1PPP/RNBQ1RK1 w kq - 4 6",
+      "best": "d2d3",
+      "reference": "+33",
+      "on": {
+        "move": "f1e1",
+        "ms": 2523.2,
+        "depth": 7,
+        "stats": {
+          "nodes": 1145,
+          "cutoffs": 364,
+          "qnodes": 87,
+          "order_hits": 266,
+          "scouts": 39,
+          "hits": 70,
+          "pvs_research": 5,
+          "null_probes": 12,
+          "reductions": 11
+        },
+        "score": "+42",
+        "match": false,
+        "loss_cp": 0
+      },
+      "off": {
+        "move": "f1e1",
+        "ms": 2381.5,
+        "depth": 7,
+        "stats": {
+          "nodes": 1116,
+          "cutoffs": 354,
+          "qnodes": 86,
+          "order_hits": 264,
+          "scouts": 39,
+          "hits": 68,
+          "pvs_research": 5,
+          "reductions": 11
+        },
+        "score": "+42",
+        "match": false,
+        "loss_cp": 0
+      }
+    },
+    {
+      "fen": "rnbqkb1r/ppp2ppp/4pn2/3p2B1/2PP4/2N5/PP2PPPP/R2QKBNR b KQkq - 3 4",
+      "best": "f8e7",
+      "reference": "-32",
+      "off": {
+        "move": "c7c6",
+        "ms": 2876.4,
+        "depth": 7,
+        "stats": {
+          "nodes": 1497,
+          "qnodes": 99,
+          "cutoffs": 425,
+          "order_hits": 297,
+          "scouts": 46,
+          "reductions": 24,
+          "lmr_research": 5,
+          "pvs_research": 9,
+          "hits": 127,
+          "check_extensions": 1
+        },
+        "score": "-35",
+        "match": false,
+        "loss_cp": 3
+      },
+      "on": {
+        "move": "c7c6",
+        "ms": 2882.1,
+        "depth": 7,
+        "stats": {
+          "nodes": 1516,
+          "qnodes": 99,
+          "cutoffs": 432,
+          "order_hits": 298,
+          "scouts": 46,
+          "reductions": 24,
+          "lmr_research": 5,
+          "pvs_research": 9,
+          "hits": 127,
+          "check_extensions": 1,
+          "null_probes": 7
+        },
+        "score": "-35",
+        "match": false,
+        "loss_cp": 3
+      }
+    },
+    {
+      "fen": "4r3/1k6/pp3r2/1b2P2p/3R1p2/P1R2P2/1P4PP/6K1 w - - 0 35",
+      "best": "a3a4",
+      "reference": "+37",
+      "on": {
+        "move": "a3a4",
+        "ms": 1884.2,
+        "depth": 7,
+        "stats": {
+          "nodes": 659,
+          "check_extensions": 9,
+          "qnodes": 57,
+          "cutoffs": 200,
+          "order_hits": 185,
+          "scouts": 35,
+          "retries": 1,
+          "hits": 29,
+          "reductions": 23,
+          "lmr_research": 1,
+          "pvs_research": 1,
+          "null_probes": 16,
+          "null_cutoffs": 6
+        },
+        "score": "+37",
+        "match": true,
+        "loss_cp": 0
+      },
+      "off": {
+        "move": "a3a4",
+        "ms": 1829.3,
+        "depth": 7,
+        "stats": {
+          "nodes": 631,
+          "check_extensions": 9,
+          "qnodes": 54,
+          "cutoffs": 191,
+          "order_hits": 189,
+          "scouts": 35,
+          "retries": 1,
+          "hits": 25,
+          "reductions": 25,
+          "lmr_research": 1,
+          "pvs_research": 1
+        },
+        "score": "+37",
+        "match": true,
+        "loss_cp": 0
+      }
+    },
+    {
+      "fen": "4k3/8/2p5/3p4/8/8/8/3QK3 w - - 0 1",
+      "best": "e1d2",
+      "reference": "+527",
+      "off": {
+        "move": "d1h5",
+        "ms": 1173.1,
+        "depth": 0,
+        "stats": {},
+        "score": "+510",
+        "match": false,
+        "loss_cp": 17
+      },
+      "on": {
+        "move": "d1h5",
+        "ms": 1171.1,
+        "depth": 0,
+        "stats": {},
+        "score": "+510",
+        "match": false,
+        "loss_cp": 17
+      }
+    },
+    {
+      "fen": "8/5pk1/6p1/7p/3P4/5KP1/5P1P/8 w - - 0 35",
+      "best": "f3e4",
+      "reference": "+506",
+      "on": {
+        "move": "f3e4",
+        "ms": 602.3,
+        "depth": 7,
+        "stats": {
+          "nodes": 811,
+          "qnodes": 16,
+          "cutoffs": 253,
+          "order_hits": 227,
+          "reductions": 22,
+          "scouts": 35,
+          "lmr_research": 1,
+          "hits": 67,
+          "pvs_research": 3,
+          "check_extensions": 1
+        },
+        "score": "+506",
+        "match": true,
+        "loss_cp": 0
+      },
+      "off": {
+        "move": "f3e4",
+        "ms": 680.2,
+        "depth": 7,
+        "stats": {
+          "nodes": 811,
+          "qnodes": 16,
+          "cutoffs": 253,
+          "order_hits": 227,
+          "reductions": 22,
+          "scouts": 35,
+          "lmr_research": 1,
+          "hits": 67,
+          "pvs_research": 3,
+          "check_extensions": 1
+        },
+        "score": "+506",
+        "match": true,
+        "loss_cp": 0
+      }
+    }
+  ],
+  "off": {
+    "mean_cp": 4.833333333333333,
+    "cp_samples": 6,
+    "matches": 2,
+    "mean_ms": 1875.25,
+    "mean_depth": 5.833333333333333
+  },
+  "on": {
+    "mean_cp": 4.833333333333333,
+    "cp_samples": 6,
+    "matches": 2,
+    "mean_ms": 1897.3166666666666,
+    "mean_depth": 5.833333333333333
+  }
+}

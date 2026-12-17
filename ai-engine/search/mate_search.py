@@ -6,14 +6,14 @@ from search.native_search import search
 DEFAULT_DEPTH = 3
 
 
-def forced_mate(board, depth=DEFAULT_DEPTH, deadline=None):
+def forced_mate(board, depth=DEFAULT_DEPTH, deadline=None, *, cancel=None):
     """Return (move, mate in N) only when every legal defense was refuted."""
     if depth < 1:
         raise ValueError("depth must be positive")
     work = board.copy()
 
     def expired():
-        return deadline is not None and time.monotonic() >= deadline
+        return (cancel is not None and cancel.is_set()) or (deadline is not None and time.monotonic() >= deadline)
 
     def drawn():
         return work.is_repetition(3) or work.is_fifty_moves() or work.is_insufficient_material()
