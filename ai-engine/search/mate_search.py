@@ -67,3 +67,50 @@ def forced_mate(board, depth=DEFAULT_DEPTH, deadline=None, *, cancel=None):
     except TimeoutError:
         pass
     return None
+
+
+def forcing_mate(board, plies, deadline, cancel=None):
+    """Prove a longer checking sequence, allowing a quiet first move in endings."""
+    work = board.copy()
+
+    def visit(left, attacking):
+        if time.monotonic() >= deadline or (cancel is not None and cancel.is_set()):
+            raise TimeoutError
+        if work.is_checkmate():
+            return 0 if not attacking else None
+        if (not left or work.is_insufficient_material() or work.is_fifty_moves()
+                or work.is_repetition(3)):
+            return None
+        moves = list(work.legal_moves)
+        if attacking:
+            if left == 1:
+                return 1 if forced_mate(work, 1) else None
+            moves = [m for m in moves if work.gives_check(m)]
+        longest = None
+        for move in moves:
+            work.push(move)
+            try:
+                result = visit(left - 1, not attacking)
+            finally:
+                work.pop()
+            if attacking and result is not None:
+                return result + 1
+            if not attacking:
+                if result is None:
+                    return None
+                longest = max(longest or 0, result)
+        return longest
+
+    try:
+        moves = sorted(board.legal_moves, key=board.gives_check, reverse=True)
+        for move in moves:
+            if not board.gives_check(move) and board.occupied.bit_count() > 10:
+                break
+            work.push(move)
+            result = visit(plies - 1, False)
+            work.pop()
+            if result is not None:
+                return move, result + 1
+    except TimeoutError:
+        pass
+    return None

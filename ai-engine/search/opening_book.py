@@ -51,7 +51,7 @@ def load_lines():
 MOVES = load_lines()
 
 
-def book_move(board, config):
+def book_move(board, config, model=None, opponent=None):
     name, count = config
     ply = len(board.move_stack)
     if (name == 'off' or ply >= count * 2 or board.chess960 or
@@ -70,4 +70,9 @@ def book_move(board, config):
     # Ignore near-zero entries included by the book author as rare sidelines.
     minimum = max(e.weight for e in entries) * .05
     entries = [e for e in entries if e.weight >= minimum]
-    return random.choices([e.move for e in entries], weights=[e.weight for e in entries], k=1)[0]
+    weights = [e.weight for e in entries]
+    if name == 'auto' and model:
+        from search.opening_stats import multiplier
+        prefix = ''.join(m.uci() + ' ' for m in board.move_stack)
+        weights = [e.weight * multiplier(model, opponent, prefix + e.move.uci()) for e in entries]
+    return random.choices([e.move for e in entries], weights=weights, k=1)[0]

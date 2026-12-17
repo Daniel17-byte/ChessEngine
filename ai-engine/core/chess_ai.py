@@ -29,7 +29,7 @@ from search.endgames import table_move, table_value
 from search.opening_book import book_move
 from fastgame.tactics import quiet, balance, see
 from search.alpha_beta import Search
-from search.mate_search import DEFAULT_DEPTH, forced_mate
+from search.mate_search import DEFAULT_DEPTH, forced_mate, forcing_mate
 
 def _fast_encode(board):
     """Use Cython encoding if available, else fallback."""
@@ -189,7 +189,7 @@ class ChessAI:
             strategy = self.default_strategy
 
         if strategy in ('model', 'mcts', 'tactical', 'hybrid'):
-            opening = book_move(board, getattr(self, 'opening_config', ('off', 8)))
+            opening = book_move(board, getattr(self, 'opening_config', ('off', 8)), getattr(self, 'model_id', None))
             if opening is not None:
                 self.mcts.reset_tree()
                 return opening
@@ -349,6 +349,7 @@ class ChessAI:
             raise TimeoutError
         if self.last_mate:
             return self.last_mate[0]
+        improve = os.getenv("CHESS_CONVERSION", "1") != "0"
         exact = table_move(board, deadline)
         if exact is not None:
             return exact
@@ -378,9 +379,28 @@ class ChessAI:
         root_turn = board.turn
         lead = material(board, root_turn)
         stop = None if deadline is None else deadline - .055
+        converting = improve and lead >= 2
+        cycle = improve and board.halfmove_clock >= 3 and (
+            board.is_repetition(2) or board.can_claim_threefold_repetition())
+        if improve and depth >= 3 and (converting or cycle) and (board.queens or board.rooks):
+            now = time.monotonic()
+            extra = .045 if stop is None else min(.16, (stop - now) * .09)
+            if extra > .004:
+                self.last_mate = forcing_mate(board, min(11, depth + 4), now + extra, cancel)
+                if self.last_mate:
+                    return self.last_mate[0]
+        enemy_pieces = board.occupied_co[not root_turn] & ~(board.kings | board.pawns)
         widths = (top_n, top_n)
         if deadline is not None and top_n == 3:
             widths = adaptive_widths(deadline - time.monotonic(), top_n)
+
+        if improve and top_n >= 3 and (stop is None or stop - time.monotonic() > .25):
+            # Examine quiet exits from cycles and defenses against advanced passed pawns.
+            near = ((board.occupied_co[chess.WHITE] & chess.BB_RANK_7) |
+                    (board.occupied_co[chess.BLACK] & chess.BB_RANK_2))
+            critical = bool(board.pawns & near) or cycle or board.is_check()
+            if critical or converting:
+                widths = (min(10, widths[0] + (3 if critical else 1)), widths[1] + int(critical))
 
         def nn_eval(b):
             """Use neural network value head from root player's perspective."""
@@ -391,7 +411,13 @@ class ChessAI:
             _, val = self._predict_policy_and_value(b, prediction_cache)
             score = val if b.turn == root_turn else -val
             if lead >= 2 and score >= .35:
-                score = conversion_value(score, lead, material(b, root_turn))
+                remaining = material(b, root_turn)
+                score = conversion_value(score, lead, remaining)
+                if converting and remaining >= lead and score >= .6:
+                    # Prefer simplifying equal exchanges only if the material edge survives.
+                    pieces = b.occupied_co[not root_turn] & ~(b.kings | b.pawns)
+                    traded = max(0, enemy_pieces.bit_count() - pieces.bit_count())
+                    score += min(.025, .012 * traded, (1 - score) * .5)
                 # Prefer progress over returning to a known position while ahead.
                 if b.halfmove_clock >= 4 and b.is_repetition(2):
                     score -= min(.04, (score - .35) * .5)
@@ -427,7 +453,7 @@ class ChessAI:
                         continue
                     if b.gives_check(move) or (b.is_capture(move) and see(b, move, stop) >= 300):
                         extras.append(move)
-                        if len(extras) >= 2 - ply:
+                        if len(extras) >= 2 - ply + int(improve and ply == 0 and top_n >= 3):
                             break
                 search.stats['extra_candidates'] += len(extras)
                 return top + extras
@@ -468,6 +494,12 @@ class ChessAI:
                 self.last_widths = (min(widths[0], len(legal_moves)), widths[1])
             # A win in the restricted policy tree is not a proven forced mate.
         if best_move and best_move in legal_moves:
+            if improve and top_n >= 3 and not shortlist:
+                # A draw by repetition may be one opponent reply away. Look at
+                # alternatives using the actual game history, even when down material.
+                from search.repetition import verify_finish
+                best_move = verify_finish(board, best_move, ranked_moves, static_value, deadline,
+                                          search.stats, cancel)
             return tactical_choice(board, best_move, ranked_moves, deadline)
 
         return top_moves[0] if top_moves else random.choice(legal_moves)

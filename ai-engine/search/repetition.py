@@ -183,3 +183,72 @@ def tactical_choice(board, chosen, alternatives, deadline=None, *, rejected=()):
     except TimeoutError:
         pass
     return fallback if best == chosen and fallback is not None else best
+
+
+def verify_finish(board, chosen, alternatives, static_value, deadline, stats, cancel=None):
+    """Check claimable draws one reply ahead and costly exchanges outside the policy tree."""
+    from fastgame.tactics import balance, quiet
+    from search.mate_search import forced_mate
+
+    stop = time.monotonic() + .03
+    if deadline is not None:
+        stop = min(stop, deadline - .012)
+    work = board.copy()
+    initial = balance(board)
+
+    def check_time():
+        if time.monotonic() >= stop or (cancel is not None and cancel.is_set()):
+            raise TimeoutError
+
+    def draw():
+        return (work.is_stalemate() or work.is_insufficient_material()
+                or (work.halfmove_clock >= 7 and work.can_claim_threefold_repetition())
+                or (work.halfmove_clock >= 99 and work.can_claim_fifty_moves()))
+
+    try:
+        check_time()
+        work.push(chosen)
+        if work.is_checkmate():
+            return chosen
+        claim = draw()
+        check_time()
+        if not claim and static_value(work) >= 0:
+            return chosen
+        loss = not claim and -quiet(work, depth=4, deadline=stop) <= initial - 200
+        work.pop()
+        check_time()
+        confidence = static_value(work)
+        if confidence < .35 or (not claim and not loss and confidence < .70):
+            return chosen
+        stats['finish_checks'] = stats.get('finish_checks', 0) + 1
+        best, threshold = chosen, .35 if claim else 0
+        def priority(m):
+            return (m.promotion or 0, not claim and board.gives_check(m))
+        for move in sorted(alternatives(), key=priority, reverse=True)[:8]:
+            check_time()
+            if move == chosen:
+                continue
+            work.push(move)
+            try:
+                if work.is_checkmate():
+                    return move
+                if draw() or work.is_repetition(2):
+                    continue
+                # On disagreement alone require a forcing line winning material.
+                if not claim and not loss and not work.is_check():
+                    continue
+                floor = initial - 100 if claim or loss else initial + 200
+                if -quiet(work, depth=4, deadline=stop) < floor:
+                    continue
+                check_time()
+                value = static_value(work)
+                if value > threshold and not forced_mate(work, 3, stop):
+                    check_time()
+                    best, threshold = move, value
+                    if move.promotion == chess.QUEEN and value >= .65:
+                        return move
+            finally:
+                work.pop()
+    except TimeoutError:
+        return chosen
+    return best

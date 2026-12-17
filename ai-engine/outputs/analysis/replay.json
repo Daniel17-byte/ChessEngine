@@ -1,0 +1,728 @@
+{
+  "model": "miguelV2_best.pth",
+  "settings": {
+    "pgn": "/Users/daniellungu/Desktop/ChessEngine/ChessEngine/ai-engine/evaluation/benchmarks/mistakes.json",
+    "output": "outputs/analysis/replay.json",
+    "depth": 5,
+    "seconds": 0.7,
+    "judge_depth": 16
+  },
+  "cases": [
+    {
+      "game": "7yb6QmdJ",
+      "ply": 34,
+      "original": "c6b4",
+      "reference": "f6h5",
+      "chosen": "g4h3",
+      "scores": {
+        "f6h5": "+269",
+        "g4h3": "+260",
+        "c6b4": "-58"
+      },
+      "ms": 342,
+      "depth": 5,
+      "stats": {
+        "nodes": 161,
+        "extra_candidates": 2,
+        "qnodes": 17,
+        "cutoffs": 43,
+        "order_hits": 40,
+        "reductions": 5,
+        "scouts": 8,
+        "check_extensions": 1,
+        "null_probes": 2,
+        "null_cutoffs": 1
+      }
+    },
+    {
+      "game": "W7RBtJH0",
+      "ply": 125,
+      "original": "c4e4",
+      "reference": "g2g3",
+      "chosen": "g2g3",
+      "scores": {
+        "g2g3": "+310",
+        "c4e4": "+3"
+      },
+      "ms": 234,
+      "depth": 5,
+      "stats": {
+        "nodes": 211,
+        "extra_candidates": 3,
+        "qnodes": 20,
+        "cutoffs": 55,
+        "order_hits": 46,
+        "reductions": 4,
+        "scouts": 9,
+        "lmr_research": 1,
+        "finish_checks": 1
+      }
+    },
+    {
+      "game": "yb1mO2AA",
+      "ply": 17,
+      "original": "c3b5",
+      "reference": "b3c4",
+      "chosen": "b3c4",
+      "scores": {
+        "b3c4": "+259",
+        "c3b5": "+67"
+      },
+      "ms": 314,
+      "depth": 5,
+      "stats": {
+        "nodes": 192,
+        "extra_candidates": 1,
+        "qnodes": 32,
+        "cutoffs": 49,
+        "order_hits": 40,
+        "reductions": 2,
+        "scouts": 6,
+        "pvs_research": 1,
+        "hits": 5,
+        "check_extensions": 1,
+        "null_probes": 1
+      }
+    },
+    {
+      "game": "p0qK1H1Y",
+      "ply": 33,
+      "original": "e5c4",
+      "reference": "h5f7",
+      "chosen": "h5f7",
+      "scores": {
+        "h5f7": "+462",
+        "e5c4": "-158"
+      },
+      "ms": 422,
+      "depth": 5,
+      "stats": {
+        "nodes": 273,
+        "extra_candidates": 3,
+        "qnodes": 25,
+        "cutoffs": 75,
+        "order_hits": 68,
+        "check_extensions": 1,
+        "scouts": 18,
+        "retries": 2,
+        "hits": 21,
+        "reductions": 3,
+        "null_probes": 1,
+        "finish_checks": 1
+      }
+    },
+    {
+      "game": "bcIw50Mh",
+      "ply": 40,
+      "original": "f8f4",
+      "reference": "h5c5",
+      "chosen": "h5e5",
+      "scores": {
+        "h5c5": "+339",
+        "h5e5": "+297",
+        "f8f4": "+7"
+      },
+      "ms": 501,
+      "depth": 5,
+      "stats": {
+        "nodes": 306,
+        "extra_candidates": 5,
+        "qnodes": 76,
+        "cutoffs": 82,
+        "order_hits": 67,
+        "check_extensions": 5,
+        "scouts": 13,
+        "reductions": 3,
+        "lmr_research": 1,
+        "pvs_research": 1,
+        "hits": 6
+      }
+    },
+    {
+      "game": "3lodPelA",
+      "ply": 66,
+      "original": "d3e4",
+      "reference": "d3b1",
+      "chosen": "d3b1",
+      "scores": {
+        "d3b1": "+279",
+        "d3e4": "+17"
+      },
+      "ms": 397,
+      "depth": 5,
+      "stats": {
+        "nodes": 220,
+        "extra_candidates": 3,
+        "qnodes": 25,
+        "cutoffs": 62,
+        "order_hits": 55,
+        "check_extensions": 6,
+        "scouts": 11,
+        "reductions": 4,
+        "hits": 1,
+        "null_probes": 1
+      }
+    },
+    {
+      "game": "AmZSRFBk",
+      "ply": 100,
+      "original": "c5b6",
+      "reference": "d8d3",
+      "chosen": "c5b6",
+      "scores": {
+        "d8d3": "+365",
+        "c5b6": "0"
+      },
+      "ms": 278,
+      "depth": 5,
+      "stats": {
+        "nodes": 264,
+        "extra_candidates": 4,
+        "qnodes": 61,
+        "cutoffs": 74,
+        "order_hits": 63,
+        "check_extensions": 2,
+        "reductions": 2,
+        "lmr_research": 1,
+        "scouts": 11,
+        "retries": 2,
+        "hits": 16,
+        "null_probes": 1
+      }
+    },
+    {
+      "game": "GpqlsYSx",
+      "ply": 87,
+      "original": "h5h6",
+      "reference": "b7g7",
+      "chosen": "b2d4",
+      "scores": {
+        "b2d4": "+497",
+        "b7g7": "+308",
+        "h5h6": "+27"
+      },
+      "ms": 249,
+      "depth": 5,
+      "stats": {
+        "nodes": 166,
+        "extra_candidates": 0,
+        "qnodes": 18,
+        "cutoffs": 43,
+        "order_hits": 34,
+        "check_extensions": 12,
+        "reductions": 3,
+        "scouts": 6,
+        "null_probes": 1
+      }
+    },
+    {
+      "game": "xTlwSHXG",
+      "ply": 159,
+      "original": "g7g6",
+      "reference": "g5h7",
+      "chosen": "g5h7",
+      "scores": {
+        "g5h7": "+427",
+        "g7g6": "+27"
+      },
+      "ms": 88,
+      "depth": 0,
+      "stats": {}
+    },
+    {
+      "game": "xxFMxUQr",
+      "ply": 81,
+      "original": "b8b7",
+      "reference": "g3h4",
+      "chosen": "b8b7",
+      "scores": {
+        "g3h4": "+289",
+        "b8b7": "+13"
+      },
+      "ms": 460,
+      "depth": 5,
+      "stats": {
+        "nodes": 384,
+        "extra_candidates": 0,
+        "qnodes": 102,
+        "cutoffs": 95,
+        "order_hits": 68,
+        "scouts": 10,
+        "hits": 12,
+        "reductions": 2,
+        "lmr_research": 1,
+        "pvs_research": 1
+      }
+    },
+    {
+      "game": "Vfrs1F9k",
+      "ply": 71,
+      "original": "g5g6",
+      "reference": "h1h4",
+      "chosen": "h1h4",
+      "scores": {
+        "h1h4": "+269",
+        "g5g6": "-144"
+      },
+      "ms": 494,
+      "depth": 5,
+      "stats": {
+        "nodes": 422,
+        "extra_candidates": 0,
+        "qnodes": 108,
+        "cutoffs": 101,
+        "order_hits": 87,
+        "reductions": 10,
+        "scouts": 16,
+        "pvs_research": 3,
+        "hits": 27,
+        "lmr_research": 3
+      }
+    },
+    {
+      "game": "dztn2nNN",
+      "ply": 45,
+      "original": "b5b8",
+      "reference": "a1d1",
+      "chosen": "a1d1",
+      "scores": {
+        "a1d1": "+524",
+        "b5b8": "0"
+      },
+      "ms": 648,
+      "depth": 4,
+      "stats": {
+        "nodes": 397,
+        "extra_candidates": 4,
+        "cutoffs": 109,
+        "qnodes": 71,
+        "order_hits": 74,
+        "check_extensions": 5,
+        "reductions": 6,
+        "lmr_research": 2,
+        "scouts": 17,
+        "pvs_research": 1,
+        "hits": 4,
+        "null_probes": 1
+      }
+    },
+    {
+      "game": "fDadXWHr",
+      "ply": 48,
+      "original": "f8g7",
+      "reference": "c3c2",
+      "chosen": "c3c2",
+      "scores": {
+        "c3c2": "+445",
+        "f8g7": "#-7"
+      },
+      "ms": 231,
+      "depth": 5,
+      "stats": {
+        "nodes": 218,
+        "extra_candidates": 4,
+        "cutoffs": 60,
+        "qnodes": 43,
+        "order_hits": 57,
+        "check_extensions": 12,
+        "scouts": 10,
+        "reductions": 3,
+        "null_probes": 1
+      }
+    },
+    {
+      "game": "mvzdVpHH",
+      "ply": 53,
+      "original": "e4e5",
+      "reference": "d5c6",
+      "chosen": "e4a4",
+      "scores": {
+        "d5c6": "+604",
+        "e4a4": "+452",
+        "e4e5": "0"
+      },
+      "ms": 506,
+      "depth": 5,
+      "stats": {
+        "nodes": 339,
+        "extra_candidates": 2,
+        "qnodes": 58,
+        "cutoffs": 99,
+        "order_hits": 72,
+        "check_extensions": 7,
+        "reductions": 9,
+        "scouts": 17,
+        "pvs_research": 1,
+        "hits": 6
+      }
+    },
+    {
+      "game": "dkqUq8Sm",
+      "ply": 74,
+      "original": "g8g5",
+      "reference": "f2f4",
+      "chosen": "g8h8",
+      "scores": {
+        "f2f4": "+714",
+        "g8h8": "+662",
+        "g8g5": "-378"
+      },
+      "ms": 227,
+      "depth": 5,
+      "stats": {
+        "nodes": 189,
+        "extra_candidates": 2,
+        "cutoffs": 58,
+        "qnodes": 29,
+        "check_extensions": 23,
+        "order_hits": 61,
+        "retries": 1,
+        "hits": 13,
+        "scouts": 8,
+        "reductions": 1,
+        "pvs_research": 1,
+        "finish_checks": 1
+      }
+    },
+    {
+      "game": "B7nGcqys",
+      "ply": 111,
+      "original": "c7b7",
+      "reference": "e7e8q",
+      "chosen": "e7e8r",
+      "scores": {
+        "e7e8q": "+513",
+        "e7e8r": "+492",
+        "c7b7": "0"
+      },
+      "ms": 529,
+      "depth": 5,
+      "stats": {
+        "nodes": 437,
+        "qnodes": 210,
+        "check_extensions": 9,
+        "cutoffs": 112,
+        "hits": 45,
+        "order_hits": 93,
+        "reductions": 5,
+        "lmr_research": 2,
+        "scouts": 19,
+        "pvs_research": 1,
+        "finish_checks": 1
+      }
+    },
+    {
+      "game": "GOHFzPZY",
+      "ply": 80,
+      "original": "h8e8",
+      "reference": "h8h2",
+      "chosen": "d8d2",
+      "scores": {
+        "h8h2": "+607",
+        "d8d2": "+449",
+        "h8e8": "0"
+      },
+      "ms": 649,
+      "depth": 4,
+      "stats": {
+        "nodes": 506,
+        "extra_candidates": 3,
+        "cutoffs": 125,
+        "qnodes": 88,
+        "order_hits": 99,
+        "check_extensions": 18,
+        "scouts": 16,
+        "reductions": 6,
+        "lmr_research": 2,
+        "pvs_research": 6,
+        "hits": 48
+      }
+    },
+    {
+      "game": "YmabKcSC",
+      "ply": 59,
+      "original": "e7f6",
+      "reference": "g1g2",
+      "chosen": "g1g2",
+      "scores": {
+        "g1g2": "+360",
+        "e7f6": "0"
+      },
+      "ms": 375,
+      "depth": 5,
+      "stats": {
+        "nodes": 247,
+        "extra_candidates": 0,
+        "cutoffs": 73,
+        "qnodes": 29,
+        "order_hits": 61,
+        "check_extensions": 9,
+        "scouts": 15,
+        "pvs_research": 1,
+        "hits": 17,
+        "reductions": 2,
+        "null_probes": 2,
+        "retries": 1
+      }
+    },
+    {
+      "game": "XnyAYlDE",
+      "ply": 66,
+      "original": "d6g3",
+      "reference": "f8b8",
+      "chosen": "d6g3",
+      "scores": {
+        "f8b8": "+183",
+        "d6g3": "0"
+      },
+      "ms": 365,
+      "depth": 5,
+      "stats": {
+        "nodes": 228,
+        "extra_candidates": 3,
+        "qnodes": 39,
+        "cutoffs": 69,
+        "order_hits": 64,
+        "check_extensions": 6,
+        "scouts": 11,
+        "reductions": 2,
+        "retries": 1,
+        "hits": 6
+      }
+    },
+    {
+      "game": "NbaDUGcZ",
+      "ply": 100,
+      "original": "g3f3",
+      "reference": "f8g7",
+      "chosen": "f8g7",
+      "scores": {
+        "f8g7": "#+2",
+        "g3f3": "+1098"
+      },
+      "ms": 0,
+      "depth": 0,
+      "stats": {}
+    },
+    {
+      "game": "NbaDUGcZ",
+      "ply": 104,
+      "original": "f8d6",
+      "reference": "e4f6",
+      "chosen": "f2f3",
+      "scores": {
+        "e4f6": "#+7",
+        "f2f3": "+1129",
+        "f8d6": "0"
+      },
+      "ms": 208,
+      "depth": 5,
+      "stats": {
+        "nodes": 143,
+        "extra_candidates": 2,
+        "cutoffs": 30,
+        "order_hits": 30,
+        "qnodes": 10,
+        "scouts": 11,
+        "check_extensions": 1,
+        "reductions": 2
+      }
+    },
+    {
+      "game": "BeXbg4yn",
+      "ply": 13,
+      "original": "g2g3",
+      "reference": "d1f3",
+      "chosen": "d1f3",
+      "scores": {
+        "d1f3": "+405",
+        "g2g3": "-184"
+      },
+      "ms": 426,
+      "depth": 5,
+      "stats": {
+        "nodes": 309,
+        "extra_candidates": 3,
+        "qnodes": 35,
+        "cutoffs": 83,
+        "order_hits": 71,
+        "hits": 41,
+        "check_extensions": 1,
+        "scouts": 12,
+        "pvs_research": 4,
+        "null_probes": 2,
+        "reductions": 1
+      }
+    },
+    {
+      "game": "c8oOUMSY",
+      "ply": 143,
+      "original": "g6f4",
+      "reference": "g5f6",
+      "chosen": "g6e7",
+      "scores": {
+        "g5f6": "#+6",
+        "g6e7": "#+9",
+        "g6f4": "0"
+      },
+      "ms": 166,
+      "depth": 0,
+      "stats": {}
+    },
+    {
+      "game": "zkqTKRYg",
+      "ply": 23,
+      "original": "b5a4",
+      "reference": "c4c5",
+      "chosen": "c4c5",
+      "scores": {
+        "c4c5": "+274",
+        "b5a4": "-96"
+      },
+      "ms": 225,
+      "depth": 5,
+      "stats": {
+        "nodes": 170,
+        "extra_candidates": 0,
+        "cutoffs": 47,
+        "qnodes": 8,
+        "order_hits": 40,
+        "reductions": 3,
+        "scouts": 8,
+        "null_probes": 2,
+        "null_cutoffs": 1
+      }
+    },
+    {
+      "game": "5dl32QfO",
+      "ply": 104,
+      "original": "f5f4",
+      "reference": "f5e4",
+      "chosen": "g4e5",
+      "scores": {
+        "g4e5": "+496",
+        "f5e4": "+481",
+        "f5f4": "0"
+      },
+      "ms": 506,
+      "depth": 5,
+      "stats": {
+        "nodes": 418,
+        "extra_candidates": 6,
+        "qnodes": 58,
+        "cutoffs": 105,
+        "order_hits": 80,
+        "check_extensions": 7,
+        "reductions": 8,
+        "scouts": 15,
+        "pvs_research": 2,
+        "hits": 9
+      }
+    },
+    {
+      "game": "UPA8Eggl",
+      "ply": 87,
+      "original": "b8b1",
+      "reference": "b8h8",
+      "chosen": "b8h8",
+      "scores": {
+        "b8h8": "#+5",
+        "b8b1": "0"
+      },
+      "ms": 506,
+      "depth": 5,
+      "stats": {
+        "nodes": 378,
+        "extra_candidates": 1,
+        "cutoffs": 104,
+        "qnodes": 24,
+        "order_hits": 84,
+        "check_extensions": 16,
+        "scouts": 16,
+        "reductions": 3,
+        "pvs_research": 2,
+        "hits": 17
+      }
+    },
+    {
+      "game": "JLb7oKv5",
+      "ply": 101,
+      "original": "b5b6",
+      "reference": "e2b2",
+      "chosen": "e2e6",
+      "scores": {
+        "e2e6": "+567",
+        "e2b2": "+527",
+        "b5b6": "0"
+      },
+      "ms": 502,
+      "depth": 5,
+      "stats": {
+        "nodes": 381,
+        "extra_candidates": 4,
+        "cutoffs": 99,
+        "qnodes": 67,
+        "order_hits": 77,
+        "check_extensions": 3,
+        "reductions": 5,
+        "lmr_research": 1,
+        "scouts": 17,
+        "hits": 22,
+        "pvs_research": 2
+      }
+    },
+    {
+      "game": "J8EOYCPE",
+      "ply": 94,
+      "original": "h2a2",
+      "reference": "c8d7",
+      "chosen": "c8b7",
+      "scores": {
+        "c8d7": "+332",
+        "c8b7": "+287",
+        "h2a2": "-321"
+      },
+      "ms": 350,
+      "depth": 5,
+      "stats": {
+        "nodes": 327,
+        "extra_candidates": 6,
+        "qnodes": 38,
+        "cutoffs": 89,
+        "order_hits": 68,
+        "hits": 7,
+        "scouts": 13,
+        "reductions": 3,
+        "lmr_research": 1,
+        "check_extensions": 2,
+        "pvs_research": 1,
+        "null_probes": 1
+      }
+    },
+    {
+      "game": "71UPsfY9",
+      "ply": 82,
+      "original": "d8e8",
+      "reference": "d8c8",
+      "chosen": "f6d7",
+      "scores": {
+        "d8c8": "+801",
+        "f6d7": "+795",
+        "d8e8": "0"
+      },
+      "ms": 430,
+      "depth": 5,
+      "stats": {
+        "nodes": 369,
+        "extra_candidates": 3,
+        "cutoffs": 98,
+        "order_hits": 75,
+        "qnodes": 23,
+        "check_extensions": 1,
+        "scouts": 19,
+        "reductions": 4
+      }
+    }
+  ],
+  "conversion": "1"
+}

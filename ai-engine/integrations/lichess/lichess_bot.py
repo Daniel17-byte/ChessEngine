@@ -64,7 +64,8 @@ def choose_move(bot, board, strategy='mcts', simulations=4000, *, deadline=None,
     bot.is_white = board.turn
     bot.board = board
     config = getattr(bot, 'opening_config', None)
-    bot.last_book_move = book_move(board, config) if isinstance(config, tuple) else None
+    bot.last_book_move = book_move(board, config, getattr(bot, "model_id", None),
+                                   getattr(bot, "book_opponent", None)) if isinstance(config, tuple) else None
     if bot.last_book_move is not None:
         bot.mcts.reset_tree()
         return bot.last_book_move
@@ -258,6 +259,7 @@ class Runner:
                             return
                         if event['type'] == 'gameFull':
                             color = event['white'].get('id', '').lower() == self.account_id
+                            self.bot.book_opponent = (event.get('black' if color else 'white') or {}).get('id')
                             initial_fen = event.get('initialFen', 'startpos')
                             state = event['state']
                         elif event['type'] == 'gameState':
