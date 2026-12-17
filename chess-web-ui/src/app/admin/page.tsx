@@ -15,6 +15,49 @@ export default function AdminPage() {
     return <AdminAccess><AdminDashboard /></AdminAccess>;
 }
 
+// Parse game details from status message
+function parseGameDetails(statusMsg: string) {
+    if (!statusMsg) return null;
+
+    try {
+        const details: any = {};
+
+        // Parse winner
+        if (statusMsg.includes("White Wins")) {
+            details.winner = "White";
+            details.whiteReward = 10.0;
+            details.blackReward = -10.0;
+        } else if (statusMsg.includes("Black Wins")) {
+            details.winner = "Black";
+            details.whiteReward = -10.0;
+            details.blackReward = 10.0;
+        } else if (statusMsg.includes("Draw")) {
+            details.winner = "Draw";
+            details.whiteReward = 0.0;
+            details.blackReward = 0.0;
+        }
+
+        // Parse move count
+        const movesMatch = statusMsg.match(/Moves: (\d+)/);
+        details.moves = movesMatch ? parseInt(movesMatch[1]) : 0;
+
+        // Parse loss
+        const lossMatch = statusMsg.match(/Loss: ([\d.]+)/);
+        details.loss = lossMatch ? parseFloat(lossMatch[1]) : 0;
+
+        // Parse epochs
+        const epochMatch = statusMsg.match(/Epoch (\d+)\/(\d+)/);
+        if (epochMatch) {
+            details.epoch = parseInt(epochMatch[1]);
+            details.maxEpochs = parseInt(epochMatch[2]);
+        }
+
+        return Object.keys(details).length > 0 ? details : null;
+    } catch (err) {
+        return null;
+    }
+}
+
 function AdminDashboard() {
     const [strategies, setStrategies] = useState<TrainingStrategy[]>([]);
     const [selectedStrategy, setSelectedStrategy] = useState<string>("mirror_match");
@@ -162,49 +205,6 @@ function AdminDashboard() {
             setTrainingStatus(status);
         } else {
             setError("Training request failed. Check the connection and selected settings.");
-        }
-    };
-
-    // Parse game details from status message
-    const parseGameDetails = (statusMsg: string) => {
-        if (!statusMsg) return null;
-
-        try {
-            const details: any = {};
-
-            // Parse winner
-            if (statusMsg.includes("White Wins")) {
-                details.winner = "White";
-                details.whiteReward = 10.0;
-                details.blackReward = -10.0;
-            } else if (statusMsg.includes("Black Wins")) {
-                details.winner = "Black";
-                details.whiteReward = -10.0;
-                details.blackReward = 10.0;
-            } else if (statusMsg.includes("Draw")) {
-                details.winner = "Draw";
-                details.whiteReward = 0.0;
-                details.blackReward = 0.0;
-            }
-
-            // Parse move count
-            const movesMatch = statusMsg.match(/Moves: (\d+)/);
-            details.moves = movesMatch ? parseInt(movesMatch[1]) : 0;
-
-            // Parse loss
-            const lossMatch = statusMsg.match(/Loss: ([\d.]+)/);
-            details.loss = lossMatch ? parseFloat(lossMatch[1]) : 0;
-
-            // Parse epochs
-            const epochMatch = statusMsg.match(/Epoch (\d+)\/(\d+)/);
-            if (epochMatch) {
-                details.epoch = parseInt(epochMatch[1]);
-                details.maxEpochs = parseInt(epochMatch[2]);
-            }
-
-            return Object.keys(details).length > 0 ? details : null;
-        } catch (err) {
-            return null;
         }
     };
 

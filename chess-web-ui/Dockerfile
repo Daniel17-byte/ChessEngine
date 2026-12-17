@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ===== Build stage =====
-FROM node:20-alpine AS builder
+FROM node:24-alpine AS builder
 
 # Director de lucru în container
 WORKDIR /app
@@ -17,7 +17,7 @@ COPY . .
 RUN npm run build
 
 # ===== Runtime stage =====
-FROM node:20-alpine AS runner
+FROM node:24-alpine AS runner
 
 WORKDIR /app
 

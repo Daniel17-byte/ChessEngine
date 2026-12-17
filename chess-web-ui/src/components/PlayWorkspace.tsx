@@ -56,6 +56,7 @@ export default function PlayContent() {
     const [storageError,setStorageError]=useState(false);
     const [fullscreenError,setFullscreenError]=useState(false);
     const workspace=React.useRef<HTMLElement>(null);
+    const [showNewGameDialog, setShowNewGameDialog] = useState(false);
     useBoardSound(moves,sound);
     useEffect(()=>{
         if(new URLSearchParams(location.search).has("new"))setShowNewGameDialog(true);
@@ -68,7 +69,6 @@ export default function PlayContent() {
         window.addEventListener("keydown",escape);
         return ()=>window.removeEventListener("keydown",escape);
     },[]);
-    const [showNewGameDialog, setShowNewGameDialog] = useState(false);
     const [reviewPly, setReviewPly] = useState<number | null>(null);
     useEffect(() => { setReviewPly(null); }, [gameStarted,aiMatchId,pvpMatchId]);
     useEffect(() => { if (!moves.length || (reviewPly !== null && reviewPly > moves.length)) setReviewPly(null); }, [moves.length, reviewPly]);

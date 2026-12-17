@@ -88,3 +88,9 @@ fost eliminate la final, fără modificarea volumelor de baze de date. Nu s-a te
 fizic un al doilea laptop și nici întregul flux users/matchmaking cu baze de date.
 
 Pentru Grafana, Prometheus și replici UI și gateway vezi [ghidul de monitorizare](../docs/MONITORING.md).
+
+## Versiuni și date persistente
+
+Instalările noi prin `sh deploy/bootstrap.sh` folosesc MySQL 8.0.46. Un fișier .env existent fără CHESS_MYSQL_VERSION păstrează imaginea 8.0.4 pentru a evita pornirea automată a unui server nou pe volume vechi. Verifică versiunea reală prin SELECT VERSION(). Pentru 8.0.4, exportă logic bazele users, game și stats, restaurează-le pe volume noi și validează datele înainte de a schimba CHESS_MYSQL_VERSION. Păstrează volumele originale pentru revenire. Consultă [versiunile acceptate pentru upgrade](https://dev.mysql.com/doc/refman/8.0/en/upgrade-paths.html).
+
+Pentru dezvoltare folosește Java 21, Node 24 și Python 3.13. Într-un mediu Python vechi elimină metapachetul python-chess 1.999 dacă este prezent, deoarece impune chess sub 2. Instalează apoi pachetele din requirements.txt și recompilă extensiile cu `python setup_cython.py build_ext --inplace --force`. Docker și CI folosesc varianta CPU a PyTorch. UI se instalează cu `npm ci` din chess-web-ui.

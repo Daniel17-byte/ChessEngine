@@ -12,7 +12,7 @@ test('history navigation shows recorded positions and returns to live',()=>{
  const context={moves,fen:'after-black',playerColor:'white',gameType:'ai',gameStarted:true};
  function Board(){}
  const out={};
- const code=ts.transpileModule(fs.readFileSync('src/components/PlayWorkspace.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React}}).outputText;
+ const code=ts.transpileModule(fs.readFileSync('src/components/PlayWorkspace.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,esModuleInterop:false,jsx:ts.JsxEmit.React}}).outputText;
  vm.runInNewContext(code,{exports:out,require(name){
   if(name==='react')return {...fakeReact,default:fakeReact};
   if(name.includes('ChessContext'))return {useChess:()=>context};

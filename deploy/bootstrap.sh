@@ -10,6 +10,7 @@ done
 if [ ! -e .env ]; then
     password=$(openssl rand -hex 24)
     cat > .env <<ENV
+CHESS_MYSQL_VERSION=8.0.46
 MYSQL_ROOT_PASSWORD=$password
 SPRING_DATASOURCE_USERNAME=root
 SPRING_DATASOURCE_PASSWORD=$password

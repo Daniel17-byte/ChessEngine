@@ -1,17 +1,15 @@
-flask~=3.1.1
-chess~=1.11.2
-torch~=2.7.1
-numpy
-Cython
-flask-cors~=6.0.1
-flask-socketio~=5.6.1
-pytest~=8.3
-# Optional: numba (fallback for board encoding if Cython is not compiled)
-# numba
+flask==3.1.3
+chess==2.0.0
+torch==2.15.0
+numpy==2.5.5
+Cython==3.3.2
+setuptools==84.2.1
+flask-socketio==5.7.3
+pytest==9.2.0
+zstandard==0.26.0
 
 # Threaded HTTP/WebSocket serving (macOS/Linux)
 gunicorn==27.0.1
 simple-websocket==1.1.0
-prometheus-client==0.22.1
-
-redis==5.2.1
+prometheus-client==0.27.0
+redis==8.2.1

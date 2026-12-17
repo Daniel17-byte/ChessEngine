@@ -56,7 +56,16 @@ def test_gating_pairs_openings_and_does_not_score_caps(monkeypatch):
         openings.append([random.random() for _ in range(6)])
         return '*'
     monkeypatch.setattr(mm, 'play_match_game', play)
-    assert mm.gating_match(None, None, 4, 1, 6, 8) == (None, 0, 0, 0)
+    # Execute the real worker synchronously so its mock and captured openings stay local.
+    from unittest.mock import MagicMock
+    ctx = MagicMock()
+    pool = ctx.Pool.return_value.__enter__.return_value
+    pool.imap_unordered.side_effect = lambda worker, jobs, chunksize: map(worker, jobs)
+    monkeypatch.setattr(mm.mp, 'get_context', lambda method: ctx)
+    monkeypatch.setattr(mm, '_gate_settings', (1, 6, 8, False), raising=False)
+    monkeypatch.setattr(mm, '_gate_mcts_c', Search(), raising=False)
+    monkeypatch.setattr(mm, '_gate_mcts_h', Search(), raising=False)
+    assert mm.gating_match(torch.nn.Identity(), torch.nn.Identity(), 4, 1, 6, 8) == (None, 0, 0, 0)
     assert openings[0] == openings[1]
     assert openings[2] == openings[3]
     assert openings[0] != openings[2]
@@ -70,9 +79,12 @@ def test_mcts_legal_softmax_is_stable(offset):
             scores = torch.zeros(1, len(moves)) + offset
             scores[0, 0] += 2
             return scores, torch.zeros(1, 1)
-    search = MCTS(Model(), 'cpu', {m.uci(): i for i, m in enumerate(moves)},
+    search = MCTS(Model(), torch.device('cpu'), {m.uci(): i for i, m in enumerate(moves)},
                   [m.uci() for m in moves], lambda b: np.zeros((18, 8, 8), np.float32))
-    probs, _ = search._evaluate(chess.Board())
+    board = chess.Board()
+    key = search._position_key(board)
+    search._evaluate_batch([(board, key)])
+    probs, _ = search._cache[key]
     assert sum(probs.values()) == pytest.approx(1.)
     assert probs[moves[0]] / probs[moves[1]] == pytest.approx(np.exp(2), rel=1e-5)
 

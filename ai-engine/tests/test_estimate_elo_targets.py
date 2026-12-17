@@ -21,7 +21,7 @@ def test_no_skill_fallback_for_unsupported_rating():
 
 def test_unfinished_games_are_not_draws():
     bot=Mock()
-    bot.get_best_move_from_model.side_effect=lambda board:next(iter(board.legal_moves))
+    bot.get_best_move_from_model.side_effect=lambda board, *, top_n, depth:next(iter(board.legal_moves))
     engine=Mock(options={'UCI_Elo':SimpleNamespace(min=1320,max=3190),'UCI_LimitStrength':True})
     engine.play.side_effect=lambda board,limit:SimpleNamespace(move=next(iter(board.legal_moves)))
     assert play_match(bot,engine,2000,2,1)==(0,0,0,2)

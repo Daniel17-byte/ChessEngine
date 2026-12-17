@@ -46,7 +46,7 @@ services:
       timeout: 6s
       retries: 6
       start_period: 45s
-    image: rabbitmq:3-management
+    image: rabbitmq:3.13-management
     container_name: rabbitmq
     ports:
       - "127.0.0.1:5672:5672"
@@ -178,7 +178,7 @@ services:
 
   game-redis:
     restart: unless-stopped
-    image: redis:7-alpine
+    image: redis:7.4-alpine
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - chess_games:/data
@@ -257,7 +257,7 @@ services:
       timeout: 6s
       retries: 6
       start_period: 45s
-    image: nginx:1.28-alpine
+    image: nginx:1.30-alpine
     ports:
       - "${CHESS_HTTP_PORT:-3000}:80"
     volumes:
@@ -330,7 +330,7 @@ services:
   db_users:
     restart: unless-stopped
     healthcheck: *db-health
-    image: mysql:8.0.4
+    image: mysql:${CHESS_MYSQL_VERSION:-8.0.4}
     container_name: db_users
     platform: linux/amd64
     environment:
@@ -346,7 +346,7 @@ services:
   db_game:
     restart: unless-stopped
     healthcheck: *db-health
-    image: mysql:8.0.4
+    image: mysql:${CHESS_MYSQL_VERSION:-8.0.4}
     container_name: db_game
     platform: linux/amd64
     environment:
@@ -362,7 +362,7 @@ services:
   db_stats:
     restart: unless-stopped
     healthcheck: *db-health
-    image: mysql:8.0.4
+    image: mysql:${CHESS_MYSQL_VERSION:-8.0.4}
     container_name: db_stats
     platform: linux/amd64
     environment:

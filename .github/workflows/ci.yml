@@ -9,8 +9,8 @@ jobs:
   java:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
         with:
           java-version: '21'
           distribution: temurin
@@ -22,10 +22,10 @@ jobs:
       run:
         working-directory: chess-web-ui
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
-          node-version: '20'
+          node-version: '24'
           cache: npm
           cache-dependency-path: chess-web-ui/package-lock.json
       - run: npm ci
@@ -37,19 +37,19 @@ jobs:
       run:
         working-directory: ai-engine
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
-          python-version: '3.12'
+          python-version: '3.13'
           cache: pip
           cache-dependency-path: ai-engine/requirements.txt
-      - run: pip install torch~=2.7.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install torch==2.15.0+cpu --extra-index-url https://download.pytorch.org/whl/cpu
       - run: pip install -r requirements.txt
       - run: python -m pytest -q tests/test_progress.py tests/test_metrics.py tests/test_move_quality.py tests/test_study_routes.py
   compose:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: sh deploy/bootstrap.sh
       - run: sh deploy/monitoring/compose.sh --scale config -q
       - run: docker compose up --build --wait --wait-timeout 180 --no-deps payment-be

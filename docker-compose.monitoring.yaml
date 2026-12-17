@@ -21,7 +21,7 @@ services:
     environment: *management
 
   prometheus:
-    image: prom/prometheus:v3.5.1
+    image: prom/prometheus:v3.17.0
     restart: unless-stopped
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -43,14 +43,14 @@ services:
       retries: 5
 
   blackbox:
-    image: prom/blackbox-exporter:v0.27.0
+    image: prom/blackbox-exporter:v0.30.0
     restart: unless-stopped
     volumes:
       - ./deploy/monitoring/blackbox.yml:/etc/blackbox_exporter/config.yml:ro
     networks: [my-network]
 
   grafana:
-    image: grafana/grafana:12.3.2
+    image: grafana/grafana:12.3.11
     restart: unless-stopped
     depends_on: [prometheus]
     ports:
