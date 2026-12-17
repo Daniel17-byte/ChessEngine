@@ -6,7 +6,8 @@ import api.app as app_module
 
 
 @pytest.fixture()
-def client():
+def client(monkeypatch):
+    monkeypatch.setattr(app_module, "valid_ticket", lambda *args: True)
     app_module.app.config["TESTING"] = True
     with app_module.app.test_client() as test_client:
         yield test_client
@@ -47,11 +48,11 @@ def test_pvp_sessions_are_isolated_between_matches(client):
 
     move_m1 = client.post(
         "/api/game/make_move",
-        json={"matchId": "m1", "playerId": "p1", "move": "e2e4"},
+        json={"matchId": "m1", "playerId": "p1", "token": start_m1_white.json["chatToken"], "move": "e2e4"},
     )
     move_m2 = client.post(
         "/api/game/make_move",
-        json={"matchId": "m2", "playerId": "p3", "move": "d2d4"},
+        json={"matchId": "m2", "playerId": "p3", "token": start_m2_white.json["chatToken"], "move": "d2d4"},
     )
 
     assert move_m1.status_code == 200
@@ -119,16 +120,17 @@ def test_pvp_seats_cannot_be_taken_or_swapped(client):
 
 
 def test_fools_mate_and_reconnect_preserve_completed_board(client):
+    tokens = {}
     for player, color in [("w", "white"), ("b", "black")]:
-        client.post("/api/game/start_new_game", json={"gameType": "pvp", "matchId": "mate", "playerId": player, "playerColor": color})
+        tokens[player] = client.post("/api/game/start_new_game", json={"gameType": "pvp", "matchId": "mate", "playerId": player, "playerColor": color}).json["chatToken"]
     for player, move in [("w", "f2f3"), ("b", "e7e5"), ("w", "g2g4"), ("b", "d8h4")]:
-        response = client.post("/api/game/make_move", json={"matchId": "mate", "playerId": player, "move": move})
+        response = client.post("/api/game/make_move", json={"matchId": "mate", "playerId": player, "token": tokens[player], "move": move})
         assert response.status_code == 200
     final = response.get_json()
     assert final["is_checkmate"]
     reconnect = client.post("/api/game/start_new_game", json={"gameType": "pvp", "matchId": "mate", "playerId": "w", "playerColor": "white"})
     assert reconnect.get_json()["board"] == final["board"]
-    assert client.post("/api/game/make_move", json={"matchId": "mate", "playerId": "w", "move": "a2a3"}).status_code == 400
+    assert client.post("/api/game/make_move", json={"matchId": "mate", "playerId": "w", "token": tokens["w"], "move": "a2a3"}).status_code == 400
 
 
 def test_cpu_inference_override(monkeypatch):

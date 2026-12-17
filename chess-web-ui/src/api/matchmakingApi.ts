@@ -108,7 +108,10 @@ export const leaveQueue = async (playerId: string): Promise<QueueStatusResponse 
 
 export const getQueueStatus = async (playerId: string): Promise<QueueStatusResponse | null> => {
     try {
-        const res = await accountFetch(`${API_BASE}/matchmaking/status/${playerId}`, {
+        const res = await accountFetch(`${API_BASE}/matchmaking/status`, {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({playerId}),
             credentials: "include",
         });
 
@@ -134,3 +137,13 @@ export const getMatchById = async (matchId: number): Promise<Match | null> => {
     }
 };
 
+
+export async function claimSeat(matchId: number, playerId: string): Promise<{
+    color: "white" | "black"; ticket: string; opponent: string | null;
+} | null> {
+    const response = await accountFetch(`${API_BASE}/matches/${matchId}/seat`, {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({playerId}),
+    });
+    return response.ok ? response.json() : null;
+}

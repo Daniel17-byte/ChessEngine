@@ -159,6 +159,7 @@ services:
         shared-common: ./common
       dockerfile: Dockerfile
     container_name: matchmaking-be
+    secrets: [progress_key]
     ports:
       - "127.0.0.1:8083:8083"
     environment:

@@ -25,7 +25,9 @@ import java.util.Map;
 @RestController
 public class ApiProxyController {
 
-    private static final List<String> SKIPPED_REQUEST_HEADERS = List.of("host", "content-length", "connection");
+    private static final List<String> SKIPPED_REQUEST_HEADERS = List.of("host", "content-length", "connection",
+            "transfer-encoding", "upgrade", "expect", "te", "trailer", "proxy-authorization", "proxy-connection",
+            "forwarded", "x-real-ip", "x-progress-identity", "cookie", "authorization");
     private static final List<String> SKIPPED_RESPONSE_HEADERS = List.of("transfer-encoding", "connection", "content-length", "x-request-id");
 
     @Value("${CHESS_PROGRESS_KEY:/run/secrets/progress_key}")
@@ -78,6 +80,12 @@ public class ApiProxyController {
         HttpMethod method = HttpMethod.valueOf(request.getMethod());
         String path = request.getRequestURI();
 
+        String lower = path.toLowerCase(java.util.Locale.ROOT);
+        if (path.contains("//") || path.contains(";") || path.contains("\\")
+                || lower.matches(".*%(2e|2f|5c|25|3b).*") || (path + "/").contains("/../")
+                || (path + "/").contains("/./")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        }
         String targetBaseUrl = resolveTargetBaseUrl(path);
         if (targetBaseUrl == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
@@ -104,17 +112,23 @@ public class ApiProxyController {
                 throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
             }
         }
-        // Game/admin use their own session. Never send account credentials to the AI engine.
-        if (path.startsWith("/api/game/") || path.startsWith("/api/admin/")) {
-            var cookies = headers.getFirst(HttpHeaders.COOKIE);
-            if (cookies != null) {
-                String remaining = java.util.Arrays.stream(cookies.split(";"))
-                        .map(String::trim).filter(c -> !c.startsWith("chess_access=") && !c.startsWith("chess_refresh="))
-                        .collect(java.util.stream.Collectors.joining("; "));
-                if (remaining.isEmpty()) headers.remove(HttpHeaders.COOKIE);
-                else headers.set(HttpHeaders.COOKIE, remaining);
+        // Only the owning service receives each session credential.
+        boolean users = path.equals("/api/users") || path.startsWith("/api/users/");
+        boolean admin = path.equals("/api/admin") || path.startsWith("/api/admin/");
+        boolean game = path.equals("/api/game") || path.startsWith("/api/game/");
+        var cookies = new java.util.ArrayList<String>();
+        var incoming = request.getCookies();
+        if (incoming != null) {
+            for (var cookie : incoming) {
+                String name = cookie.getName();
+                if ((admin && name.equals("chess_admin"))
+                        || (users && name.equals("chess_refresh"))
+                        || (!admin && !game && name.equals("chess_access"))) {
+                    cookies.add(name + "=" + cookie.getValue());
+                }
             }
         }
+        if (!cookies.isEmpty()) headers.set(HttpHeaders.COOKIE, String.join("; ", cookies));
         Object requestId = request.getAttribute(ApiHeadersFilter.REQUEST_ID);
         if (requestId != null) headers.set(ApiHeadersFilter.REQUEST_ID, requestId.toString());
         // Forward the resolved public origin. Spring's ForwardedHeaderFilter
@@ -170,7 +184,9 @@ public class ApiProxyController {
     private HttpHeaders copyRequestHeaders(HttpServletRequest request) {
         HttpHeaders headers = new HttpHeaders();
         request.getHeaderNames().asIterator().forEachRemaining(headerName -> {
-            if (headerName.replace('_', '-').equalsIgnoreCase("X-Progress-Identity") || SKIPPED_REQUEST_HEADERS.contains(headerName.toLowerCase())) {
+            String normalized = headerName.toLowerCase(java.util.Locale.ROOT);
+            if (normalized.contains("_") || normalized.startsWith("x-forwarded-")
+                    || SKIPPED_REQUEST_HEADERS.contains(normalized)) {
                 return;
             }
             request.getHeaders(headerName).asIterator().forEachRemaining(value -> headers.add(headerName, value));

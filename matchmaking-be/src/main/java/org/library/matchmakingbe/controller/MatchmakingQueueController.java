@@ -70,6 +70,11 @@ public class MatchmakingQueueController {
      * Get the current queue status for a player.
      * Returns: QUEUED, MATCHED (with matchId), or NOT_IN_QUEUE
      */
+    @PostMapping("/status")
+    public ResponseEntity<QueueStatusResponse> status(@RequestBody LeaveRequest body) {
+        return getStatus(body.playerId());
+    }
+
     @GetMapping("/status/{playerId}")
     public ResponseEntity<QueueStatusResponse> getStatus(@PathVariable String playerId) {
         access.playerName(playerId);

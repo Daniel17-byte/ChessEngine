@@ -45,7 +45,7 @@ public class MatchmakingQueueService {
     public QueueStatusResponse joinQueue(String playerId, String playerName, int rating) {
         // Already in queue?
         if (playerIndex.containsKey(playerId)) {
-            log.info("Player {} already in queue, returning current status", playerId);
+            log.info("Player already in queue");
             return getQueueStatus(playerId);
         }
 
@@ -64,9 +64,9 @@ public class MatchmakingQueueService {
                     RabbitMQConfig.ROUTING_KEY,
                     entry
             );
-            log.info("Published queue entry for player {} to RabbitMQ", playerId);
+            log.info("Published queue entry to RabbitMQ");
         } catch (Exception ex) {
-            log.warn("RabbitMQ unavailable while publishing queue entry for player {}. Continuing with in-memory matchmaking.", playerId, ex);
+            log.warn("RabbitMQ unavailable while publishing queue entry. Continuing with in-memory matchmaking.", ex);
         }
 
         // Add to in-memory queue
@@ -86,14 +86,14 @@ public class MatchmakingQueueService {
         QueueEntry removed = playerIndex.remove(playerId);
         if (removed != null) {
             waitingQueue.remove(removed);
-            log.info("Player {} left the queue", playerId);
+            log.info("Player left the queue");
             return new QueueStatusResponse(playerId, "NOT_IN_QUEUE", 0, waitingQueue.size(), null);
         }
 
         // Also check if player was matched
         Long matchId = matchedPlayers.remove(playerId);
         if (matchId != null) {
-            log.info("Player {} left after being matched (matchId={})", playerId, matchId);
+            log.info("Player left after being matched (matchId={})", matchId);
         }
 
         return new QueueStatusResponse(playerId, "NOT_IN_QUEUE", 0, waitingQueue.size(), null);

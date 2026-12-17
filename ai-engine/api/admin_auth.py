@@ -42,7 +42,7 @@ def install_admin_auth(app):
                       SECRET_KEY=hashlib.sha256(('chess-admin-session:' + token).encode()).hexdigest() if len(token) >= 32 else secrets.token_hex(32),
                       SESSION_COOKIE_NAME='chess_admin', SESSION_COOKIE_HTTPONLY=True,
                       SESSION_COOKIE_SAMESITE='Strict',
-                      SESSION_COOKIE_SECURE=os.environ.get('CHESS_SECURE_COOKIES', '0') == '1',
+                      SESSION_COOKIE_SECURE=os.environ.get('CHESS_SECURE_COOKIES', '0').strip().lower() in {'1', 'true', 'yes', 'on'},
                       PERMANENT_SESSION_LIFETIME=timedelta(hours=8))
 
     @app.before_request

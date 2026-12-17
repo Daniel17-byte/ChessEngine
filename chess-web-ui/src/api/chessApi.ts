@@ -4,6 +4,7 @@ const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "/api/game";
 export interface GameRequestContext {
     matchId?: number | string | null;
     playerId?: string | null;
+    ticket?: string;
     deferAi?: boolean;
     evaluation?: boolean;
     modelId?: string;
@@ -84,6 +85,8 @@ export const makeMove = async (
             },
             body: JSON.stringify({
                 move,
+                token: context?.matchId && !context.deferAi
+                    ? sessionStorage.getItem("chat:" + context.matchId) : undefined,
                 deferAi: context?.deferAi,
                 matchId: context?.matchId,
                 playerId: context?.playerId,
@@ -143,6 +146,7 @@ export const startNewGame = async (
             },
             body: JSON.stringify({
                 gameType,
+                ticket: context?.ticket,
                 playerColor,
                 aiStrategy,
                 modelId: context?.modelId,

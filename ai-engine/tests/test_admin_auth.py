@@ -81,3 +81,54 @@ def test_socket_origin_policy_matches_http(monkeypatch):
            'HTTP_X_FORWARDED_HOST': 'chess.local:3000', 'HTTP_X_FORWARDED_PROTO': 'http'}
     assert allowed_origin('http://chess.local:3000', env)
     assert not allowed_origin('http://other.local:3000', env)
+
+
+def test_http_api_rejects_untrusted_origins_and_bad_json():
+    import api.app as api
+    client = api.app.test_client()
+    path = '/api/game/start_new_game'
+    denied = client.post(path, headers={'Origin':'https://other.invalid'}, json={})
+    assert denied.status_code == 403
+    assert 'Access-Control-Allow-Origin' not in denied.headers
+    assert client.post(path, headers={'Sec-Fetch-Site':'cross-site'}, json={}).status_code == 403
+    assert client.post(path, json=['invalid']).status_code == 400
+    assert client.post(path, json={'matchId':{}}).status_code == 400
+    assert client.post(path, json={'value':'a' * 1048576}).status_code == 413
+
+
+def test_match_ticket_bound_to_player_color_and_match(monkeypatch):
+    import hmac
+    import api.app as api
+    key = b'x' * 32
+    monkeypatch.setitem(api.app.config, 'PROGRESS_SECRET', key)
+    client = api.app.test_client()
+    issued = int(time.time() * 1000)
+    sig = hmac.digest(key, f'seat:817:p1:white:{issued}'.encode(), 'sha256').hex()
+    data = dict(matchId=817, gameType='pvp', playerId='p1', playerColor='white')
+    start = '/api/game/start_new_game'
+    assert client.post(start, json=data).status_code == 403
+    data['ticket'] = f'{issued}.{sig}'
+    for change in (dict(playerId='p2'), dict(playerColor='black'), dict(matchId=818)):
+        assert client.post(start, json=dict(data, **change)).status_code == 403
+    try:
+        token = client.post(start, json=data).json['chatToken']
+        move = dict(matchId=817, playerId='p1', move='e2e4')
+        assert client.post('/api/game/make_move', json=move).status_code == 403
+        assert client.post('/api/game/make_move', json=dict(move, token='bad')).status_code == 403
+        assert client.post('/api/game/make_move', json=dict(move, token=token)).status_code == 200
+        assert client.post('/api/game/reset', json=move).status_code == 403
+        assert client.post(start, json=dict(move, gameType='ai')).status_code == 409
+        monkeypatch.setattr(time, 'time', lambda: issued/1000 + 31)
+        assert not api.valid_ticket('817','p1','white',data['ticket'])
+    finally:
+        api.game_sessions.pop('817', None)
+
+
+@pytest.mark.parametrize('flag', ['1', 'true'])
+def test_secure_admin_cookie(monkeypatch, flag):
+    monkeypatch.setenv('CHESS_ADMIN_TOKEN', 'a' * 48)
+    monkeypatch.setenv('CHESS_SECURE_COOKIES', flag)
+    instance = Flask(__name__)
+    install_admin_auth(instance)
+    response = instance.test_client().post('/api/admin/session', json={'token':'a' * 48})
+    assert 'Secure' in response.headers['Set-Cookie']

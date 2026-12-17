@@ -19,8 +19,8 @@ public class MatchmakingConsumer {
      */
     @RabbitListener(queues = RabbitMQConfig.QUEUE_NAME)
     public void onPlayerJoinQueue(QueueEntry entry) {
-        log.info("📩 RabbitMQ received queue entry: player={} ({}), rating={}",
-                entry.getPlayerName(), entry.getPlayerId(), entry.getRating());
+        log.info("📩 RabbitMQ received queue entry: player={}, rating={}",
+                entry.getPlayerName(), entry.getRating());
     }
 
     /**

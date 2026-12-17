@@ -1,0 +1,12 @@
+.git
+**/.env
+**/.env.*
+.progress-key
+**/.admin-token
+**/secrets
+**/token_lichess.txt
+**/node_modules
+**/.next
+**/venv
+**/target
+ai-engine

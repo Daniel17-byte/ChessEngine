@@ -10,7 +10,8 @@ from runtime.training_process import TrainingProcess
 from runtime.training_runs import RunStore, datasets, now
 from pathlib import Path
 from flask import Flask, request, jsonify, session
-from flask_cors import CORS
+import hmac
+from secrets import compare_digest
 from flask_socketio import SocketIO, emit, join_room, rooms, leave_room
 from redis.exceptions import RedisError
 from runtime.game_store import GameStore, key
@@ -39,7 +40,43 @@ RESOURCE_LOCK = layout.OUTPUTS / "job_runtime" / "engine.lock"
 
 app = Flask(__name__)
 install_admin_auth(app)
-CORS(app, resources={r"/*": {"origins": "*"}}, supports_credentials=True)
+app.config['MAX_CONTENT_LENGTH'] = 1024 * 1024
+
+
+@app.before_request
+def validate_api_request():
+    if not request.path.startswith('/api/'):
+        return
+    if not allowed_origin(request.headers.get('Origin'), request.environ):
+        return jsonify(error="Untrusted origin"), 403
+    if request.method in ('POST', 'PUT', 'PATCH', 'DELETE'):
+        if request.headers.get('Sec-Fetch-Site') == 'cross-site':
+            return jsonify(error="Cross-site request denied"), 403
+        if request.get_data() and not isinstance(request.get_json(silent=True), dict):
+            return jsonify(error="Expected JSON object"), 400
+        data = request.get_json(silent=True) or {}
+        for field in ('playerId', 'matchId'):
+            value = data.get(field)
+            if value is not None and (type(value) not in (str, int) or not 1 <= len(str(value)) <= 128):
+                return jsonify(error="Invalid identifier"), 400
+
+
+def valid_ticket(match_id, player, color, ticket):
+    key = app.config.get('PROGRESS_SECRET', b'')
+    if len(key) < 32 or not isinstance(ticket, str) or not re.fullmatch(r'[0-9]{13}[.][0-9a-f]{64}', ticket):
+        return False
+    issued, signature = ticket.split('.')
+    if abs(time.time() * 1000 - int(issued)) > 30000:
+        return False
+    message = f'seat:{match_id}:{player}:{color}:{issued}'.encode()
+    return compare_digest(hmac.digest(key, message, 'sha256').hex(), signature)
+
+
+def seat_authorized(state, player, token):
+    expected = state.get('chat_tokens', {}).get(str(player))
+    return bool(expected and isinstance(token, str) and compare_digest(expected.encode(), token.encode()))
+
+
 socketio = SocketIO(app, cors_allowed_origins=allowed_origin, async_mode="threading")
 
 def disconnect_admin_session(admin_id):
@@ -310,7 +347,7 @@ def set_player_color():
     if player_id:
         session['player_colors'][str(player_id)] = player_color
 
-    print(f"🎮 Player color set to: {color.upper()} (matchId={match_id}, playerId={player_id})")
+    print(f"🎮 Player color set to: {color.upper()} (matchId={match_id})")
     return jsonify({'message': f'Player is now playing as {color.upper()}', 'matchId': match_id})
 
 @app.route('/api/game/get_board', methods=['GET'])
@@ -368,6 +405,9 @@ def make_move():
         chess_move = chess.Move.from_uci(move)
     except ValueError:
         return jsonify({'error': 'Invalid UCI move', 'board': game.get_board_fen()}), 400
+
+    if session['game_type'] == 'pvp' and not seat_authorized(session, player_id, data.get('token')):
+        return jsonify(error="Player token required"), 403
 
     # Check if it's player's turn for this session/player
     if game.board.turn != player_color:
@@ -491,6 +531,8 @@ def reset():
     if session is None:
         return jsonify({'error': 'Match session not found', 'matchId': match_id}), 404
 
+    if session['game_type'] == 'pvp':
+        return jsonify(error="Start a new match instead of resetting PvP"), 403
     game = session['game']
     game.reset()
     return jsonify({
@@ -567,6 +609,9 @@ def start_new_game():
     if color not in ['white', 'black']:
         return jsonify({'error': 'Invalid player color'}), 400
 
+    if game_type == 'pvp' and not valid_ticket(match_id, player_id, color, data.get('ticket')):
+        return jsonify(error='Valid matchmaking ticket required'), 403
+
     # Validate AI strategy
     if ai_strategy not in (*PLAY_STRATEGIES, 'stockfish'):
         ai_strategy = 'model'
@@ -578,6 +623,8 @@ def start_new_game():
     with session_lock:
         now = time.time()
         existing = game_sessions.get(match_id)
+        if existing and existing.get('game_type') == 'pvp' and game_type != 'pvp':
+            return jsonify(error='Match already in use'), 409
         if game_type == 'pvp' and existing and existing.get('game_type') == 'pvp':
             session = existing
             registered = session['player_colors']
@@ -625,7 +672,6 @@ def start_new_game():
 
 @app.route('/api/game/chat', methods=['POST'])
 def match_chat():
-    import secrets
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify(error="Invalid request"), 400
@@ -635,8 +681,7 @@ def match_chat():
         return jsonify(error="Unknown match"), 404
     player = str(data.get('playerId'))
     with state['move_lock']:
-        expected = state.get('chat_tokens', {}).get(player)
-        if not expected or not secrets.compare_digest(expected.encode(), str(data.get('token')).encode()):
+        if not seat_authorized(state, player, data.get('token')):
             return jsonify(error="Chat unavailable"), 403
         messages = state.setdefault('chat', [])
         if 'message' in data:

@@ -29,7 +29,8 @@ class AuthRateLimit extends OncePerRequestFilter {
             throws ServletException, IOException {
         String path = request.getServletPath();
         long now = Instant.now().getEpochSecond();
-        if ("POST".equals(request.getMethod()) && (path.equals("/api/users") || path.equals("/api/users/authenticate"))
+        if ("POST".equals(request.getMethod()) && (path.equals("/api/users") || path.equals("/api/users/authenticate")
+                || path.equals("/api/admin/session"))
                 && !allow(request.getRemoteAddr(), now / 60)) {
             response.setStatus(429);
             response.setHeader("Retry-After", Long.toString(60 - now % 60));

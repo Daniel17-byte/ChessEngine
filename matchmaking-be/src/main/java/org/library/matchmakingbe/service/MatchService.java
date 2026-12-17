@@ -23,8 +23,12 @@ public class MatchService {
         return matchRepository.save(match);
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public Match joinMatch(Long matchId, String playerTwoId) {
-        Match match = getMatchById(matchId);
+        Match match = matchRepository.lockById(matchId).orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
+        if (match.getStatus() != MatchStatus.WAITING || match.getPlayerTwoId() != null
+                || playerTwoId.equals(match.getPlayerOneId()))
+            throw new ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT);
         match.setPlayerTwoId(playerTwoId);
         match.setStatus(MatchStatus.ONGOING);
         return matchRepository.save(match);

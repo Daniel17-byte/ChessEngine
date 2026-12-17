@@ -77,4 +77,41 @@ class ApiProxyControllerTests {
             assertEquals(200, proxy.proxyRequest(request, null).getStatusCode().value());
         } finally { server.stop(0); }
     }
+
+    @Test
+    void isolatesCredentialsAndRejectsAmbiguousPaths() throws Exception {
+        var seen = new java.util.concurrent.atomic.AtomicReference<com.sun.net.httpserver.Headers>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            seen.set(exchange.getRequestHeaders());
+            exchange.sendResponseHeaders(204, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            var proxy = new ApiProxyController(new WebConfig().restTemplate(), base, base, base, base, base);
+            var expected = java.util.Map.of("/api/admin", "chess_admin=a", "/api/game", "",
+                    "/api/users/refresh", "chess_access=b; chess_refresh=c", "/api/stats", "chess_access=b");
+            for (var entry : expected.entrySet()) {
+                var req = new MockHttpServletRequest("GET", entry.getKey());
+                req.setCookies(new jakarta.servlet.http.Cookie("chess_admin", "a"),
+                        new jakarta.servlet.http.Cookie("chess_access", "b"),
+                        new jakarta.servlet.http.Cookie("chess_refresh", "c"));
+                req.addHeader("Authorization", "Bearer untrusted");
+                req.addHeader("X-Forwarded-For", "untrusted");
+                req.addHeader("X_Progress_Identity", "untrusted");
+                proxy.proxyRequest(req, null);
+                assertEquals(entry.getValue(), java.util.Objects.toString(seen.get().getFirst("Cookie"), ""));
+                for (String name : java.util.List.of("Authorization", "X-Forwarded-For", "X_Progress_Identity"))
+                    assertFalse(seen.get().containsKey(name));
+            }
+            for (String path : java.util.List.of("/api/game/../admin", "/api/users/%2e%2e", "/api/game//models")) {
+                var req = new MockHttpServletRequest("GET", path);
+                var ex = assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                        () -> proxy.proxyRequest(req, null));
+                assertEquals(400, ex.getStatusCode().value());
+            }
+        } finally { server.stop(0); }
+    }
 }

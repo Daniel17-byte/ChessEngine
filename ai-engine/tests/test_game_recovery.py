@@ -10,6 +10,7 @@ from runtime.game_store import key
 @pytest.mark.parametrize("kind", ["ai", "pvp"])
 def test_resume_and_notify(monkeypatch, kind):
     import redis
+    monkeypatch.setattr(api, "valid_ticket", lambda *args: True)
     db = redis.Redis.from_url(os.environ["CHESS_TEST_REDIS_URL"])
     monkeypatch.setattr(api.game_store, "client", db)
     match = uuid.uuid4().hex
@@ -20,7 +21,9 @@ def test_resume_and_notify(monkeypatch, kind):
         api.notify_game("unrelated")
         assert not socket.get_received("/games")
         data = dict(matchId=match, playerId="one", gameType=kind, playerColor="white")
-        assert client.post("/api/game/start_new_game", json=data).status_code == 200
+        started = client.post("/api/game/start_new_game", json=data)
+        assert started.status_code == 200
+        data['token'] = started.json['chatToken']
         if kind == "pvp":
             assert client.post("/api/game/start_new_game", json=dict(data, playerId="two", playerColor="black")).status_code == 200
         socket.get_received("/games")

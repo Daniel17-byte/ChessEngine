@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { useChess, GameType, PlayerColor, AiOpponent } from "../context/ChessContext";
 import { getPlayerIdentity } from "../utils/playerIdentity";
 import { startNewGame } from "../api/chessApi";
-import { getMatchById, getQueueStatus, joinQueue, leaveQueue, QueueStatusResponse } from "../api/matchmakingApi";
+import { claimSeat, getQueueStatus, joinQueue, leaveQueue, QueueStatusResponse } from "../api/matchmakingApi";
 import styles from "./NewGameDialog.module.css";
 
 import {defaultOpening} from "./OpeningSelector";
@@ -39,18 +39,18 @@ const NewGameDialog: React.FC<NewGameDialogProps> = ({ isOpen, onClose }) => {
 
     const handleMatchedGameStart = async (matchId: number) => {
         const { playerId } = getPlayerIdentity();
-        const match = await getMatchById(matchId);
+        const match = await claimSeat(matchId, playerId);
         if (!match) {
             setQueueError("Am gasit meciul, dar nu am putut citi detaliile lui.");
             return;
         }
 
-        const isPlayerOne = match.playerOneId === playerId;
-        const assignedColor = isPlayerOne ? PlayerColor.WHITE : PlayerColor.BLACK;
-        const opponent = isPlayerOne ? match.playerTwoId || null : match.playerOneId || null;
+        const assignedColor = match.color === "white" ? PlayerColor.WHITE : PlayerColor.BLACK;
+        const opponent = match.opponent;
 
         const responseData = await startNewGame(GameType.PVP, assignedColor, selectedOpponent, {
             matchId,
+            ticket: match.ticket,
             playerId,
         });
         if (!responseData.success) {
