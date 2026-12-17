@@ -1,4 +1,5 @@
 from config import paths as layout
+from evaluation.benchmarks import admin_suite
 from search.opening_book import settings as book_settings, OPTIONS as OPENINGS
 from models.production_models import DEFAULT_MODEL, available_models, model_path
 from functools import wraps
@@ -728,7 +729,7 @@ def recovered_metric_events(directory):
 
 
 def recovered_runs(store, local_id):
-    records = store.history()
+    records = store.history(limit=None) if store is benchmark_store else store.history()
     for record in records:
         if record['status'] != 'running' or record['id'] == local_id:
             continue
@@ -973,7 +974,24 @@ def run_training(strategy, epochs, max_moves, white_strategy, black_strategy, fe
 @app.route('/api/admin/benchmarks', methods=['GET'])
 def get_benchmarks():
     records = recovered_runs(benchmark_store, benchmark_state['id'])
-    return jsonify({'running': benchmark_state['running'] or any(r['status'] == 'running' for r in records), 'runs': records})
+    previous = {}
+    for run in reversed(records):
+        if run['strategy'] != admin_suite.KIND:
+            continue
+        if run['status'] == 'running':
+            try:
+                report = json.loads((benchmark_store.root / run['id'] / 'report.json').read_text())
+                run['metrics'] = report['summary']
+            except (OSError, ValueError, KeyError):
+                pass
+        metrics = run['metrics']
+        if run['status'] == 'completed' and metrics.get('done') == run['config']['total']:
+            key = (json.dumps(run['config'], sort_keys=True), metrics['suiteHash'], metrics['judgeName'])
+            if key in previous:
+                run['previous'] = previous[key]['id']
+            previous[key] = run
+    return jsonify(running=benchmark_state['running'] or any(r['status'] == 'running' for r in records),
+                   runs=records, models=available_models())
 
 
 @app.route('/api/admin/benchmarks/<run_id>/report', methods=['GET'])
@@ -993,27 +1011,35 @@ def start_benchmark():
         data = request.get_json(silent=True)
         if not isinstance(data, dict):
             return jsonify({'error': 'Expected a JSON object'}), 400
-        pairs, max_plies = data.get('pairs', 4), data.get('max_plies', 200)
-        variant = data.get('variant', 'best')
-        mode = data.get('mode', 'policy')
-        simulations = data.get('simulations', 64)
-        if mode not in ('policy', 'mcts') or type(simulations) is not int or not 1 <= simulations <= 256:
-            return jsonify({'error': 'Invalid search mode or simulation budget'}), 400
-        if type(pairs) is not int or not 1 <= pairs <= 12 or type(max_plies) is not int or not 1 <= max_plies <= 400 or variant not in ('best', 'final'):
-            return jsonify({'error': 'Invalid benchmark settings'}), 400
-        try:
-            run = run_store.read(data.get('run_id'))
-            if run['strategy'] != 'csv' or run['status'] != 'completed':
-                return jsonify({'error': 'Choose a completed CSV run'}), 409
-            model_registry.verify_training_mapping(run_store.root / run['id'] / 'resume.pt')
-            source = run_store.root / run['id'] / ('model_best.pth' if variant == 'best' else 'model.pth')
-            candidate = model_registry.snapshot(source, run['id'], variant)
-            baseline = model_registry.snapshot(model_registry.active_path(), None, 'benchmark-baseline')
-            record = benchmark_store.create('paired-search-v2', {
-                'run_id': run['id'], 'variant': variant, 'pairs': pairs, 'max_plies': max_plies, 'mode': mode, 'simulations': simulations,
-                'candidate': candidate, 'baseline': baseline})
-        except (OSError, ValueError, RuntimeError, KeyError) as exc:
-            return jsonify({'error': f'Cannot prepare benchmark: {exc}'}), 400
+        if elo_state['is_running']:
+            return jsonify(error='Elo estimation already in progress'), 409
+        if data.get('kind') == admin_suite.KIND:
+            try:
+                record = benchmark_store.create(admin_suite.KIND, admin_suite.settings(data))
+            except (OSError, ValueError) as exc:
+                return jsonify(error=str(exc)), 400
+        else:
+            pairs, max_plies = data.get('pairs', 4), data.get('max_plies', 200)
+            variant = data.get('variant', 'best')
+            mode = data.get('mode', 'policy')
+            simulations = data.get('simulations', 64)
+            if mode not in ('policy', 'mcts') or type(simulations) is not int or not 1 <= simulations <= 256:
+                return jsonify({'error': 'Invalid search mode or simulation budget'}), 400
+            if type(pairs) is not int or not 1 <= pairs <= 12 or type(max_plies) is not int or not 1 <= max_plies <= 400 or variant not in ('best', 'final'):
+                return jsonify({'error': 'Invalid benchmark settings'}), 400
+            try:
+                run = run_store.read(data.get('run_id'))
+                if run['strategy'] != 'csv' or run['status'] != 'completed':
+                    return jsonify({'error': 'Choose a completed CSV run'}), 409
+                model_registry.verify_training_mapping(run_store.root / run['id'] / 'resume.pt')
+                source = run_store.root / run['id'] / ('model_best.pth' if variant == 'best' else 'model.pth')
+                candidate = model_registry.snapshot(source, run['id'], variant)
+                baseline = model_registry.snapshot(model_registry.active_path(), None, 'benchmark-baseline')
+                record = benchmark_store.create('paired-search-v2', {
+                    'run_id': run['id'], 'variant': variant, 'pairs': pairs, 'max_plies': max_plies, 'mode': mode, 'simulations': simulations,
+                    'candidate': candidate, 'baseline': baseline})
+            except (OSError, ValueError, RuntimeError, KeyError) as exc:
+                return jsonify({'error': f'Cannot prepare benchmark: {exc}'}), 400
         benchmark_process.prepare(benchmark_store.root / record["id"], RESOURCE_LOCK)
         benchmark_state.update(running=True, id=record['id'])
         try:
@@ -1037,12 +1063,15 @@ def run_benchmark(record):
     config = record['config']
     status, message = 'completed', 'Benchmark completed'
     try:
-        command = [sys.executable, '-u', '-m', 'evaluation.tournaments.compare_models',
-                   '--candidate', str(model_registry.snapshot_path(config['candidate'])),
-                   '--baseline', str(model_registry.snapshot_path(config['baseline'])),
-                   '--mapping', str(model_registry.mapping), '--output', str(directory / 'report.json'),
-                   '--pairs', str(config['pairs']), '--max-plies', str(config['max_plies']),
-                   '--mode', config.get('mode', 'policy'), '--simulations', str(config.get('simulations', 64))]
+        if record['strategy'] == admin_suite.KIND:
+            command = [sys.executable, '-u', '-m', 'evaluation.benchmarks.admin_suite', str(directory)]
+        else:
+            command = [sys.executable, '-u', '-m', 'evaluation.tournaments.compare_models',
+                       '--candidate', str(model_registry.snapshot_path(config['candidate'])),
+                       '--baseline', str(model_registry.snapshot_path(config['baseline'])),
+                       '--mapping', str(model_registry.mapping), '--output', str(directory / 'report.json'),
+                       '--pairs', str(config['pairs']), '--max-plies', str(config['max_plies']),
+                       '--mode', config.get('mode', 'policy'), '--simulations', str(config.get('simulations', 64))]
         with (directory / 'output.log').open('w') as output:
             process = benchmark_process.launch(command, cwd=ENGINE_ROOT, stdout=output, stderr=subprocess.STDOUT)
             process.wait()
@@ -1052,7 +1081,7 @@ def run_benchmark(record):
     finally:
         benchmark_process.finish()
         if benchmark_process.stop_requested.is_set():
-            status, message = 'stopped', 'Benchmark stopped; report may contain incomplete color pairs'
+            status, message = 'stopped', 'Benchmark stopped. Partial results are excluded from comparisons.'
         try:
             report = json.loads((directory / 'report.json').read_text())
             metrics = report.get('summary', {})

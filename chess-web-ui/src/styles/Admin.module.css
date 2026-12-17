@@ -488,3 +488,34 @@
 .container fieldset { min-width: 0; }
 .container select, .container input { max-width: 100%; }
 .select, .input { width: 100%; min-width: 0; }
+
+.tabs, .labHead {display:flex; align-items:center; flex-wrap:wrap; gap:8px}
+.tabs {justify-content:center; margin-bottom:22px}
+.labHead {justify-content:space-between}
+.labHead .tabs {margin:0}
+.lab {background:#fff; color:#192d3e; padding:clamp(14px,3vw,34px); border:1px solid #dce4ec; border-radius:18px; box-shadow:0 12px 40px #19314d0c; overflow-wrap:anywhere}
+.lab h2,.lab h3 {margin:12px 0}
+.lab p {line-height:1.55; margin:14px 0; color:#496077}
+.lab button,.tabs button {border:1px solid #cad6e2; background:white; color:#214056; padding:10px 16px; border-radius:9px; font-weight:600; cursor:pointer}
+.tabs button[aria-pressed=true],.lab .primary {background:#174f46; border-color:#174f46; color:white}
+.lab button:disabled,.lab fieldset:disabled {opacity:.55; cursor:default}
+.lab select,.lab input {border:1px solid #cad6e2; border-radius:8px; padding:10px; background:white; color:#152d40; min-width:0; max-width:100%}
+.lab a {color:#11685b; text-decoration:underline}
+.lab table {width:100%; text-align:left; border-collapse:collapse; white-space:nowrap; font-size:14px; font-variant-numeric:tabular-nums}
+.lab td,.lab th {border-bottom:1px solid #e3eaf0; padding:12px 10px}
+.lab th {background:#f0f5f8; color:#3e556b}
+.lab tr:hover {background:#f4faf9}
+.lab progress {width:100%; accent-color:#167562}
+.labGrid {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr)); gap:14px; border:0; margin:20px 0; padding:0; align-items:end}
+.labGrid label {display:grid; gap:7px; font-size:13px; font-weight:600}
+.labMetric {padding:16px; border:1px solid #dae6ec; border-radius:12px; background:#f6fafb; font-size:13px; color:#455e71}
+.labMetric strong {display:block; font-size:25px; margin:8px 0; color:#172f42}
+.lab small {font-size:13px}
+.gain {color:#08724b}
+.loss {color:#b13c25}
+.scrollTable {overflow:auto; max-height:430px; margin:14px 0 24px}
+.scrollTable th {position:sticky; top:0}
+.trend {display:flex; gap:12px; align-items:flex-end; overflow:auto; padding:16px 0}
+.trend div {display:grid; flex:1; gap:6px; min-width:78px; text-align:center; font-size:14px}
+.trend span {background:#9abcb8; border-radius:6px 6px 0 0}
+.trend div:last-child span {background:#14695d}

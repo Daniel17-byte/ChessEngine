@@ -259,3 +259,24 @@ For issues with training:
 
 **Happy Training! 🚀**
 
+
+## Benchmarks
+
+Open **Admin → Benchmarks → Position tests**. Start with Quick to establish a
+baseline, then use **Reuse settings** and **Run benchmark** after a change.
+The last complete result stays visible while another test runs. A comparison
+requires matching model ID, strategy, budgets, position set and Stockfish
+version and depth. The weights can change under the same ID. The report
+identifies this by SHA-256. Lower mean loss is better. The percentage in the
+chart measures loss reduction relative to the oldest of up to ten matching
+runs. It does not measure Elo.
+
+Full evaluates 500 standard positions, 60 tactical puzzles from the local
+Lichess CSV and 29 decisions with recorded clocks. Reference matches count
+the first move only. Stockfish judges the selected move after the model
+finishes. Use **Inspect positions** to review regressions and time overruns.
+Use **Candidate matches** to compare a CSV checkpoint against the active model.
+
+Reports persist in ai-engine/outputs/benchmark_runs locally or the
+ai_benchmark_runs volume under Docker Compose. Removing that volume removes
+the Docker history. Stop requests retain the last saved partial report.

@@ -59,6 +59,7 @@ function parseGameDetails(statusMsg: string) {
 }
 
 function AdminDashboard() {
+    const [benchmark, setBenchmark] = useState(false);
     const [strategies, setStrategies] = useState<TrainingStrategy[]>([]);
     const [selectedStrategy, setSelectedStrategy] = useState<string>("mirror_match");
     const [epochs, setEpochs] = useState<number>(100);
@@ -215,7 +216,12 @@ function AdminDashboard() {
         <>
             <Layout>
                 <div className={styles.container}>
-                    <h1 className={styles.title}>⚙️ Admin Panel - Model Training</h1>
+                    <h1 className={styles.title}>Admin panel</h1>
+                    <nav className={styles.tabs} aria-label="Admin sections">
+                        <button aria-pressed={!benchmark} onClick={() => setBenchmark(false)}>Training & models</button>
+                        <button aria-pressed={benchmark} onClick={() => setBenchmark(true)}>Benchmarks</button>
+                    </nav>
+                    {benchmark ? <ModelBenchmark runs={runs} training={Boolean(trainingStatus?.is_training || eloStatus?.is_running)} /> : <>
 
                     {(!trainingAvailable || !eloAvailable) && (
                         <div className={styles.errorBanner} role="status">
@@ -698,7 +704,7 @@ function AdminDashboard() {
                         </div>
                     </section>
 
-                    <div className={styles.infoSection}><ModelBenchmark runs={runs} training={Boolean(trainingStatus?.is_training)} /></div>
+
                     <div className={styles.infoSection}><ModelManagement runs={runs} training={Boolean(trainingStatus?.is_training)} /></div>
                     <div className={styles.infoSection}><TrainingComparison runs={runs} /></div>
 
@@ -720,6 +726,7 @@ function AdminDashboard() {
                             </div>
                         </div>
                     </div>
+                    </>}
                 </div>
             </Layout>
         </>

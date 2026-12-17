@@ -323,3 +323,24 @@ def test_mirror_resource_settings_reach_subprocess(client, monkeypatch, tmp_path
     api.run_mirror_match_training(1, 80, 'model', 'model', 'from_scratch')
     assert calls[0][calls[0].index('--workers') + 1] == '4'
     assert calls[0][calls[0].index('--worker-threads') + 1] == '2'
+
+
+def test_position_history_survives_reload_and_skips_partial(client, monkeypatch, tmp_path):
+    store = api.RunStore(tmp_path/'benchmarks')
+    monkeypatch.setattr(api, 'benchmark_state', {'running': False, 'id': None})
+    config = dict(model='miguelV2_best.pth', suite='quick', total=25, mode='model')
+    for status, judge in [('completed', 'SF'), ('stopped', 'SF'), ('completed', 'other'), ('completed', 'SF')]:
+        run = store.create('positions-v1', config)
+        store.update(run['id'], status=status, metrics=dict(done=25, suiteHash='abc', judgeName=judge))
+    monkeypatch.setattr(api, 'benchmark_store', api.RunStore(store.root))
+    runs = client.get('/api/admin/benchmarks').json['runs']
+    assert runs[0]['previous'] == runs[3]['id']
+    assert all('previous' not in row for row in runs[1:])
+
+
+@pytest.mark.parametrize('bad', [dict(depth=True), dict(judge=50), dict(model='../weights'),
+                                 dict(simulations=-1), dict(suite=[]), dict(milliseconds=0)])
+def test_bad_suite_settings(client, bad):
+    request = dict(kind='positions-v1', mode='model', model='miguelV2_best.pth', suite='quick',
+                   depth=5, milliseconds=500, simulations=96, judge=10)
+    assert client.post('/api/admin/benchmarks/start', json={**request, **bad}).status_code == 400

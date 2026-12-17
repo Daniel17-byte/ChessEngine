@@ -1,0 +1,144 @@
+"""Fixed position suites for the supervised admin worker."""
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import sys
+import time
+from collections import defaultdict
+from statistics import mean
+
+from models.production_models import model_path
+from runtime.job_supervisor import atomic_json
+
+ROOT = Path(__file__).parent
+KIND = 'positions-v1'
+SIZES = {'quick': 25, 'critical': 60, 'clocks': 29, 'standard': 500, 'full': 589}
+
+
+def settings(data):
+    config = {}
+    for key, options in [('suite', SIZES), ('mode', ('policy', 'model', 'hybrid', 'mcts')),
+                         ('depth', (3, 5, 7)), ('milliseconds', (150, 500, 1000, 2000)),
+                         ('simulations', (32, 96, 256, 512)), ('judge', (10, 14, 18))]:
+        value = data.get(key)
+        if type(value) not in (int, str) or value not in options:
+            raise ValueError(f'Invalid {key}')
+        config[key] = value
+    model_path(data.get('model') if isinstance(data.get('model'), str) else '')
+    config['model'] = data['model']
+    config['total'] = SIZES[config['suite']]
+    return config
+
+
+def positions(suite):
+    import chess
+    from evaluation.benchmarks.replay_mistakes import cases
+    if suite in ('quick', 'standard', 'full'):
+        counts = defaultdict(int)
+        for item in json.loads((ROOT/'search_500.json').read_text()):
+            category = item['category']
+            counts[category] += 1
+            if suite != 'quick' or counts[category] <= 5:
+                yield category, chess.Board(item['fen']), item['solution'], None, None
+    if suite in ('critical', 'full'):
+        for item in json.loads((ROOT/'critical.json').read_text()):
+            yield item['category'], chess.Board(item['fen']), item['solution'], None, None
+    if suite in ('clocks', 'full'):
+        clocks = json.loads((ROOT/'review_clocks.json').read_text())
+        for game, board, old, target in cases(ROOT/'mistakes.json'):
+            state, extra = clocks[f'{game}/{board.ply()+1}']
+            yield 'Lichess', board, target.uci(), old.uci(), (state, extra)
+
+
+def aggregate(rows):
+    if not rows:
+        return {'done': 0}
+    times = sorted(r['ms'] for r in rows)
+    return dict(done=len(rows), acpl=round(mean(r['loss'] for r in rows), 2),
+                best=round(100*mean(r['best'] == r['move'] for r in rows), 2),
+                blunders=sum(r['loss'] >= 200 for r in rows),
+                meanMs=round(mean(times), 1), p95=times[math.ceil(.95*len(times))-1],
+                over=sum(r['ms'] > r['budget'] for r in rows),
+                solved=sum(r['solution'] == r['move'] for r in rows),
+                targets=sum(bool(r['solution']) for r in rows),
+                repeated=sum(r['original'] == r['move'] for r in rows),
+                missedMate=sum(r['missedMate'] for r in rows),
+                nodes=sum(r['nodes'] for r in rows), simulations=sum(r['simulations'] for r in rows))
+
+
+def summary(rows):
+    groups = defaultdict(list)
+    for row in rows:
+        groups[row['category']].append(row)
+    return dict(**aggregate(rows), categories={k: aggregate(v) for k, v in groups.items()})
+
+
+def evaluate(bot, engine, config, case):
+    import chess.engine
+    from integrations.lichess.lichess_bot import choose_move, clock_limits
+    category, board, target, original, clocks = case
+    mode, depth, sims = config['mode'], config['depth'], config['simulations']
+    normal, maximum = None, config['milliseconds']/1000
+    if clocks:
+        state, extra = clocks
+        normal, maximum, depth, sims = clock_limits(state, board.turn, config['depth'], sims, mode, extra)
+    bot.mcts.reset_tree()
+    bot.mcts._cache.clear()
+    bot._recent_predictions.clear()
+    bot.last_search = {}
+    bot.last_depth = bot.mcts.last_simulations = 0
+    start = time.monotonic()
+    if mode == 'policy':
+        move = bot.select_move(board, 'pure_model')
+    else:
+        move = choose_move(bot, board, mode, sims, deadline=start+maximum, depth=depth,
+                           soft_deadline=start+normal if normal else None, extend=depth > config['depth'])
+    elapsed = round(1000*(time.monotonic()-start), 2)
+    if move not in board.legal_moves:
+        raise ValueError('Illegal benchmark move')
+    limit = chess.engine.Limit(depth=config['judge'])
+    info = engine.analyse(board, limit, game=object())
+    best = info['pv'][0]
+    chosen = info if best == move else engine.analyse(board, limit, root_moves=[move])
+    top, actual = [v['score'].pov(board.turn) for v in (info, chosen)]
+    def cp(score):
+        return max(-1000, min(1000, score.score(mate_score=10000)))
+    return dict(category=category, fen=board.fen(), move=move.uci(), best=best.uci(), original=original,
+                solution=target, loss=max(0, cp(top)-cp(actual)), score=str(actual), bestScore=str(top),
+                missedMate=(top.mate() or 0)>0 and (actual.mate() or 0)<=0,
+                ms=elapsed, budget=round(maximum*1000), depth=bot.last_depth,
+                nodes=bot.last_search.get('nodes', 0), simulations=bot.mcts.last_simulations,
+                clocks=clocks[0] if clocks else None)
+
+
+def run(directory):
+    os.environ['CHESS_INFERENCE_DEVICE'] = 'cpu'
+    import torch
+    import chess.engine
+    from core.chess_ai import ChessAI
+    from integrations.stockfish.stockfish_path import stockfish_path
+    torch.set_num_threads(2)
+    config = settings(json.loads((directory/'run.json').read_text())['config'])
+    bot = ChessAI(default_strategy='model', shared_inference=True, model_id=config['model'])
+    bot.opening_config = ('off', 8)
+    rows = []
+    items = list(positions(config['suite']))
+    if len(items) != config['total']:
+        raise ValueError('Incomplete suite')
+    digest = hashlib.sha256()
+    for name in ('search_500.json', 'critical.json', 'review_clocks.json', 'mistakes.json'):
+        digest.update((ROOT/name).read_bytes())
+    with chess.engine.SimpleEngine.popen_uci(stockfish_path()) as engine:
+        engine.configure({'Threads': 1, 'Hash': 32})
+        meta = dict(judgeName=engine.id['name'], suiteHash=digest.hexdigest(),
+                    weights=hashlib.sha256(model_path(config['model']).read_bytes()).hexdigest())
+        for item in items:
+            rows.append(evaluate(bot, engine, config, item))
+            if len(rows) == 1 or len(rows) % 5 == 0 or len(rows) == len(items) or item[-1]:
+                atomic_json(directory/'report.json', dict(config=config, cases=rows, summary={**summary(rows), **meta}))
+
+
+if __name__ == '__main__':
+    run(Path(sys.argv[1]))

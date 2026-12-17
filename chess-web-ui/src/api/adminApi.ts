@@ -261,17 +261,29 @@ export async function changeModel(action: "promote" | "rollback", run_id?: strin
     return data;
 }
 
+export type SuiteConfig = {suite: string; mode: string; model: string; depth: number; judge: number; milliseconds: number; simulations: number};
+export type SuiteMetrics = {
+    done: number; acpl: number; best: number; blunders: number; meanMs: number; p95: number; over: number;
+    solved: number; targets: number; repeated: number; missedMate: number; nodes: number; simulations: number;
+};
+export type SuiteRun = {
+    id: string; started_at: string; status: string; strategy: "positions-v1"; message?: string; previous?: string;
+    config: SuiteConfig & {total: number};
+    metrics: SuiteMetrics & {categories: Record<string, SuiteMetrics>; weights: string; judgeName: string; suiteHash: string};
+};
+export type BenchmarkData = {running: boolean; models: {id:string; name:string; available:boolean}[]; runs: (SuiteRun | BenchmarkRun)[]};
 export interface BenchmarkRun {
+    strategy: "paired-policy-v1" | "paired-search-v2";
     id: string; status: string; started_at: string; message?: string;
     config: { run_id: string; variant: string; pairs: number; max_plies: number; mode?: string; simulations?: number };
     metrics: { win?: number; draw?: number; loss?: number; capped?: number; score?: number | null; pairs?: { complete_scored_pairs: number; excluded_pairs: number; mean_score: number | null; bootstrap_95: [number, number] | null } };
 }
-export async function getBenchmarks(): Promise<{ running: boolean; runs: BenchmarkRun[] }> {
+export async function getBenchmarks(): Promise<BenchmarkData> {
     const res = await fetch(`${ADMIN_API_BASE}/benchmarks`, { credentials: "include" });
     if (!res.ok) throw new Error("Could not load benchmarks");
     return res.json();
 }
-export async function benchmarkAction(action: "start" | "stop", input?: { run_id: string; variant: string; pairs: number; max_plies: number; mode: string; simulations: number }): Promise<void> {
+export async function benchmarkAction(action: "start" | "stop", input?: (SuiteConfig & {kind:"positions-v1"}) | { run_id: string; variant: string; pairs: number; max_plies: number; mode: string; simulations: number }): Promise<void> {
     const res = await fetch(`${ADMIN_API_BASE}/benchmarks/${action}`, {
         method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input || {}),
     });
@@ -298,4 +310,14 @@ export async function adminSession(method: "GET" | "POST" | "DELETE", token?: st
     if (!response.ok) throw new Error(data.error || "Admin access failed");
     if (typeof data.authorized !== "boolean") throw new Error("Admin service returned an unexpected response");
     return data;
+}
+
+export type PositionResult = {
+    category:string; fen:string; move:string; best:string; loss:number; ms:number;
+    budget:number; solution:string|null; score:string; bestScore:string;
+};
+export async function benchmarkPositions(id:string):Promise<PositionResult[]> {
+    const response=await fetch(benchmarkReportUrl(id), {credentials:"include"});
+    if(!response.ok) throw new Error("Report unavailable");
+    return (await response.json()).cases;
 }

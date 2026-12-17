@@ -1,4 +1,7 @@
 "use client";
+import BenchmarkSuite from "./BenchmarkSuite";
+import styles from "../styles/Admin.module.css";
+import { BenchmarkData } from "../api/adminApi";
 import React, { useEffect, useState } from "react";
 import { benchmarkAction, benchmarkReportUrl, BenchmarkRun, getBenchmarks, TrainingRun } from "../api/adminApi";
 
@@ -9,7 +12,9 @@ export default function ModelBenchmark({ runs, training }: { runs: TrainingRun[]
     const [mode, setMode] = useState("policy");
     const [simulations, setSimulations] = useState(64);
     const [limit, setLimit] = useState(200);
-    const [history, setHistory] = useState<BenchmarkRun[]>([]);
+    const [data, setData] = useState<BenchmarkData>();
+    const history = data?.runs.filter((r): r is BenchmarkRun => r.strategy !== "positions-v1") ?? [];
+    const [paired, setPaired] = useState(false);
     const [running, setRunning] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -19,7 +24,7 @@ export default function ModelBenchmark({ runs, training }: { runs: TrainingRun[]
         const refresh = async () => {
             try {
                 const data = await getBenchmarks();
-                if (!cancelled) { setHistory(data.runs); setRunning(data.running); setLoadError(false); }
+                if (!cancelled) { setData(data); setRunning(data.running); setLoadError(false); }
             } catch { if (!cancelled) setLoadError(true); }
         };
         void refresh();
@@ -31,11 +36,23 @@ export default function ModelBenchmark({ runs, training }: { runs: TrainingRun[]
         try {
             await benchmarkAction(action, { run_id: run, variant, pairs, max_plies: limit, mode, simulations });
             const data = await getBenchmarks();
-            setHistory(data.runs); setRunning(data.running);
+            setData(data); setRunning(data.running);
         } catch (err) { setError(err instanceof Error ? err.message : "Benchmark failed"); }
         finally { setBusy(false); }
     };
-    return <section aria-label="Model benchmark">
+    return <section className={styles.lab} aria-label="Model benchmark">
+        <div className={styles.labHead}><h2>Benchmarks</h2>
+            <div className={styles.tabs}>
+                <button aria-pressed={!paired} onClick={() => setPaired(false)}>Position tests</button>
+                <button aria-pressed={paired} onClick={() => setPaired(true)}>Candidate matches</button>
+            </div>
+        </div>
+        {loadError && <p role="alert">Status unavailable. Retrying…</p>}
+        {training && <p>Training or Elo estimation is in progress.</p>}
+        {running && <button disabled={busy} onClick={() => act("stop")}>Stop active benchmark</button>}
+        {error && <p role="alert">{error}</p>}
+        {!paired ? <BenchmarkSuite data={data} disabled={!data || loadError || running || busy || training}
+            refresh={async () => { const next = await getBenchmarks(); setData(next); setRunning(next.running); }} /> : <>
         <h2>Candidate vs active model</h2>
         <p>Twelve fixed openings, both colors, equal CPU budgets. Choose policy-only or MCTS with a fixed simulation count. No exploration noise, Elo estimate or automatic promotion.</p>
         <fieldset disabled={busy || running || training} style={{ border: 0, padding: 0, minWidth: 0 }}>
@@ -54,10 +71,6 @@ export default function ModelBenchmark({ runs, training }: { runs: TrainingRun[]
             </div>
             <button disabled={!run || !Number.isInteger(limit) || limit < 1 || limit > 400} onClick={() => act("start")}>Start benchmark</button>
         </fieldset>
-        {running && <p role="status">Benchmark running… <button disabled={busy} onClick={() => act("stop")}>Stop benchmark</button></p>}
-        {training && <p>Wait for training to finish before benchmarking.</p>}
-        {error && <p role="alert">{error}</p>}
-        {loadError && <p role="alert">Benchmark status unavailable. Retrying…</p>}
         <p>Games reaching the ply limit are unscored, not counted as draws. Pair intervals resample complete, scored opening pairs (minimum four). They describe this fixed suite only; even a narrow interval does not establish general playing strength. Capped and incomplete pairs are excluded.</p>
         <div style={{ overflowX: "auto" }}><table style={{ width: "100%", textAlign: "left", borderSpacing: 10 }}>
             <thead><tr><th>Candidate</th><th>Status</th><th>W / D / L</th><th>Unscored</th><th>Score*</th><th>Pair score / interval</th><th>Report</th></tr></thead>
@@ -76,5 +89,5 @@ export default function ModelBenchmark({ runs, training }: { runs: TrainingRun[]
             </tr>)}</tbody>
         </table></div>
         <small>*Score on scored games only. Report includes exact weight hashes, starting positions, moves and timing.</small>
-    </section>;
+    </>}</section>;
 }
