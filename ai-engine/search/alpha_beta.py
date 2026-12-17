@@ -20,6 +20,7 @@ class Search:
         self.pvs = os.getenv("CHESS_PVS", "1") != "0"
         self.lmr = os.getenv("CHESS_LMR", "1") != "0"
         self.extend_checks = os.getenv("CHESS_CHECK_EXTENSIONS", "1") != "0"
+        self.tactical = os.getenv("CHESS_TACTICAL", "1") != "0"
         self.static = None
         self.table = {}
         self.order_cache = {}
@@ -149,7 +150,8 @@ class Search:
             reduce = (self.lmr and not probe and ply and depth >= 3 and index >= 2
                       and not b.is_check() and move not in killers and move != preferred
                       and not b.is_capture(move) and not move.promotion and not b.is_castling(move)
-                      and b.piece_type_at(move.from_square) != chess.PAWN)
+                      and b.piece_type_at(move.from_square) != chess.PAWN
+                      and not (self.tactical and b.kings & chess.BB_SQUARES[move.from_square]))
             b.push(move)
             try:
                 reduce = reduce and not b.is_check()

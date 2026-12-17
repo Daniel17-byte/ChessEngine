@@ -46,7 +46,7 @@ def run(job, engine):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--model', choices=MODELS, default=argparse.SUPPRESS)
-    parser.add_argument('--feature', choices=('all', *FLAGS), default='all')
+    parser.add_argument('--feature', choices=('all', 'TACTICAL', *FLAGS), default='all')
     parser.add_argument('--depth', type=int, default=7)
     parser.add_argument('--seconds', type=float, default=6.)
     parser.add_argument('--judge-depth', type=int, default=16)

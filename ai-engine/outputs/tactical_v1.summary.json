@@ -1,0 +1,463 @@
+{
+  "settings": {
+    "feature": "TACTICAL",
+    "depth": 5,
+    "seconds": 0.6,
+    "judge_depth": 12,
+    "workers": 4,
+    "threads": 1,
+    "output": "outputs/tactical_v1.jsonl"
+  },
+  "sha256": "ad2cf0ef117e95ea54548ffd35faf10872515ef7a28e26028a63d77b65fd2dcd",
+  "model": "miguelV2_best.pth",
+  "device": "cpu",
+  "judge": "Stockfish 17.1",
+  "total": {
+    "count": 500,
+    "cp_pairs": 488,
+    "puzzles": 200,
+    "changed": 34,
+    "off": {
+      "mean_cp": 52.53,
+      "blunders_200cp": 43,
+      "matches": 289,
+      "puzzle_first_move": 157,
+      "missed_winning_mate": 1,
+      "allowed_mate": 0,
+      "mean_ms": 304.58,
+      "mean_depth": 4.85,
+      "stats": {
+        "nodes": 93946,
+        "cutoffs": 23254,
+        "order_hits": 20646,
+        "qnodes": 10652,
+        "hits": 5247,
+        "scouts": 3300,
+        "pvs_research": 470,
+        "reductions": 1697,
+        "lmr_research": 335,
+        "check_extensions": 1229,
+        "retries": 154,
+        "null_probes": 357,
+        "null_cutoffs": 139,
+        "table_hits": 1203,
+        "null_rejected": 5
+      }
+    },
+    "on": {
+      "mean_cp": 40.83,
+      "blunders_200cp": 31,
+      "matches": 300,
+      "puzzle_first_move": 168,
+      "missed_winning_mate": 2,
+      "allowed_mate": 0,
+      "mean_ms": 335.85,
+      "mean_depth": 4.81,
+      "stats": {
+        "nodes": 106694,
+        "extra_candidates": 889,
+        "qnodes": 12391,
+        "cutoffs": 27194,
+        "order_hits": 23205,
+        "hits": 5222,
+        "scouts": 3979,
+        "pvs_research": 460,
+        "reductions": 1574,
+        "lmr_research": 303,
+        "check_extensions": 1475,
+        "retries": 150,
+        "null_probes": 378,
+        "null_cutoffs": 153,
+        "table_hits": 1604,
+        "null_rejected": 5
+      }
+    },
+    "delta_cp": -11.7,
+    "paired_bootstrap_95_cp": [
+      -19.76,
+      -4.9
+    ]
+  },
+  "categories": {
+    "defense": {
+      "count": 100,
+      "cp_pairs": 99,
+      "puzzles": 100,
+      "changed": 5,
+      "off": {
+        "mean_cp": 99.2,
+        "blunders_200cp": 19,
+        "matches": 79,
+        "puzzle_first_move": 80,
+        "missed_winning_mate": 0,
+        "allowed_mate": 0,
+        "mean_ms": 266.65,
+        "mean_depth": 4.8,
+        "stats": {
+          "nodes": 18396,
+          "qnodes": 2634,
+          "cutoffs": 4912,
+          "order_hits": 4258,
+          "hits": 1055,
+          "reductions": 262,
+          "retries": 62,
+          "check_extensions": 405,
+          "scouts": 719,
+          "null_probes": 81,
+          "table_hits": 545,
+          "pvs_research": 46,
+          "null_cutoffs": 31,
+          "lmr_research": 21
+        }
+      },
+      "on": {
+        "mean_cp": 75.2,
+        "blunders_200cp": 14,
+        "matches": 84,
+        "puzzle_first_move": 85,
+        "missed_winning_mate": 0,
+        "allowed_mate": 0,
+        "mean_ms": 295.98,
+        "mean_depth": 4.75,
+        "stats": {
+          "nodes": 20509,
+          "extra_candidates": 210,
+          "qnodes": 3000,
+          "cutoffs": 5553,
+          "order_hits": 4652,
+          "hits": 1047,
+          "reductions": 173,
+          "retries": 62,
+          "check_extensions": 466,
+          "scouts": 822,
+          "null_probes": 81,
+          "table_hits": 667,
+          "pvs_research": 46,
+          "null_cutoffs": 35,
+          "lmr_research": 19
+        }
+      },
+      "delta_cp": -24,
+      "paired_bootstrap_95_cp": [
+        -48.94,
+        -4.99
+      ]
+    },
+    "endgame": {
+      "count": 100,
+      "cp_pairs": 100,
+      "puzzles": 0,
+      "changed": 9,
+      "off": {
+        "mean_cp": 4.37,
+        "blunders_200cp": 0,
+        "matches": 40,
+        "puzzle_first_move": 0,
+        "missed_winning_mate": 0,
+        "allowed_mate": 0,
+        "mean_ms": 289.41,
+        "mean_depth": 4.94,
+        "stats": {
+          "nodes": 21356,
+          "cutoffs": 4995,
+          "order_hits": 4296,
+          "qnodes": 2307,
+          "reductions": 420,
+          "lmr_research": 119,
+          "scouts": 690,
+          "pvs_research": 107,
+          "hits": 978,
+          "check_extensions": 271,
+          "retries": 8,
+          "table_hits": 658
+        }
+      },
+      "on": {
+        "mean_cp": 5.8,
+        "blunders_200cp": 0,
+        "matches": 39,
+        "puzzle_first_move": 0,
+        "missed_winning_mate": 0,
+        "allowed_mate": 0,
+        "mean_ms": 333.73,
+        "mean_depth": 4.89,
+        "stats": {
+          "nodes": 24943,
+          "extra_candidates": 179,
+          "cutoffs": 6062,
+          "order_hits": 4977,
+          "qnodes": 2629,
+          "reductions": 333,
+          "lmr_research": 94,
+          "scouts": 858,
+          "pvs_research": 112,
+          "hits": 1124,
+          "check_extensions": 309,
+          "table_hits": 937,
+          "retries": 7
+        }
+      },
+      "delta_cp": 1.43,
+      "paired_bootstrap_95_cp": [
+        -0.12,
+        4.34
+      ]
+    },
+    "opening": {
+      "count": 100,
+      "cp_pairs": 100,
+      "puzzles": 0,
+      "changed": 4,
+      "off": {
+        "mean_cp": 11,
+        "blunders_200cp": 0,
+        "matches": 55,
+        "puzzle_first_move": 0,
+        "missed_winning_mate": 0,
+        "allowed_mate": 0,
+        "mean_ms": 343.98,
+        "mean_depth": 4.99,
+        "stats": {
+          "nodes": 19279,
+          "cutoffs": 4588,
+          "order_hits": 4092,
+          "qnodes": 1189,
+          "hits": 1136,
+          "scouts": 642,
+          "pvs_research": 128,
+          "reductions": 349,
+          "lmr_research": 72,
+          "check_extensions": 38,
+          "null_probes": 69,
+          "null_cutoffs": 14,
+          "null_rejected": 1,
+          "retries": 8
+        }
+      },
+      "on": {
+        "mean_cp": 11.3,
+        "blunders_200cp": 0,
+        "matches": 56,
+        "puzzle_first_move": 0,
+        "missed_winning_mate": 0,
+        "allowed_mate": 0,
+        "mean_ms": 367.27,
+        "mean_depth": 4.95,
+        "stats": {
+          "nodes": 20919,
+          "extra_candidates": 109,
+          "qnodes": 1376,
+          "cutoffs": 5095,
+          "order_hits": 4416,
+          "hits": 1134,
+          "scouts": 734,
+          "pvs_research": 129,
+          "reductions": 380,
+          "lmr_research": 72,
+          "check_extensions": 47,
+          "null_probes": 70,
+          "null_cutoffs": 12,
+          "null_rejected": 1,
+          "retries": 8
+        }
+      },
+      "delta_cp": 0.3,
+      "paired_bootstrap_95_cp": [
+        -2.19,
+        3.15
+      ]
+    },
+    "positional": {
+      "count": 100,
+      "cp_pairs": 100,
+      "puzzles": 0,
+      "changed": 4,
+      "off": {
+        "mean_cp": 24.08,
+        "blunders_200cp": 2,
+        "matches": 39,
+        "puzzle_first_move": 0,
+        "missed_winning_mate": 0,
+        "allowed_mate": 0,
+        "mean_ms": 310.55,
+        "mean_depth": 4.98,
+        "stats": {
+          "nodes": 19250,
+          "qnodes": 1598,
+          "cutoffs": 4635,
+          "order_hits": 4246,
+          "scouts": 653,
+          "pvs_research": 124,
+          "hits": 1113,
+          "reductions": 442,
+          "lmr_research": 97,
+          "retries": 17,
+          "null_probes": 75,
+          "null_cutoffs": 37,
+          "check_extensions": 116,
+          "null_rejected": 4
+        }
+      },
+      "on": {
+        "mean_cp": 23.95,
+        "blunders_200cp": 2,
+        "matches": 39,
+        "puzzle_first_move": 0,
+        "missed_winning_mate": 0,
+        "allowed_mate": 0,
+        "mean_ms": 324.68,
+        "mean_depth": 4.97,
+        "stats": {
+          "nodes": 21499,
+          "extra_candidates": 169,
+          "qnodes": 1827,
+          "cutoffs": 5332,
+          "order_hits": 4678,
+          "scouts": 772,
+          "pvs_research": 121,
+          "hits": 1114,
+          "reductions": 453,
+          "lmr_research": 91,
+          "retries": 17,
+          "null_probes": 75,
+          "null_cutoffs": 37,
+          "check_extensions": 152,
+          "null_rejected": 4
+        }
+      },
+      "delta_cp": -0.13,
+      "paired_bootstrap_95_cp": [
+        -1.76,
+        1.12
+      ]
+    },
+    "tactics": {
+      "count": 100,
+      "cp_pairs": 89,
+      "puzzles": 100,
+      "changed": 12,
+      "off": {
+        "mean_cp": 133.35,
+        "blunders_200cp": 22,
+        "matches": 76,
+        "puzzle_first_move": 77,
+        "missed_winning_mate": 1,
+        "allowed_mate": 0,
+        "mean_ms": 312.34,
+        "mean_depth": 4.56,
+        "stats": {
+          "nodes": 15665,
+          "qnodes": 2924,
+          "cutoffs": 4124,
+          "check_extensions": 399,
+          "order_hits": 3754,
+          "retries": 59,
+          "hits": 965,
+          "scouts": 596,
+          "null_probes": 132,
+          "reductions": 224,
+          "pvs_research": 65,
+          "null_cutoffs": 57,
+          "lmr_research": 26
+        }
+      },
+      "on": {
+        "mean_cp": 94.11,
+        "blunders_200cp": 15,
+        "matches": 82,
+        "puzzle_first_move": 83,
+        "missed_winning_mate": 2,
+        "allowed_mate": 0,
+        "mean_ms": 357.6,
+        "mean_depth": 4.48,
+        "stats": {
+          "nodes": 18824,
+          "extra_candidates": 222,
+          "qnodes": 3559,
+          "cutoffs": 5152,
+          "check_extensions": 501,
+          "order_hits": 4482,
+          "retries": 56,
+          "hits": 803,
+          "scouts": 793,
+          "null_probes": 152,
+          "reductions": 235,
+          "pvs_research": 52,
+          "null_cutoffs": 69,
+          "lmr_research": 27
+        }
+      },
+      "delta_cp": -39.24,
+      "paired_bootstrap_95_cp": [
+        -73.65,
+        -10.52
+      ]
+    }
+  },
+  "regressions": [
+    {
+      "delta_cp": 157,
+      "fen": "5k2/3b2q1/pn4p1/1rp2p2/8/8/1P2Q1P1/1K2R2R w - - 4 33",
+      "category": "tactics",
+      "off": "g2g4",
+      "on": "e2d2",
+      "best": "h1h8"
+    },
+    {
+      "delta_cp": 145,
+      "fen": "r3r1k1/1p3p1p/p1p3p1/8/6bP/Q3b1P1/PP2B3/R3K2R b KQ - 0 20",
+      "category": "tactics",
+      "off": "e3d2",
+      "on": "e3d4",
+      "best": "g4e2"
+    },
+    {
+      "delta_cp": 141,
+      "fen": "8/6pk/5r2/1Q3b2/8/p1K1P1R1/8/r7 w - - 6 38",
+      "category": "endgame",
+      "off": "b5e5",
+      "on": "e3e4",
+      "best": "b5a5"
+    },
+    {
+      "delta_cp": 105,
+      "fen": "rnbqkb1r/p1p2ppp/1p6/3PP3/8/N3P3/PP2P1PP/R2QKBNR b KQkq - 0 7",
+      "category": "opening",
+      "off": "f8b4",
+      "on": "d8h4",
+      "best": "f8b4"
+    },
+    {
+      "delta_cp": 46,
+      "fen": "rn1qk2r/p2p1ppp/1p2p3/2b5/Q1P1b3/5NP1/PP2PPBP/R1B1K2R w KQkq - 0 10",
+      "category": "opening",
+      "off": "e1g1",
+      "on": "b2b4",
+      "best": "c1f4"
+    },
+    {
+      "delta_cp": 28,
+      "fen": "r4r2/1ppk2p1/2pnpb2/p6p/P4B2/1P1R1N1P/2P2PP1/4R1K1 b - - 2 20",
+      "category": "positional",
+      "off": "a8e8",
+      "on": "c6c5",
+      "best": "a8e8"
+    },
+    {
+      "delta_cp": 28,
+      "fen": "2r5/1p2k2p/4p1p1/2ppP1p1/b7/P1K1PPP1/1P4BP/4R3 w - - 1 30",
+      "category": "positional",
+      "off": "b2b3",
+      "on": "g2h3",
+      "best": "e1a1"
+    },
+    {
+      "delta_cp": 9,
+      "fen": "7k/8/8/2p1K3/1nP5/8/B7/8 w - - 13 72",
+      "category": "endgame",
+      "off": "a2b1",
+      "on": "a2b3",
+      "best": "a2b1"
+    }
+  ]
+}

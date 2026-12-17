@@ -37,6 +37,8 @@ def positions(path):
 def play(bot, board, args, enabled):
     flags = {'CHESS_' + flag: str(int(enabled or args.feature not in ('all', flag)))
              for flag in FLAGS}
+    if args.feature == 'TACTICAL':
+        flags['CHESS_TACTICAL'] = str(int(enabled))
     with patch.dict(os.environ, flags):
         bot._recent_predictions.clear()
         start = time.monotonic()

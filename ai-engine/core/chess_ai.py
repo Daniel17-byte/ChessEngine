@@ -419,6 +419,18 @@ class ChessAI:
                 return legal
             if b.pieces_mask(chess.PAWN, b.turn) & (chess.BB_RANK_7 if b.turn else chess.BB_RANK_2):
                 return top + [m for m in legal if m.promotion and m not in top]
+            if search.tactical and ply <= 1 and not (ply == 0 and shortlist):
+                # Rescue forcing moves beyond the policy cutoff, including sacrifices.
+                extras = []
+                for move in self._get_legal_and_top_model_moves(b, pred, len(legal), move_cache)[1]:
+                    if move in top:
+                        continue
+                    if b.gives_check(move) or (b.is_capture(move) and see(b, move, stop) >= 300):
+                        extras.append(move)
+                        if len(extras) >= 2 - ply:
+                            break
+                search.stats['extra_candidates'] += len(extras)
+                return top + extras
             return top
 
         def static_value(b):
