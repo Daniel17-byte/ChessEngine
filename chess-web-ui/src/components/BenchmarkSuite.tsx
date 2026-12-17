@@ -4,7 +4,7 @@ import {benchmarkPositions, PositionResult, benchmarkAction, benchmarkReportUrl,
 import s from "../styles/Admin.module.css";
 
 const suites: Record<string,string> = {
-    quick:"Quick · 25", standard:"Standard · 500", critical:"Critical puzzles · 60",
+    quick:"Quick · 25", conversion:"Conversion · 8", standard:"Standard · 500", critical:"Critical puzzles · 60",
     clocks:"Lichess clocks · 29", full:"Full · 589"
 };
 const defaults: SuiteConfig = {suite:"quick", model:"miguelV2_best.pth", mode:"model", depth:5, milliseconds:500, simulations:96, judge:14};
@@ -72,6 +72,7 @@ function Result({run,previous}:{run:SuiteRun; previous?:SuiteRun}) {
         ["blunders","Blunders ↓","",false],["missedMate","Missed mates ↓","",false],
         ["meanMs","Mean time ↓"," ms",false],["p95","P95 time ↓"," ms",false],["over","Over budget ↓","",false]
     ];
+    if (run.config.suite==="conversion") cards.push(["violations","Failed checks ↓","",false]);
     return <>
         <div className={s.labHead}><h3>{suites[run.config.suite]} · {run.config.model} · {run.config.mode}</h3>
             <a href={benchmarkReportUrl(run.id)} target="_blank" rel="noreferrer">JSON report ↗</a></div>
@@ -112,6 +113,7 @@ export default function BenchmarkSuite({data,disabled,refresh}:{data?:BenchmarkD
     }
     return <>
         <p>Evaluate production models on fixed positions. Full covers openings, positional play, tactics, defense, endgames, sacrifices, quiet moves, promotions, mates and real Lichess clocks.</p>
+        {config.suite==="conversion" && <p>Checks three decisions from melsh_bot vs Miguel V2, four queen safety variants and a forced queen sacrifice. Failed checks count specific mistakes, independent of Stockfish agreement.</p>}
         <fieldset className={s.labGrid} disabled={disabled||busy}>
             <label>Suite<select value={config.suite} onChange={e=>set({...config,suite:e.target.value})}>{Object.entries(suites).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
             <label>Model<select value={config.model} onChange={e=>set({...config,model:e.target.value})}>{data?.models.map(m=><option disabled={!m.available} key={m.id} value={m.id}>{m.name}</option>)}</select></label>

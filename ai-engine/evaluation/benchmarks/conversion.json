@@ -1,0 +1,10 @@
+[
+  {"category":"avoidStalemate","fen":"8/8/8/8/6k1/5p2/6p1/6K1 b - - 1 74","avoid":["g4g3","f3f2"],"game":"2rAsG8jq"},
+  {"category":"promotionTiming","fen":"8/5pk1/6p1/8/8/K3p3/1R1p2q1/8 b - - 1 59","solution":"g2a8","game":"2rAsG8jq"},
+  {"category":"queenSafety","fen":"8/5pk1/6p1/8/8/1K6/4q3/8 b - - 1 62","avoid":["e2b2"],"game":"2rAsG8jq"},
+  {"category":"queenSafety","fen":"8/5ppk/8/8/8/1K6/4q3/8 b - - 0 62","avoid":["e2b2"]},
+  {"category":"queenSafety","fen":"8/5pp1/6k1/8/8/1K6/4q3/8 b - - 0 62","avoid":["e2b2"]},
+  {"category":"queenSafety","fen":"8/5pp1/8/6k1/8/1K6/4q3/8 b - - 0 62","avoid":["e2b2"]},
+  {"category":"queenSafety","fen":"8/5pp1/8/7k/8/1K6/4q3/8 b - - 0 62","avoid":["e2b2"]},
+  {"category":"forcedSacrifice","fen":"5r1k/6pp/7N/3Q4/8/8/8/K7 w - - 0 1","solution":"d5g8"}
+]

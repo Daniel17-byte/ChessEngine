@@ -1,6 +1,7 @@
 from config import paths as layout
 from pathlib import Path
 import chess
+import logging
 import chess.engine
 import random
 import time
@@ -25,7 +26,7 @@ from models.chess_net import ChessNet, load_chessnet_auto
 from models.production_models import DEFAULT_MODEL, MODELS, model_path as production_model_path
 from search.mcts import MCTS
 from search.repetition import tactical_choice, material
-from search.endgames import table_move, table_value
+from search.endgames import root_solution, table_value
 from search.opening_book import book_move
 from fastgame.tactics import quiet, balance, see
 from search.alpha_beta import Search
@@ -209,6 +210,10 @@ class ChessAI:
             # MCTS selects candidates, then alpha-beta checks their continuations.
             if board.is_game_over():
                 return None
+            exact, self.last_mate = root_solution(board, depth)
+            if exact is not None:
+                self.mcts.reset_tree()
+                return exact
             shortlist = self.mcts.shortlist(board, simulations=96, count=3)
             return self.get_best_move_from_model(board, top_n=3, depth=depth, shortlist=shortlist)
         elif strategy == 'model':
@@ -344,15 +349,16 @@ class ChessAI:
             now = time.monotonic()
             mate_deadline = now + (deadline - now) * (0.10 if extend_search else 0.20)
         cancel = getattr(self, "cancel_event", None)
+        exact, self.last_mate = root_solution(board, depth or DEFAULT_DEPTH, deadline, cancel)
+        if exact is not None:
+            self.last_search['table_hits'] = 1
+            return exact
         self.last_mate = forced_mate(board, DEFAULT_DEPTH if depth is None else depth, mate_deadline, **({"cancel": cancel} if cancel else {}))
         if cancel is not None and cancel.is_set():
             raise TimeoutError
         if self.last_mate:
             return self.last_mate[0]
         improve = os.getenv("CHESS_CONVERSION", "1") != "0"
-        exact = table_move(board, deadline)
-        if exact is not None:
-            return exact
         if depth is None:
             depth = 1
 
@@ -510,6 +516,8 @@ class ChessAI:
                 self.last_depth = target
                 self.last_widths = (min(widths[0], len(legal_moves)), widths[1])
             # A win in the restricted policy tree is not a proven forced mate.
+        if deadline is not None and self.last_depth == 1:
+            logging.getLogger(__name__).info("Policy fallback: no completed search iteration")
         if best_move and best_move in legal_moves:
             if improve and top_n >= 3 and not shortlist:
                 # A draw by repetition may be one opponent reply away. Look at
@@ -519,7 +527,7 @@ class ChessAI:
                                           search.stats, cancel)
             return tactical_choice(board, best_move, ranked_moves, deadline)
 
-        return top_moves[0] if top_moves else random.choice(legal_moves)
+        return tactical_choice(board, top_moves[0], ranked_moves, deadline)
 
     def _evaluate_board_python(self, board: chess.Board) -> float:
         my_color = chess.WHITE if self.is_white else chess.BLACK

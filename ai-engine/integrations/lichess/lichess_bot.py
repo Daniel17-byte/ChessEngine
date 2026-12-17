@@ -20,6 +20,8 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 import chess
 from search.mate_search import DEFAULT_DEPTH
+from search.endgames import root_solution
+from search.repetition import prevent_stalemate
 from search.opening_book import OPTIONS, book_move
 from models.production_models import MODELS, DEFAULT_MODEL
 
@@ -72,6 +74,13 @@ def choose_move(bot, board, strategy='mcts', simulations=4000, *, deadline=None,
         bot.mcts.reset_tree()
         return bot.last_book_move
     if strategy == 'hybrid':
+        exact, bot.last_mate = root_solution(board, depth, deadline, getattr(bot, 'cancel_event', None))
+        if exact is not None:
+            bot.last_depth, bot.last_target, bot.last_widths = 0, depth, (0, 0)
+            bot.last_search = {'table_hits': 1}
+            bot.mcts.last_simulations = 0
+            bot.mcts.reset_tree()
+            return exact
         # Leave at least 75% of the budget for the neural alpha-beta search.
         now = time.monotonic()
         remaining = None if deadline is None else deadline - now
@@ -323,9 +332,14 @@ class Runner:
                                 if self.strategy == 'hybrid' and self.bot.last_book_move is None:
                                     mode += f' mcts={self.bot.mcts.last_simulations}/{min(simulations, HYBRID_CAP)}'
                         LOG.info('%s clocks (ms): white=%s black=%s', game_id, state.get('wtime'), state.get('btime'))
-                        elapsed = time.monotonic() - started
                         if move is None or move not in board.legal_moves:
                             raise ValueError('Model returned an illegal move')
+                        safe = prevent_stalemate(board, move)
+                        if safe != move:
+                            LOG.warning('%s: final safety check %s -> %s', game_id, move, safe)
+                            self.bot.mcts.reset_tree()
+                            move = safe
+                        elapsed = time.monotonic() - started
                         self.api.request(f'/api/bot/game/{game_id}/move/{move.uci()}', post=True)
                         submitted = moves
                         if (self.ponder_seconds and not self.stop.is_set() and

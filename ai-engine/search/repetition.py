@@ -126,7 +126,117 @@ def protected_move(board, chosen, alternatives, deadline=None, *, rejected=()):
     return fallback
 
 
+def prevent_stalemate(board, chosen):
+    """Last line of defense, independent of policy, pondering and search timeout."""
+    if chosen is None:
+        return chosen
+    work = board.copy(stack=False)
+    work.push(chosen)
+    if not work.is_stalemate() or material(board, board.turn) <= 0:
+        return chosen
+    from search.endgames import table_move
+    from search.mate_search import forced_mate
+    exact = table_move(board, time.monotonic() + .005)
+    if exact is not None:
+        return exact
+    work = board.copy()
+    # With no tables, require an alternative retaining an edge after every capture.
+    for move in board.legal_moves:
+        if move == chosen:
+            continue
+        work.push(move)
+        try:
+            if work.is_checkmate():
+                return move
+            if (work.is_game_over() or work.is_repetition(3) or work.is_fifty_moves()
+                    or forced_mate(work, 1) or not safe_replies(work, board.turn, 1, None)):
+                continue
+            LOG.warning("Stalemate avoided: %s -> %s", chosen, move)
+            return move
+        finally:
+            work.pop()
+    return chosen
+
+
+def queen_guard(board, chosen, alternatives, deadline):
+    """Check all exposed queens, including those left hanging by a different piece."""
+    from fastgame.tactics import balance, quiet, see
+    from search.mate_search import forced_mate, forcing_mate
+    side = board.turn
+    queens = board.queens & board.occupied_co[side]
+    if not queens or material(board, side) < 3:
+        return chosen, False
+    work = board.copy()
+    work.push(chosen)
+    if work.is_game_over() or work.is_repetition(3) or work.is_fifty_moves():
+        return chosen, False
+    now = time.monotonic()
+    stop = now + .025
+    if deadline is not None:
+        stop = max(now + .004, min(stop, deadline))
+    try:
+        replies = work.generate_legal_captures(to_mask=work.queens & work.occupied_co[side])
+        if not any(see(work, reply, stop) >= 300 for reply in replies):
+            return chosen, False
+        initial = balance(board)
+        # A sacrifice is sound if every reply allows a proven mating continuation.
+        proof_stop = min(stop, time.monotonic() + .010)
+        for reply in list(work.legal_moves):
+            work.push(reply)
+            proven = (not work.is_game_over() and not work.is_repetition(3)
+                      and not work.is_fifty_moves() and forcing_mate(work, 5, proof_stop))
+            work.pop()
+            if not proven:
+                break
+        else:
+            return chosen, True
+        settled = -quiet(work, depth=4, deadline=stop)
+        # Promotion can mask the loss of an existing queen. Look for an
+        # intermezzo with check that preserves it and still wins material.
+        intermezzo = settled >= initial - 200
+        if intermezzo and chosen.promotion != chess.QUEEN:
+            return chosen, False
+        work.pop()
+        candidates = work.legal_moves if intermezzo else alternatives()
+        for move in candidates:
+            if time.monotonic() >= stop:
+                break
+            if move == chosen:
+                continue
+            if intermezzo and (not (queens & chess.BB_SQUARES[move.from_square])
+                               or not work.gives_check(move)):
+                continue
+            work.push(move)
+            try:
+                if work.is_checkmate():
+                    return move, False
+                if intermezzo and any(work.generate_legal_captures(to_mask=work.queens & work.occupied_co[side])):
+                    continue
+                if (work.is_game_over() or work.is_repetition(2) or work.is_fifty_moves()
+                        or -quiet(work, depth=4, deadline=stop) < (settled + 300 if intermezzo else initial - 100)
+                        or forced_mate(work, 3, stop) or time.monotonic() >= stop):
+                    continue
+                LOG.info("Queen safety: %s -> %s", chosen, move)
+                return move, False
+            finally:
+                work.pop()
+    except TimeoutError:
+        pass
+    return chosen, False
+
+
 def tactical_choice(board, chosen, alternatives, deadline=None, *, rejected=()):
+    def ranked():
+        return (m for m in alternatives() if m not in rejected)
+
+    chosen, proven = queen_guard(board, chosen, ranked, deadline)
+    if proven:
+        return chosen
+    move = _tactical_choice(board, chosen, alternatives, deadline, rejected=rejected)
+    return prevent_stalemate(board, move)
+
+
+def _tactical_choice(board, chosen, alternatives, deadline=None, *, rejected=()):
     """Check forcing replies, keeping the neural preference on inconclusive lines."""
     from fastgame.tactics import balance, quiet, see
     from search.mate_search import forced_mate

@@ -264,7 +264,7 @@ export async function changeModel(action: "promote" | "rollback", run_id?: strin
 export type SuiteConfig = {suite: string; mode: string; model: string; depth: number; judge: number; milliseconds: number; simulations: number};
 export type SuiteMetrics = {
     done: number; acpl: number; best: number; blunders: number; meanMs: number; p95: number; over: number;
-    solved: number; targets: number; repeated: number; missedMate: number; nodes: number; simulations: number;
+    violations: number; solved: number; targets: number; repeated: number; missedMate: number; nodes: number; simulations: number;
 };
 export type SuiteRun = {
     id: string; started_at: string; status: string; strategy: "positions-v1"; message?: string; previous?: string;

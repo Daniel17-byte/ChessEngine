@@ -10,9 +10,10 @@ import random
 import numpy as np
 import torch
 import chess
+import logging
 from search.mate_search import forced_mate
 from search.repetition import tactical_choice
-from search.endgames import table_move
+from search.endgames import root_solution
 from search.native_search import search as native
 
 try:
@@ -379,6 +380,12 @@ class MCTS:
         """
         depth = self.mate_depth if mate_depth is None else mate_depth
         self.last_mate = None
+        if self.draw_on_threefold and not add_noise:
+            exact, self.last_mate = root_solution(board, depth, deadline, getattr(self, 'cancel_event', None))
+            if exact is not None:
+                self.last_simulations = 0
+                self.reset_tree()
+                return exact
         if depth is not None:
             # Leave most of the clock budget for simulations.
             now = time.monotonic()
@@ -391,12 +398,6 @@ class MCTS:
                 self.last_simulations = 0
                 self.reset_tree()
                 return self.last_mate[0]
-        if self.draw_on_threefold and not add_noise:
-            exact = table_move(board, deadline)
-            if exact is not None:
-                self.last_simulations = 0
-                self.reset_tree()
-                return exact
         root = self._acquire_root(board, add_noise=add_noise)
         search_deadline = deadline
         if deadline is not None and self.draw_on_threefold:
@@ -405,12 +406,15 @@ class MCTS:
         self.last_simulations = self._run_simulations(root, board, simulations, search_deadline)
         # When even one batch would be too late, use the highest legal policy prior.
         if self.last_simulations == 0 and root.children:
+            logging.getLogger(__name__).info("Policy fallback: no completed MCTS simulation")
             best = max(root.children, key=lambda child: child.prior).move
         else:
             best = root.best_move_by_visits()
         if best is None:
             legal = list(board.legal_moves)
-            return random.choice(legal) if legal else None
+            if not legal:
+                return None
+            best = random.choice(legal)
 
         if self.draw_on_threefold and not add_noise:
             def ranked_moves():

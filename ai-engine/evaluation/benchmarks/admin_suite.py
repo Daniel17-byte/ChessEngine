@@ -14,7 +14,7 @@ from runtime.job_supervisor import atomic_json
 
 ROOT = Path(__file__).parent
 KIND = 'positions-v1'
-SIZES = {'quick': 25, 'critical': 60, 'clocks': 29, 'standard': 500, 'full': 589}
+SIZES = {'conversion': 8, 'quick': 25, 'critical': 60, 'clocks': 29, 'standard': 500, 'full': 589}
 
 
 def settings(data):
@@ -35,6 +35,9 @@ def settings(data):
 def positions(suite):
     import chess
     from evaluation.benchmarks.replay_mistakes import cases
+    if suite == 'conversion':
+        for item in json.loads((ROOT/'conversion.json').read_text()):
+            yield item['category'], chess.Board(item['fen']), item.get('solution'), None, None
     if suite in ('quick', 'standard', 'full'):
         counts = defaultdict(int)
         for item in json.loads((ROOT/'search_500.json').read_text()):
@@ -63,6 +66,7 @@ def aggregate(rows):
                 over=sum(r['ms'] > r['budget'] for r in rows),
                 solved=sum(r['solution'] == r['move'] for r in rows),
                 targets=sum(bool(r['solution']) for r in rows),
+                violations=sum(r.get('violation', False) for r in rows),
                 repeated=sum(r['original'] == r['move'] for r in rows),
                 missedMate=sum(r['missedMate'] for r in rows),
                 nodes=sum(r['nodes'] for r in rows), simulations=sum(r['simulations'] for r in rows))
@@ -128,6 +132,11 @@ def run(directory):
     if len(items) != config['total']:
         raise ValueError('Incomplete suite')
     digest = hashlib.sha256()
+    checks = {}
+    if config['suite'] == 'conversion':
+        content = (ROOT/'conversion.json').read_bytes()
+        digest.update(content)
+        checks = {r['fen']: r for r in json.loads(content)}
     for name in ('search_500.json', 'critical.json', 'review_clocks.json', 'mistakes.json'):
         digest.update((ROOT/name).read_bytes())
     with chess.engine.SimpleEngine.popen_uci(stockfish_path()) as engine:
@@ -136,6 +145,11 @@ def run(directory):
                     weights=hashlib.sha256(model_path(config['model']).read_bytes()).hexdigest())
         for item in items:
             rows.append(evaluate(bot, engine, config, item))
+            if checks:
+                row = rows[-1]
+                rule = checks[row['fen']]
+                row['violation'] = (row['move'] in rule.get('avoid', [])
+                                    or row['move'] != rule.get('solution', row['move']))
             if len(rows) == 1 or len(rows) % 5 == 0 or len(rows) == len(items) or item[-1]:
                 atomic_json(directory/'report.json', dict(config=config, cases=rows, summary={**summary(rows), **meta}))
 
