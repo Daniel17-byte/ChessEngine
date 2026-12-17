@@ -1,7 +1,26 @@
 import type { MoveEntry } from "../api/chessApi";
 
 export type RecordGame = {id:string; opponent:string; color:string; moves:MoveEntry[]; date:number; result:string};
+export function historyEnabled(owner: string) {
+    try {
+        return !!owner && localStorage.getItem("reviewOptIn:" + owner) === "1";
+    } catch { return false; }
+}
+
+export function setHistoryPreference(owner: string, allow: boolean) {
+    if (allow) localStorage.setItem("reviewOptIn:" + owner, "1");
+    else {
+        localStorage.removeItem("reviewOptIn:" + owner);
+        localStorage.removeItem("reviews:" + owner);
+    }
+}
+
+export function saveReviews(owner: string, games: RecordGame[]) {
+    if (historyEnabled(owner)) localStorage.setItem("reviews:" + owner, JSON.stringify(games.slice(0, 10)));
+}
+
 export function recent(owner:string):RecordGame[] {
+    if (!historyEnabled(owner)) return [];
     try {
         const games = JSON.parse(localStorage.getItem("reviews:"+owner) || "[]");
         return Array.isArray(games) ? games : [];

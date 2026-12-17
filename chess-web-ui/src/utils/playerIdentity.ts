@@ -1,6 +1,6 @@
 let memoryGuestId: string | undefined;
 
-export const getPlayerIdentity = (): { playerId: string; playerName: string } => {
+export const getPlayerIdentity = (create = true): { playerId: string; playerName: string } => {
     try {
         const stored = sessionStorage.getItem("user");
         const user = stored ? JSON.parse(stored) : null;
@@ -15,6 +15,7 @@ export const getPlayerIdentity = (): { playerId: string; playerName: string } =>
     const key = "guest_matchmaking_player_id";
     let existing: string | null = null;
     try { existing = localStorage.getItem(key); } catch { /* Storage may be disabled. */ }
+    if (!existing && !memoryGuestId && !create) return { playerId: "", playerName: "Guest" };
     // getRandomValues also works on plain HTTP LAN origins, unlike randomUUID.
     const playerId = existing || memoryGuestId || `guest-${crypto.randomUUID?.() || Array.from(
         crypto.getRandomValues(new Uint8Array(16)),

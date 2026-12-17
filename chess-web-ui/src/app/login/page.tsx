@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "../../context/AuthContext";
+import PolicyLinks from "../../components/PolicyLinks";
 import Link from "next/link";
 import styles from "../../styles/Auth.module.css";
 
@@ -81,6 +82,7 @@ export default function LoginPage() {
                 </form>
 
                 <div className={styles.footer}>
+                    <PolicyLinks />
                     <p><Link href="/play" className={styles.link}>Joacă fără cont →</Link></p>
                     <p>
                         Don't have an account?{" "}

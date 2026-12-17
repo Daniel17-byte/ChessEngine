@@ -6,7 +6,7 @@ import {accountFetch} from "../api/authApi";
 import GameReview from "./GameReview";
 import MatchChat from "./MatchChat";
 import {getPlayerIdentity} from "../utils/playerIdentity";
-import {recent,RecordGame} from "../utils/review";
+import {saveReviews, recent,RecordGame} from "../utils/review";
 import {useBoardSound} from "./useBoardSound";
 import ui from "./Review.module.css";
 import ChessBoard from "./ChessBoard";
@@ -95,7 +95,7 @@ export default function PlayContent() {
         const previous=recent(owner);
         const record={...game,date:previous.find(g=>g.id===id)?.date??Date.now()};
         try{
-            localStorage.setItem("reviews:"+owner,JSON.stringify([record,...previous.filter(g=>g.id!==id)].slice(0,10)));
+            saveReviews(owner,[record,...previous.filter(g=>g.id!==id)]);
             setStorageError(false);
         }catch{setStorageError(true)}
     },[id,isGameOver,moves,opponent,playerColor]);

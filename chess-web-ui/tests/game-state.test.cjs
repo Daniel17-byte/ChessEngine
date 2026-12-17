@@ -202,3 +202,28 @@ test('reload resumes the pending AI move only for the original player', async ()
     assert.equal(p.render().fen, 'answered');
     assert.equal(calls, 1);
 });
+
+test('reading privacy preferences does not create an identifier', () => {
+    const current = identity(null);
+    assert.equal(current(false).playerId, '');
+    assert.equal(current().playerId, 'guest-new-id');
+    assert.equal(current(false).playerId, 'guest-new-id');
+});
+
+test('review storage requires opt-in and withdrawal only clears this profile', () => {
+    const values = new Map([['reviews:other','[]'], ['reviews:me','[{"id":"old"}]']]);
+    const api = load('src/utils/review.ts', {}, {localStorage:{
+        getItem:key=>values.get(key), setItem:(key,v)=>values.set(key,v), removeItem:key=>values.delete(key)
+    }});
+    assert.equal(api.recent('me').length, 0);
+    api.saveReviews('me', [{id:'new'}]);
+    assert.equal(values.get('reviews:me'), '[{"id":"old"}]');
+    api.setHistoryPreference('me',true);
+    api.saveReviews('me', Array.from({length:12},(_,id)=>({id})));
+    assert.equal(api.recent('me').length,10);
+    api.setHistoryPreference('me',false);
+    api.saveReviews('me', [{id:'late'}]);
+    assert.equal(values.has('reviews:me'),false);
+    assert.equal(values.has('reviewOptIn:me'),false);
+    assert.equal(values.has('reviews:other'),true);
+});

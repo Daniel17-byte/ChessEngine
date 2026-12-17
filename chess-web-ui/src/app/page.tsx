@@ -8,7 +8,7 @@ import {getBoard} from "../api/chessApi";
 import {getAllStats,GameStat,getPlayerStats} from "../api/statsApi";
 import {studyRequest,LiveMatch} from "../api/studyApi";
 import {getPlayerIdentity} from "../utils/playerIdentity";
-import {recent,RecordGame,opening} from "../utils/review";
+import {saveReviews, recent,RecordGame,opening} from "../utils/review";
 import GameReview from "../components/GameReview";
 import styles from "./Home.module.css";
 
@@ -24,7 +24,7 @@ export default function Home(){
         if(isLoading)return;
         let active=true;
         setReview(null);
-        setGames(recent(getPlayerIdentity().playerId));
+        setGames(recent(getPlayerIdentity(false).playerId));
         setStats(null);
         setRated(null);
         if(user)void progress("blitz").then(r=>{if(active)setRated(r)}).catch(()=>{});
@@ -57,7 +57,7 @@ export default function Home(){
             setReview(updated);
             const saved=recent(owner).map(g=>g.id===updated.id?updated:g);
             setGames(saved);
-            try{localStorage.setItem("reviews:"+owner,JSON.stringify(saved))}catch{/* storage disabled */}
+            try{saveReviews(owner,saved)}catch{/* storage disabled */}
         },1500);
         return ()=>{active=false;window.clearTimeout(timer)};
     },[review]);
@@ -82,7 +82,7 @@ export default function Home(){
         <section className={styles.cards}>
             <article className={styles.card}>
                 <span className={styles.tag}>PE ACEST DISPOZITIV</span><h2>Partide recente</h2>
-                {!games.length&&<p>După prima partidă, aici vei putea revedea mutările și reîncerca greșelile.</p>}
+                {!games.length&&<p>Aici apar partidele încheiate cu salvarea activă. <Link href="/cookies-policy#istoric"><u>Preferințe de salvare</u></Link></p>}
                 {games.map(g=><button key={g.id} className={styles.row} onClick={()=>setReview(g)}>
                     <b>{g.opponent} · {g.result}</b><small>{opening(g.moves)} · {new Date(g.date).toLocaleDateString("ro-RO")}</small>
                 </button>)}
