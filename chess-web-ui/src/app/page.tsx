@@ -9,6 +9,7 @@ import {getAllStats,GameStat,getPlayerStats} from "../api/statsApi";
 import {studyRequest,LiveMatch} from "../api/studyApi";
 import {getPlayerIdentity} from "../utils/playerIdentity";
 import {saveReviews, recent,RecordGame,opening} from "../utils/review";
+import ChessNews from "../components/ChessNews";
 import GameReview from "../components/GameReview";
 import styles from "./Home.module.css";
 
@@ -102,6 +103,7 @@ export default function Home(){
                 <Link href="/leaderboard"><strong>Clasament complet →</strong></Link>
             </article>
         </section>
+        <ChessNews preview />
         {!user&&<p className={styles.account}>Joci fără cont. <Link href="/login">Autentifică-te</Link> pentru statistici personale.</p>}
     </div></Layout>
 }

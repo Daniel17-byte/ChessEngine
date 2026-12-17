@@ -1,0 +1,21 @@
+.preview,.page {color:#eeeae0;margin:32px 0}
+.page {max-width:1120px;margin:32px auto}
+.preview header,.page header,.grid a div,.filters {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.preview header,.page header,.filters {margin-bottom:20px}
+.preview small,.page small {letter-spacing:2px;color:#b5d68c;font-size:11px;font-weight:750}
+.preview h2,.page h1 {margin-top:7px;letter-spacing:-.7px}
+.page h1 {font-size:clamp(30px,5vw,46px)}
+.preview header a,.grid em {color:#c4e394;font-size:14px;font-style:normal;font-weight:650}
+.grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.grid a {display:flex;flex-direction:column;gap:22px;border-radius:16px;background:#2c2b26;border:1px solid #ffffff14;padding:24px;overflow-wrap:anywhere}
+.grid a:hover,.grid a:focus-visible {border-color:#a7cd73;background:#32332a}
+.grid strong,.grid time {font-size:13px;color:#c9c6bc}
+.grid strong {color:#c4e394}
+.grid span {font:600 1.35rem/1.35 Georgia,serif}
+.grid em {margin-top:auto}
+.filters {justify-content:flex-start;gap:8px}
+.page button,.preview button {background:#32312c;border:1px solid #ffffff30;color:inherit;padding:9px 16px;border-radius:25px;cursor:pointer}
+.filters button[aria-pressed=true] {background:#b4d987;color:#1b2810}
+.page p,.preview p {margin-bottom:18px;color:#cdc9bd}
+@media(max-width:900px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:640px){.grid{grid-template-columns:1fr}.grid a{gap:15px;padding:18px}}
