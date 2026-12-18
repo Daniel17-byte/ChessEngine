@@ -63,7 +63,26 @@ după alegerea mutării. Acest set măsoară decizii individuale, fără a estim
 În clientul Lichess, strategiile model și hybrid cu adâncime peste 1 calculează
 implicit până la 5 secunde pe timpul adversarului. Folosește --no-ponder pentru
 dezactivare sau --ponder-seconds pentru ajustare. Parametrul --depth indică
-adâncimea de bază. La ceas suficient, căutarea poate continua până la 16
-semimutări sau până la adâncimea cerută dacă este mai mare. O schimbare a
-mutării preferate, un salt al evaluării sau un candidat apropiat pot crește
-bugetul normal cu cel mult 35% și cel mult 3 secunde în total.
+adâncimea de bază. La increment de două secunde, motorul alocă cel mult
+5 secunde pe mutare, inclusiv prelungirea de până la 20%. La cel mult 30 de
+secunde pe ceas, limita scade la 1,3 secunde sau mai puțin. Căutarea adaptivă
+poate adăuga până la două semimutări peste ținta calculată din ceasuri.
+
+Pe macOS, botul verifică starea capacului înainte de provocări și folosește
+caffeinate -i în timpul partidei. Ține capacul deschis până la final.
+Aceste verificări rulează pe Mac, fără acces la starea capacului din Linux/Docker.
+
+## Revizuirea partidelor Lichess
+
+La terminarea unei partide, clientul CLI pune mutările în coada locală
+`outputs/lichess_reviews/pending`. Un proces separat rulează Stockfish pe un
+fir. Dacă motorul lipsește, partida rămâne pentru următoarea rulare a cozii.
+Opțiunea `--no-review-games` dezactivează analiza automată.
+
+În Admin → Benchmarks → Lichess mistakes sunt disponibile ultimele 100 de
+poziții distincte cu pierderi de minimum 100 cp sau mat ratat, după filtrarea
+la adâncimea 12 și reverificarea celor două mutări la 16. O pierdere de cel
+puțin 200 cp este marcată ca blunder. Scorurile de mat sunt aproximări ale
+arbitrului. Testul reia istoricul, fără carte de deschideri, cu bugetul din
+Admin. Comparația cere același set de poziții. Inspect positions afișează
+mutarea și scorul intern al fiecărei iterații complete de căutare Model/Hybrid.

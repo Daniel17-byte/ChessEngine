@@ -227,3 +227,18 @@ def test_bullet_clock():
     runner.auto_step()
     runner.api.request.assert_any_call('/api/challenge/otherbot', post=True,
         data={'rated':'true','clock.limit':60,'clock.increment':0,'color':'random','variant':'standard'})
+
+
+def test_darkwake_does_not_start_games(monkeypatch):
+    from integrations.lichess import lichess_bot as bot
+    monkeypatch.setattr(bot.sys, 'platform', 'darwin')
+    monkeypatch.setattr(bot.subprocess, 'check_output', lambda *a, **k: '  "AppleClamshellState" = Yes')
+    runner = auto_runner()
+    runner.auto_step()
+    runner.api.stream.assert_not_called()
+    assert runner.pending is None
+    runner.event(dict(type='challenge', challenge=dict(id='inc', challenger={'id':'other'},
+                      variant={'key':'standard'}, speed='blitz', rated=True)))
+    runner.api.request.assert_called_with('/api/challenge/inc/decline', post=True)
+    monkeypatch.setattr(bot.subprocess, 'check_output', lambda *a, **k: '  "AppleClamshellState" = No')
+    assert bot.ready_for_game()

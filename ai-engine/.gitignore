@@ -27,3 +27,4 @@
 __pycache__/
 .pytest_cache/
 /outputs/benchmark_runs/
+/outputs/lichess_reviews/

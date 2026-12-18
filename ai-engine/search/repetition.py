@@ -263,6 +263,21 @@ def _tactical_choice(board, chosen, alternatives, deadline=None, *, rejected=())
                 return -30000
             if time.monotonic() >= stop:
                 raise TimeoutError
+            # Quiet checks can fork pieces without capturing on the first ply.
+            # Score all legal evasions before treating one as a material threat.
+            if not work.is_check():
+                for reply in list(work.legal_moves):
+                    if time.monotonic() >= stop:
+                        raise TimeoutError
+                    if work.is_capture(reply) or not work.gives_check(reply):
+                        continue
+                    work.push(reply)
+                    try:
+                        score = quiet(work, depth=3, deadline=stop)
+                    finally:
+                        work.pop()
+                    if score <= initial - 300:
+                        return score
             # A quiet position with no profitable enemy capture needs no extension.
             if not work.is_check() and -balance(work) >= initial and not any(see(work, m, stop) > 0
                     for m in work.legal_moves if work.is_capture(m) or m.promotion):

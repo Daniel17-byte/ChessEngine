@@ -1,5 +1,6 @@
 from config import paths as layout
-from evaluation.benchmarks import admin_suite
+from evaluation.benchmarks import admin_suite, postgame
+from runtime.job_supervisor import atomic_json
 from search.opening_book import settings as book_settings, OPTIONS as OPENINGS
 from models.production_models import DEFAULT_MODEL, available_models, model_path
 from functools import wraps
@@ -991,7 +992,7 @@ def get_benchmarks():
                 run['previous'] = previous[key]['id']
             previous[key] = run
     return jsonify(running=benchmark_state['running'] or any(r['status'] == 'running' for r in records),
-                   runs=records, models=available_models())
+                   runs=records, models=available_models(), recentCount=len(postgame.snapshot()))
 
 
 @app.route('/api/admin/benchmarks/<run_id>/report', methods=['GET'])
@@ -1015,7 +1016,18 @@ def start_benchmark():
             return jsonify(error='Elo estimation already in progress'), 409
         if data.get('kind') == admin_suite.KIND:
             try:
-                record = benchmark_store.create(admin_suite.KIND, admin_suite.settings(data))
+                config = admin_suite.settings(data)
+                if config['suite'] == 'recent':
+                    rows = postgame.snapshot()
+                    if postgame.fingerprint(rows) != config['snapshot']:
+                        return jsonify(error='New review received, retry benchmark'), 409
+                record = benchmark_store.create(admin_suite.KIND, config)
+                if config['suite'] == 'recent':
+                    try:
+                        atomic_json(benchmark_store.root / record['id'] / 'positions.json', rows)
+                    except OSError:
+                        benchmark_store.update(record['id'], status='failed', finished_at=now())
+                        raise
             except (OSError, ValueError) as exc:
                 return jsonify(error=str(exc)), 400
         else:

@@ -76,3 +76,30 @@ def book_move(board, config, model=None, opponent=None):
         prefix = ''.join(m.uci() + ' ' for m in board.move_stack)
         weights = [e.weight * multiplier(model, opponent, prefix + e.move.uci()) for e in entries]
     return random.choices([e.move for e in entries], weights=weights, k=1)[0]
+
+
+def validate_book(bot, board, config, move, deadline=None):
+    """Keep requested lines. Verify contested automatic choices without using Stockfish."""
+    import time
+    from search.repetition import tactical_choice
+    if move is None or config[0] != 'auto':
+        return move
+    now = time.monotonic()
+    stop = min(now + .15, deadline) if deadline is not None else now + .15
+    if stop - now < .02:
+        return move
+    source = reader()
+    entries = list(source.find_all(board)) if source is not None else []
+    # Keep variety in the first few plies. Require a second opinion where
+    # multiple credible book moves disagree with the policy.
+    if board.ply() >= 6 and len(entries) > 1:
+        policy = bot._predict_policy(board, {})
+        _, top = bot._top_legal_model_moves(board, policy, 1)
+        if top and top[0] != move and any(e.move == top[0] for e in entries):
+            checked = bot.get_best_move_from_model(board, top_n=3, depth=3,
+                shortlist=[move, top[0]], deadline=stop)
+            if bot.last_mate:
+                return checked
+            if checked == top[0] and bot.last_depth >= 2:
+                move = checked
+    return tactical_choice(board, move, lambda: list(board.legal_moves), stop)

@@ -122,7 +122,7 @@ def test_clock_limits_equal_clocks_and_reserve():
     from integrations.lichess.lichess_bot import clock_limits
     state = dict(wtime=180000, btime=180000, winc=2000, binc=2000)
     normal, maximum, depth, _ = clock_limits(state, False, 5, 4000, 'model')
-    assert 6 < normal < maximum < 10 and depth == 5
+    assert 3 < normal < maximum < 4 and depth == 5
     assert clock_limits(state, True, 5, 4000, 'mcts')[0] is None
     state['btime'] = 1000
     assert clock_limits(state, False, 5, 4000, 'model')[:2] == (None, .1)
@@ -163,3 +163,15 @@ def test_replay_uses_pre_move_clocks(tmp_path):
     state, plan = clock_states(pgn, [('sample', board, board.parse_san('Nf3'), None)], 5)['sample', 3]
     assert state == dict(wtime=180000, btime=178000, winc=2000, binc=2000)
     assert plan[0] < plan[1]
+
+
+@pytest.mark.parametrize('strategy', ['model', 'hybrid', 'mcts'])
+def test_december_blitz_limits(strategy):
+    from integrations.lichess.lichess_bot import clock_limits
+    for own, rival, ceiling in [(186,181,4), (173,193,4), (168,193,4), (73,53,2.4),
+                                (190,10,5), (30,10,1.3), (3,1,.31)]:
+        state = dict(wtime=own*1000, btime=rival*1000, winc=2000, binc=2000)
+        normal, maximum, depth, _ = clock_limits(state, True, 5, 4000, strategy)
+        assert 0 < (normal or maximum) <= maximum <= ceiling
+        if strategy != 'mcts':
+            assert depth <= 7

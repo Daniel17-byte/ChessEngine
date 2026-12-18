@@ -271,7 +271,7 @@ export type SuiteRun = {
     config: SuiteConfig & {total: number};
     metrics: SuiteMetrics & {categories: Record<string, SuiteMetrics>; weights: string; judgeName: string; suiteHash: string};
 };
-export type BenchmarkData = {running: boolean; models: {id:string; name:string; available:boolean}[]; runs: (SuiteRun | BenchmarkRun)[]};
+export type BenchmarkData = {recentCount?:number; running: boolean; models: {id:string; name:string; available:boolean}[]; runs: (SuiteRun | BenchmarkRun)[]};
 export interface BenchmarkRun {
     strategy: "paired-policy-v1" | "paired-search-v2";
     id: string; status: string; started_at: string; message?: string;
@@ -313,7 +313,7 @@ export async function adminSession(method: "GET" | "POST" | "DELETE", token?: st
 }
 
 export type PositionResult = {
-    category:string; fen:string; move:string; best:string; loss:number; ms:number;
+    category:string; iterations?:[number,string,number][]; game?:string; ply?:number; fen:string; move:string; best:string; loss:number; ms:number;
     budget:number; solution:string|null; score:string; bestScore:string;
 };
 export async function benchmarkPositions(id:string):Promise<PositionResult[]> {

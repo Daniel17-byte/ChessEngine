@@ -221,6 +221,7 @@ services:
       - ai_training_runs:/app/training_runs
       - ./ai-engine/training-data:/app/training-data:ro
       - ai_benchmark_runs:/app/benchmark_runs
+      - ./ai-engine/outputs/lichess_reviews:/app/lichess_reviews:ro
       - ai_model_registry:/app/model_registry
       - ai_job_runtime:/app/job_runtime
     ports:

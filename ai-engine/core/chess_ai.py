@@ -27,7 +27,7 @@ from models.production_models import DEFAULT_MODEL, MODELS, model_path as produc
 from search.mcts import MCTS
 from search.repetition import tactical_choice, material
 from search.endgames import root_solution, table_value
-from search.opening_book import book_move
+from search.opening_book import book_move, validate_book
 from fastgame.tactics import quiet, balance, see
 from search.alpha_beta import Search
 from search.mate_search import DEFAULT_DEPTH, forced_mate, forcing_mate
@@ -193,7 +193,7 @@ class ChessAI:
             opening = book_move(board, getattr(self, 'opening_config', ('off', 8)), getattr(self, 'model_id', None))
             if opening is not None:
                 self.mcts.reset_tree()
-                return opening
+                return validate_book(self, board, self.opening_config, opening)
 
         if strategy == 'pure_model':
             if board.is_game_over():
@@ -341,6 +341,7 @@ class ChessAI:
         """
         self.board = board
         self.last_search = {}
+        self.last_iterations = []
         self.last_target = depth or 1
         self.last_depth = 0
         self.last_widths = (0, 0)
@@ -451,6 +452,14 @@ class ChessAI:
                 top = top_moves
             if b.is_check() or not top:
                 return legal
+            if search.tactical and ply == 1:
+                # The opponent may have a checking sacrifice or a winning
+                # capture far below the policy cutoff. Include every such reply.
+                extras = [m for m in legal if m not in top and
+                          (m.promotion or b.gives_check(m) or
+                           (b.is_capture(m) and see(b, m, stop) >= 100))]
+                search.stats['extra_candidates'] += len(extras)
+                return top + extras
             if b.pieces_mask(chess.PAWN, b.turn) & (chess.BB_RANK_7 if b.turn else chess.BB_RANK_2):
                 return top + [m for m in legal if m.promotion and m not in top]
             if search.tactical and ply <= 1 and not (ply == 0 and shortlist):
@@ -480,15 +489,17 @@ class ChessAI:
         best_move = top_moves[0]
         limit = depth + 2 if extend_search and deadline is not None else depth
         if timed:
-            limit = max(depth, 16)
+            limit = depth + 2
         iterations = range(2, limit + 1) if deadline is not None else (depth,)
         last_cost = 0.0
+        stable = 0
+        prior_choice = None
         for target in iterations:
             started = time.monotonic() if deadline is not None else 0.0
             if target > depth:
                 # Avoid spending the lead on an iteration unlikely to finish.
                 if timed:
-                    if stop - started < max(.025, .85 * last_cost):
+                    if stop - started < max(.025, 1.6 * last_cost):
                         break
                 elif deadline - started < max(.15, 1.5 * last_cost + .055):
                     break
@@ -503,7 +514,9 @@ class ChessAI:
             if deadline is not None:
                 last_cost = time.monotonic() - started
             if candidate is not None:
+                self.last_iterations.append((target, candidate.uci(), round(previous, 4)))
                 if timed and target >= 3:
+                    stable = stable + 1 if candidate == best_move else 0
                     swing = before is not None and abs(previous - before) >= .22
                     close = any(m != candidate and v >= previous - .055
                                 for m, v in search.root_scores.items())
@@ -512,9 +525,15 @@ class ChessAI:
                         search.stats['close_calls'] += int(close)
                         search.stats['time_extensions'] += 1
                         stop = search.deadline = deadline - .055
+                if self.last_depth >= 2 and candidate != best_move:
+                    prior_choice = best_move
+                    search.stats['root_changes'] += 1
                 best_move = candidate
                 self.last_depth = target
                 self.last_widths = (min(widths[0], len(legal_moves)), widths[1])
+                if timed and target >= max(3, depth) and stable >= 2 and not swing and not close:
+                    search.stats['stable_stop'] += 1
+                    break
             # A win in the restricted policy tree is not a proven forced mate.
         if deadline is not None and self.last_depth == 1:
             logging.getLogger(__name__).info("Policy fallback: no completed search iteration")
@@ -525,7 +544,15 @@ class ChessAI:
                 from search.repetition import verify_finish
                 best_move = verify_finish(board, best_move, ranked_moves, static_value, deadline,
                                           search.stats, cancel)
-            return tactical_choice(board, best_move, ranked_moves, deadline)
+            def verification_order():
+                ranked = ranked_moves()
+                if prior_choice is None:
+                    return ranked
+                return list(dict.fromkeys([prior_choice, *ranked]))
+            result = tactical_choice(board, best_move, verification_order, deadline)
+            if result != best_move:
+                search.stats['safety_changes'] += 1
+            return result
 
         return tactical_choice(board, top_moves[0], ranked_moves, deadline)
 

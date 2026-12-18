@@ -13,6 +13,9 @@ import math
 import json
 import logging
 import threading
+import subprocess
+import sys
+import re
 import time
 import random
 from urllib.parse import urlencode, quote
@@ -22,12 +25,37 @@ import chess
 from search.mate_search import DEFAULT_DEPTH
 from search.endgames import root_solution
 from search.repetition import prevent_stalemate
-from search.opening_book import OPTIONS, book_move
+from search.opening_book import OPTIONS, book_move, validate_book
 from models.production_models import MODELS, DEFAULT_MODEL
 
 HYBRID_CAP = 96  # Same shortlist budget as local play.
 
 LOG = logging.getLogger('lichess-bot')
+
+
+def ready_for_game():
+    """DarkWake may resume network threads while the MacBook lid is closed."""
+    if sys.platform != 'darwin':
+        return True
+    try:
+        text = subprocess.check_output(
+            ['/usr/sbin/ioreg', '-r', '-k', 'AppleClamshellState', '-d', '1'],
+            timeout=2, text=True, errors='replace')
+    except (OSError, subprocess.SubprocessError):
+        LOG.warning('Cannot read lid state, pausing new games')
+        return False
+    # Desktop Macs have no lid property.
+    return not re.search(r'"AppleClamshellState"\s*=\s*Yes', text)
+
+
+def hold_awake():
+    """Release the idle sleep assertion at game end or on bot exit."""
+    if sys.platform == 'darwin':
+        import os
+        try:
+            return subprocess.Popen(['/usr/bin/caffeinate', '-i', '-w', str(os.getpid())])
+        except OSError:
+            LOG.warning('Could not prevent idle sleep during game')
 
 
 class API:
@@ -71,6 +99,7 @@ def choose_move(bot, board, strategy='mcts', simulations=4000, *, deadline=None,
     bot.last_book_move = book_move(board, config, getattr(bot, "model_id", None),
                                    getattr(bot, "book_opponent", None)) if isinstance(config, tuple) else None
     if bot.last_book_move is not None:
+        bot.last_book_move = validate_book(bot, board, config, bot.last_book_move, deadline)
         bot.mcts.reset_tree()
         return bot.last_book_move
     if strategy == 'hybrid':
@@ -140,6 +169,19 @@ def search_plan(state, color, depth, simulations, *, previous_extra=0):
 def clock_limits(state, color, depth, simulations, strategy, previous_extra=0):
     """Normal and maximum seconds, with a network reserve even on unstable roots."""
     base, target, cap = search_plan(state, color, depth, simulations, previous_extra=previous_extra)
+    side = 'w' if color else 'b'
+    if base is not None and state.get(side + 'inc') == 2000 and base >= .35:
+        # Keep a bank for long games. Use only a fraction of a large lead.
+        remaining = state[side + 'time'] / 1000
+        lead = max(0, remaining - state.get('btime' if color else 'wtime', remaining*1000)/1000 - 20)
+        normal = min(base, 1.1 + remaining / 85 + min(.8, lead / 100))
+        maximum = min(5., normal * 1.20, (remaining - .5) / 5)
+        if remaining <= 30:
+            maximum = min(maximum, 1.3, remaining / 10)
+            normal = min(normal, maximum)
+        if strategy == 'mcts' or depth <= 1:
+            return None, maximum, depth if strategy != 'mcts' else target, cap
+        return normal, maximum, min(target, depth + 2), cap
     if base is None or strategy == 'mcts' or depth <= 1 or base < .35:
         return None, base, depth if depth == 1 and strategy != 'mcts' else target, cap
     remaining = state['wtime' if color else 'btime'] / 1000
@@ -266,6 +308,7 @@ class Runner:
         self.stop = threading.Event()
 
     def game(self, game_id):
+        awake = hold_awake()
         previous_extra = 0
         ponder = None
         try:
@@ -293,6 +336,9 @@ class Runner:
                             continue
                         if state.get('status') not in ('created', 'started'):
                             LOG.info('Game %s finished: %s', game_id, state.get('status'))
+                            if state.get('status') and getattr(self, 'review_games', False):
+                                from evaluation.benchmarks.postgame import enqueue
+                                enqueue(game_id, initial_fen, state, color)
                             return
                         if color is None:
                             continue
@@ -303,6 +349,8 @@ class Runner:
                             continue
                         normal, budget, depth, simulations = clock_limits(
                             state, color, self.depth, self.simulations, self.strategy, previous_extra)
+                        LOG.info('%s ply=%d clock=%sms budget=%s', game_id, board.ply()+1,
+                                 state.get('wtime' if color else 'btime'), budget)
                         previous_extra = depth - self.depth
                         deadline = None if budget is None else started + budget
                         with self.inference_lock:
@@ -341,6 +389,7 @@ class Runner:
                             move = safe
                         elapsed = time.monotonic() - started
                         self.api.request(f'/api/bot/game/{game_id}/move/{move.uci()}', post=True)
+                        LOG.info('%s move confirmed in %.3fs', game_id, time.monotonic() - started)
                         submitted = moves
                         if (self.ponder_seconds and not self.stop.is_set() and
                                 (budget is None or budget - elapsed > -0.1) and
@@ -373,6 +422,9 @@ class Runner:
                 ponder.cancel.set()
             with self.lock:
                 self.active.discard(game_id)
+            if awake is not None:
+                awake.terminate()
+                awake.wait()
 
     def event(self, event):
         kind = event.get('type')
@@ -393,8 +445,9 @@ class Runner:
             challenge = event['challenge']
             if challenge.get('challenger', {}).get('id', '').lower() == self.account_id:
                 return
+            ready = ready_for_game()
             with self.lock:
-                busy = bool(self.active) or (self.pending is not None and time.monotonic() < self.pending_until)
+                busy = not ready or bool(self.active) or (self.pending is not None and time.monotonic() < self.pending_until)
                 accept = not busy and challenge_allowed(challenge, self.allow_rated)
                 if self.clock:
                     control = challenge.get("timeControl") or {}
@@ -421,11 +474,14 @@ class Runner:
             return
 
         outgoing = self.api.request('/api/challenge').get('out', [])
+        ready = ready_for_game()
         if outgoing:
             with self.lock:
                 expired = self.pending is not None and now >= self.pending_until
-            if expired:
+            if expired or not ready:
                 for challenge in outgoing:
+                    if not expired and challenge["id"] != self.pending:
+                        continue
                     self.api.request('/api/challenge/' + challenge['id'] + '/cancel', post=True)
                 with self.lock:
                     self.pending = None
@@ -442,6 +498,9 @@ class Runner:
                 return
             self.pending = None
 
+        if not ready:
+            LOG.info('Auto-challenge paused while MacBook lid is closed or unavailable')
+            return
         account = self.api.request('/api/account')
         limit, increment, speed = CLOCKS[self.clock or "3+2"]
         rating = account.get('perfs', {}).get(speed, {}).get('rating', 1500)
@@ -461,6 +520,8 @@ class Runner:
 
         candidates.sort()
         opponent = random.choice(candidates[:35])[1]
+        if not ready_for_game():
+            return
         with self.lock:
             if self.active or self.pending:
                 return
@@ -537,13 +598,15 @@ def main():
     parser.add_argument('--ponder-seconds', type=float, default=5., help='Maximum background seconds per reply')
     parser.add_argument('--simulations', type=int, default=4000, help='Base MCTS simulations (default 4000, up to 2x with clock advantage)')
     parser.add_argument('--depth', type=int, default=DEFAULT_DEPTH,
-                        help='Base depth in plies for model and mate search (adaptive model search up to 16 plies, depth 1 stays fixed)')
+                        help='Base depth in plies for model and mate search (up to two extra model plies beyond the clock target, depth 1 stays fixed)')
     parser.add_argument('--opening', choices=OPTIONS, default='auto', help='Preferred line, auto or off')
     parser.add_argument('--book-moves', type=int, choices=range(1,21), default=8, help='Full moves in book')
     parser.add_argument('--threads', type=int, default=8, help='PyTorch CPU threads')
     parser.add_argument('--allow-rated', action='store_true', help='Also accept rated challenges')
     parser.add_argument('--clock', choices=CLOCKS, help='Restrict incoming and outgoing challenges to this clock')
     parser.add_argument('--auto-challenge', action='store_true', help='Automatically challenge online BOTs to rated games (default 3+2)')
+    parser.add_argument('--review-games', action=argparse.BooleanOptionalAction, default=True,
+                        help='Queue offline Stockfish review after each finished game')
     parser.add_argument('--check', action='store_true', help='Check account/model without accepting or playing games')
     args = parser.parse_args()
     if args.ponder is None:
@@ -600,6 +663,7 @@ def main():
         clock=args.clock,
         ponder_seconds=args.ponder_seconds if args.ponder else 0,
     )
+    runner.review_games = args.review_games
     LOG.info(
         'Online. Accepting standard %s challenges (auto-challenge: %s).',
         'casual/rated' if runner.allow_rated else 'casual',

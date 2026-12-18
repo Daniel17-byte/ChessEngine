@@ -10,6 +10,7 @@ from collections import defaultdict
 from statistics import mean
 
 from models.production_models import model_path
+from evaluation.benchmarks import postgame
 from runtime.job_supervisor import atomic_json
 
 ROOT = Path(__file__).parent
@@ -19,7 +20,7 @@ SIZES = {'conversion': 8, 'quick': 25, 'critical': 60, 'clocks': 29, 'standard':
 
 def settings(data):
     config = {}
-    for key, options in [('suite', SIZES), ('mode', ('policy', 'model', 'hybrid', 'mcts')),
+    for key, options in [('suite', (*SIZES, 'recent')), ('mode', ('policy', 'model', 'hybrid', 'mcts')),
                          ('depth', (3, 5, 7)), ('milliseconds', (150, 500, 1000, 2000)),
                          ('simulations', (32, 96, 256, 512)), ('judge', (10, 14, 18))]:
         value = data.get(key)
@@ -28,13 +29,25 @@ def settings(data):
         config[key] = value
     model_path(data.get('model') if isinstance(data.get('model'), str) else '')
     config['model'] = data['model']
-    config['total'] = SIZES[config['suite']]
+    if config['suite'] == 'recent':
+        rows = postgame.snapshot()
+        if not rows:
+            raise ValueError('No verified Lichess mistakes yet')
+        config.update(total=len(rows), snapshot=postgame.fingerprint(rows))
+    else:
+        config['total'] = SIZES[config['suite']]
     return config
 
 
-def positions(suite):
+def positions(suite, recent=()):
     import chess
     from evaluation.benchmarks.replay_mistakes import cases
+    if suite == 'recent':
+        for row in recent:
+            board = chess.Board(row['fen'])
+            for move in row['moves'].split():
+                board.push_uci(move)
+            yield row['category'], board, row['solution'], row['original'], None
     if suite == 'conversion':
         for item in json.loads((ROOT/'conversion.json').read_text()):
             yield item['category'], chess.Board(item['fen']), item.get('solution'), None, None
@@ -92,6 +105,7 @@ def evaluate(bot, engine, config, case):
     bot.mcts._cache.clear()
     bot._recent_predictions.clear()
     bot.last_search = {}
+    bot.last_iterations = []
     bot.last_depth = bot.mcts.last_simulations = 0
     start = time.monotonic()
     if mode == 'policy':
@@ -113,6 +127,7 @@ def evaluate(bot, engine, config, case):
                 solution=target, loss=max(0, cp(top)-cp(actual)), score=str(actual), bestScore=str(top),
                 missedMate=(top.mate() or 0)>0 and (actual.mate() or 0)<=0,
                 ms=elapsed, budget=round(maximum*1000), depth=bot.last_depth,
+                iterations=getattr(bot, 'last_iterations', []),
                 nodes=bot.last_search.get('nodes', 0), simulations=bot.mcts.last_simulations,
                 clocks=clocks[0] if clocks else None)
 
@@ -124,15 +139,25 @@ def run(directory):
     from core.chess_ai import ChessAI
     from integrations.stockfish.stockfish_path import stockfish_path
     torch.set_num_threads(2)
-    config = settings(json.loads((directory/'run.json').read_text())['config'])
+    saved = json.loads((directory/'run.json').read_text())['config']
+    recent = []
+    if saved['suite'] == 'recent':
+        recent = json.loads((directory/'positions.json').read_text())
+        if postgame.fingerprint(recent) != saved['snapshot']:
+            raise ValueError('Position snapshot mismatch')
+        config = saved
+    else:
+        config = settings(saved)
     bot = ChessAI(default_strategy='model', shared_inference=True, model_id=config['model'])
     bot.opening_config = ('off', 8)
     rows = []
-    items = list(positions(config['suite']))
+    items = list(positions(config['suite'], recent))
     if len(items) != config['total']:
         raise ValueError('Incomplete suite')
     digest = hashlib.sha256()
     checks = {}
+    if recent:
+        digest.update(config["snapshot"].encode())
     if config['suite'] == 'conversion':
         content = (ROOT/'conversion.json').read_bytes()
         digest.update(content)
@@ -145,6 +170,9 @@ def run(directory):
                     weights=hashlib.sha256(model_path(config['model']).read_bytes()).hexdigest())
         for item in items:
             rows.append(evaluate(bot, engine, config, item))
+            if recent:
+                source = recent[len(rows)-1]
+                rows[-1].update(game=source['game'], ply=source['ply'])
             if checks:
                 row = rows[-1]
                 rule = checks[row['fen']]

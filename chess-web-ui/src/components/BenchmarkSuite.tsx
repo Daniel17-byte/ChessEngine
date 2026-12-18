@@ -4,7 +4,7 @@ import {benchmarkPositions, PositionResult, benchmarkAction, benchmarkReportUrl,
 import s from "../styles/Admin.module.css";
 
 const suites: Record<string,string> = {
-    quick:"Quick · 25", conversion:"Conversion · 8", standard:"Standard · 500", critical:"Critical puzzles · 60",
+    recent:"Lichess mistakes", quick:"Quick · 25", conversion:"Conversion · 8", standard:"Standard · 500", critical:"Critical puzzles · 60",
     clocks:"Lichess clocks · 29", full:"Full · 589"
 };
 const defaults: SuiteConfig = {suite:"quick", model:"miguelV2_best.pth", mode:"model", depth:5, milliseconds:500, simulations:96, judge:14};
@@ -36,7 +36,8 @@ function Decisions({run,previous}:{run:SuiteRun; previous?:SuiteRun}) {
             {previous && <><option value="better">Improved</option><option value="worse">Regressed</option></>}
         </select></label>
         <div className={s.scrollTable}><table><thead><tr>{["Position","Previous","Played","Stockfish","Loss","Change","Time"].map(h=><th key={h}>{h}</th>)}</tr></thead>
-        <tbody>{visible.map((row,i)=><tr key={i}><td><details><summary>{row.category}</summary><code>{row.fen}</code></details></td>
+        <tbody>{visible.map((row,i)=><tr key={i}><td><details><summary>{row.category}</summary>{row.game && <a href={"https://lichess.org/"+row.game+"#"+((row.ply??1)-1)} target="_blank" rel="noreferrer">View game ↗ </a>}<code>{row.fen}</code>
+                {row.iterations?.map(([depth,move,value])=><div key={depth}>Depth {depth} · {move} · search score {value}</div>)}</details></td>
             <td>{row.before?.move??"—"}</td><td>{row.move} ({row.score})</td><td>{row.best} ({row.bestScore})</td>
             <td>{row.loss} cp</td><td>{delta(row.loss,row.before?.loss,false," cp")??"—"}</td><td>{row.ms} / {row.budget} ms</td></tr>)}</tbody></table></div>
     </>;
@@ -113,9 +114,10 @@ export default function BenchmarkSuite({data,disabled,refresh}:{data?:BenchmarkD
     }
     return <>
         <p>Evaluate production models on fixed positions. Full covers openings, positional play, tactics, defense, endgames, sacrifices, quiet moves, promotions, mates and real Lichess clocks.</p>
+        {config.suite==="recent" && <p>Up to 100 recent verified mistakes from finished games. Only identical snapshots are compared.</p>}
         {config.suite==="conversion" && <p>Checks three decisions from melsh_bot vs Miguel V2, four queen safety variants and a forced queen sacrifice. Failed checks count specific mistakes, independent of Stockfish agreement.</p>}
         <fieldset className={s.labGrid} disabled={disabled||busy}>
-            <label>Suite<select value={config.suite} onChange={e=>set({...config,suite:e.target.value})}>{Object.entries(suites).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+            <label>Suite<select value={config.suite} onChange={e=>set({...config,suite:e.target.value})}>{Object.entries(suites).map(([k,v])=><option key={k} value={k} disabled={k==="recent"&&!data?.recentCount}>{v}{k==="recent"?" · "+(data?.recentCount??0):""}</option>)}</select></label>
             <label>Model<select value={config.model} onChange={e=>set({...config,model:e.target.value})}>{data?.models.map(m=><option disabled={!m.available} key={m.id} value={m.id}>{m.name}</option>)}</select></label>
             <label>Strategy<select value={config.mode} onChange={e=>set({...config,mode:e.target.value, simulations:e.target.value==="hybrid"?Math.min(96,config.simulations):config.simulations})}>{["policy","model","mcts","hybrid"].map(v=><option key={v} value={v}>{v}</option>)}</select></label>
             {config.mode!=="policy" && number("depth","Base depth",[3,5,7])}
