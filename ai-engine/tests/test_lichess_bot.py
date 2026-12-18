@@ -35,7 +35,7 @@ def auto_runner():
         {'out':[]} if path=='/api/challenge' else
         {'perfs':{'blitz':{'rating':1600}}} if path=='/api/account' else
         {'challenge':{'id':'outgoing1'}})
-    api.stream.return_value=iter([{'id':'otherbot','perfs':{'blitz':{'rating':1700}}}])
+    api.stream.return_value=iter([{'id':'otherbot','perfs':{'blitz':{'rating':1700},'bullet':{'rating':1800}}}])
     runner=Runner(api,Mock(),'miguelv2_bot',auto_challenge=True)
     runner.connected=True
     return runner

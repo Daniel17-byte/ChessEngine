@@ -1,0 +1,52 @@
+from collections import Counter
+import random
+
+from integrations.lichess.matchmaking import History, COOLDOWN, select, weights
+
+
+def bot(name, rating):
+    return {'id': name, 'perfs': {'blitz': {'rating': rating}}}
+
+
+def test_distribution_and_results():
+    users = [bot(str(n), 1600+n*200) for n in range(5)]
+    rng = random.Random(18)
+    counts = Counter(select(users, 'me', 1800, 'blitz', {}, [], 0, rng)[0] for _ in range(10000))
+    print(counts)
+    for n, percentage in enumerate(weights([])):
+        assert abs(counts[str(n)] / 100 - percentage) < 1.5
+    assert weights([1]*5)[4] > weights([])[4] > weights([0]*5)[4]
+
+
+def test_restart_cooldown_and_results(tmp_path, monkeypatch):
+    stamp = 100000
+    monkeypatch.setattr('integrations.lichess.matchmaking.time.time', lambda: stamp)
+    path = tmp_path/'test.sqlite3'
+    history = History(path)
+    seq = history.reserve('rival', 'bullet', 1900)
+    history.sent(seq, 'abc')
+    history.resolve('abc', 'declined')
+    history.db.close()
+    history = History(path)
+    assert history.db.execute('SELECT status FROM challenges').fetchone()[0] == 'declined'
+    users = [bot('RIVAL', 2000)]
+    assert history.reserve('rival', 'blitz', 2000) is None
+    assert history.choose(users, 'me', 1800, 'blitz') is None
+    stamp += COOLDOWN
+    assert history.choose(users, 'me', 1800, 'blitz') == ('rival', 2000)
+    history.sent(history.reserve('rival', 'blitz', 2000), 'game')
+    for _ in range(2):
+        history.finished('game', 'rival', 'blitz', .5)
+    assert history.db.execute('SELECT count(*) FROM games').fetchone()[0] == 1
+    assert history.db.execute("SELECT status FROM challenges WHERE id='game'").fetchone()[0] == 'accepted'
+    history.db.close()
+
+
+def test_rating_filter_and_diversity():
+    users = [bot('me', 1800), bot('low', 1599), bot('unknown', None),
+             dict(bot('busy', 1810), playing=True), bot('top', 2650)]
+    assert select(users, 'me', 1800, 'blitz', {}, [], 0) == ('top', 2650)
+    rng = random.Random(5)
+    users = [bot('often', 1900), bot('rare', 1900)]
+    assert sum(select(users, 'me', 1800, 'blitz', {'often': (0, 9, 0)}, [], 50000, rng)[0]
+               == 'rare' for _ in range(500)) > 400

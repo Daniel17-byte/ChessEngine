@@ -17,7 +17,7 @@ import subprocess
 import sys
 import re
 import time
-import random
+from integrations.lichess.matchmaking import History
 from urllib.parse import urlencode, quote
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
@@ -286,7 +286,7 @@ class Ponder:
 
 
 class Runner:
-    def __init__(self, api, bot, account_id, allow_rated=False, auto_challenge=False, strategy='mcts', simulations=4000, depth=DEFAULT_DEPTH, clock=None, ponder_seconds=0):
+    def __init__(self, api, bot, account_id, allow_rated=False, auto_challenge=False, strategy='mcts', simulations=4000, depth=DEFAULT_DEPTH, clock=None, ponder_seconds=0, history=None):
         self.api, self.bot, self.account_id = api, bot, account_id
         self.allow_rated = allow_rated or auto_challenge
         self.auto_challenge = auto_challenge
@@ -297,7 +297,7 @@ class Runner:
         self.strategy = strategy
         self.simulations = simulations
         self.depth = depth
-        self.recent_opponents = {}
+        self.history = history or History()
         self.next_challenge = 0
         self.connected = False
         self.active = set()
@@ -327,7 +327,10 @@ class Runner:
                             return
                         if event['type'] == 'gameFull':
                             color = event['white'].get('id', '').lower() == self.account_id
-                            self.bot.book_opponent = (event.get('black' if color else 'white') or {}).get('id')
+                            opponent = (event.get('black' if color else 'white') or {}).get('id')
+                            self.bot.book_opponent = opponent
+                            speed = event.get('speed') or CLOCKS[self.clock or '3+2'][2]
+                            rated = event.get('rated', False)
                             initial_fen = event.get('initialFen', 'startpos')
                             state = event['state']
                         elif event['type'] == 'gameState':
@@ -336,6 +339,11 @@ class Runner:
                             continue
                         if state.get('status') not in ('created', 'started'):
                             LOG.info('Game %s finished: %s', game_id, state.get('status'))
+                            if (color is not None and rated and opponent and
+                                    (state.get('winner') or state.get('status') in ('draw', 'stalemate'))):
+                                winner = state.get('winner')
+                                score = float(winner == ('white' if color else 'black')) if winner else .5
+                                self.history.finished(game_id, opponent, speed, score)
                             if state.get('status') and getattr(self, 'review_games', False):
                                 from evaluation.benchmarks.postgame import enqueue
                                 enqueue(game_id, initial_fen, state, color)
@@ -430,6 +438,7 @@ class Runner:
         kind = event.get('type')
         if kind == 'gameStart':
             game_id = event['game']['id']
+            self.history.resolve(game_id, 'accepted')
             with self.lock:
                 self.pending = None
                 if game_id in self.active:
@@ -438,6 +447,7 @@ class Runner:
             LOG.info('Following https://lichess.org/%s', game_id)
             threading.Thread(target=self.game, args=(game_id,), daemon=True).start()
         elif kind in ('challengeCanceled', 'challengeDeclined'):
+            self.history.resolve(event['challenge']['id'], 'declined' if kind == 'challengeDeclined' else 'canceled')
             with self.lock:
                 if self.pending == event['challenge']['id']:
                     self.pending = None
@@ -483,6 +493,7 @@ class Runner:
                     if not expired and challenge["id"] != self.pending:
                         continue
                     self.api.request('/api/challenge/' + challenge['id'] + '/cancel', post=True)
+                    self.history.resolve(challenge['id'], 'canceled' if not ready else 'expired')
                 with self.lock:
                     self.pending = None
                 LOG.info('Unanswered challenge canceled; next opponent after cooldown')
@@ -504,32 +515,24 @@ class Runner:
         account = self.api.request('/api/account')
         limit, increment, speed = CLOCKS[self.clock or "3+2"]
         rating = account.get('perfs', {}).get(speed, {}).get('rating', 1500)
-        candidates = []
-        for user in self.api.stream('/api/bot/online'):
-            identifier = user.get('id', user.get('username', '')).lower()
-            if not identifier or identifier == self.account_id or user.get('disabled'):
-                continue
-            if now - self.recent_opponents.get(identifier, -3600) < 1200:
-                continue
-            strength = user.get('perfs', {}).get(speed, {}).get('rating', 1500)
-            candidates.append((abs(strength - rating), identifier))
-
-        if not candidates:
-            LOG.info('No eligible online BOTs; retrying in 25 seconds')
+        choice = self.history.choose(self.api.stream('/api/bot/online'), self.account_id, rating, speed)
+        if not choice:
+            LOG.info('No eligible online BOTs outside the 12h cooldown')
             return
-
-        candidates.sort()
-        opponent = random.choice(candidates[:35])[1]
+        opponent, strength = choice
         if not ready_for_game():
             return
         with self.lock:
             if self.active or self.pending:
                 return
+            attempt = self.history.reserve(opponent, speed, strength)
+            if attempt is None:
+                return
             self.pending = 'creating'
             self.pending_until = now + 25
 
-        self.recent_opponents[opponent] = now
-        LOG.info('Challenging %s: rated standard %s (%s)', opponent, self.clock or '3+2', speed)
+        LOG.info('Challenging %s (%d, gap %+d): rated standard %s (%s)',
+                 opponent, strength, strength-rating, self.clock or '3+2', speed)
         response = self.api.request(
             '/api/challenge/' + quote(opponent, safe=''),
             post=True,
@@ -542,6 +545,10 @@ class Runner:
             },
             )
         identifier = response.get('challenge', response).get('id')
+        if identifier:
+            self.history.sent(attempt, identifier)
+            if response.get('challenge', response).get('status') == 'accepted':
+                self.history.resolve(identifier, 'accepted')
         with self.lock:
             if self.pending == 'creating':
                 self.pending = identifier
@@ -651,6 +658,9 @@ def main():
             raise RuntimeError('Invalid smoke-test move')
         LOG.info('Check OK. No game started or move sent. Local initial-position move: %s', move)
         return
+    history_dir = layout.OUTPUTS / 'matchmaking'
+    history_dir.mkdir(parents=True, exist_ok=True)
+    history = History(history_dir / (account['id'].lower() + '.sqlite3'))
     runner = Runner(
         api,
         bot,
@@ -660,6 +670,7 @@ def main():
         strategy=args.strategy,
         simulations=args.simulations,
         depth=args.depth,
+        history=history,
         clock=args.clock,
         ponder_seconds=args.ponder_seconds if args.ponder else 0,
     )
