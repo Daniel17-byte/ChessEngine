@@ -66,7 +66,7 @@ def test_does_not_challenge_while_playing_or_disconnected():
 def test_cancels_expired_outgoing_before_next_challenge():
     runner=auto_runner()
     runner.pending='old';runner.pending_until=0
-    runner.api.request.side_effect=lambda path,**kw: {'out':[{'id':'old'}]} if path=='/api/challenge' else {}
+    runner.api.request.side_effect=lambda path,**kw: {'out':[{'id':'old'}]} if path=='/api/challenge' else {'nowPlaying': []}
     runner.auto_step()
     runner.api.request.assert_any_call('/api/challenge/old/cancel',post=True)
     runner.api.stream.assert_not_called()
@@ -242,3 +242,53 @@ def test_darkwake_does_not_start_games(monkeypatch):
     runner.api.request.assert_called_with('/api/challenge/inc/decline', post=True)
     monkeypatch.setattr(bot.subprocess, 'check_output', lambda *a, **k: '  "AppleClamshellState" = No')
     assert bot.ready_for_game()
+
+
+def test_game_appears_while_selecting_opponent():
+    runner = auto_runner()
+    runner.event = Mock()
+    playing = iter([[], [{'gameId':'already'}]])
+    def request(path, **kw):
+        assert not kw.get('post')
+        if path == '/api/account/playing':
+            return {'nowPlaying': next(playing)}
+        return {'out': [], 'perfs': {}}
+    runner.api.request.side_effect = request
+    runner.auto_step()
+    runner.event.assert_called_once_with({'type':'gameStart','game':{'id':'already'}})
+
+
+def test_late_acceptance_pauses_next_challenge():
+    runner = auto_runner()
+    runner.pending = 'old'
+    runner.pending_until = 0
+    runner.auto_step()
+    runner.api.stream.assert_not_called()
+    assert not runner.pending
+
+
+def test_reconnected_games_are_isolated_and_cancel_ponder():
+    from unittest.mock import patch
+    runner = auto_runner()
+    runner.current_ponder = Mock()
+    runner.api.request.return_value = {'nowPlaying':[{'gameId':'one'}, {'gameId':'two'}]}
+    runner.api.request.side_effect = None
+    with patch('integrations.lichess.lichess_bot.threading.Thread') as thread:
+        runner.restore_games()
+        runner.restore_games()
+        assert thread.call_count == 2
+        a, b = [call.kwargs['args'][1] for call in thread.call_args_list]
+        assert a is not b and a.mcts is not b.mcts
+        assert a.mcts._cache is not b.mcts._cache
+        assert a._recent_predictions is not b._recent_predictions
+        assert runner.current_ponder.cancel.set.called
+        runner.auto_step()
+        runner.api.stream.assert_not_called()
+
+
+def test_pending_outgoing_blocks_incoming():
+    runner = auto_runner()
+    runner.api.request.side_effect = lambda path, **kw: {'nowPlaying': [], 'out':[{'id':'other'}]}
+    runner.event(dict(type='challenge',challenge=dict(id='inc', challenger={'id':'rival'},
+                 variant={'key':'standard'},speed='blitz',rated=True)))
+    runner.api.request.assert_called_with('/api/challenge/inc/decline', post=True)

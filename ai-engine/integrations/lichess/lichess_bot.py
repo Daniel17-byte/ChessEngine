@@ -209,9 +209,24 @@ def challenge_allowed(challenge, allow_rated=False):
 CLOCKS = {"1+0": (60, 0, "bullet"), "3+2": (180, 2, "blitz")}
 
 
+def isolated_bot(source):
+    """Reuse read-only network weights but never another game's mutable search state."""
+    bot = copy.copy(source)
+    bot.mcts = copy.copy(source.mcts)
+    bot.mcts.reset_tree()
+    bot.mcts._cache = {}
+    bot._recent_predictions = {}
+    bot.last_search = {}
+    bot.last_iterations = []
+    bot.last_mate = bot.mcts.last_mate = None
+    bot.cancel_event = bot.mcts.cancel_event = None
+    return bot
+
+
 class Ponder:
     """One speculative line. Only the game-stream thread may submit a move."""
-    def __init__(self, runner, board, seconds, depth, simulations):
+    def __init__(self, runner, board, seconds, depth, simulations, live=None):
+        self.live = live if live is not None else runner.bot
         self.runner = runner
         self.board = board.copy()
         self.until = time.monotonic() + seconds
@@ -223,11 +238,7 @@ class Ponder:
     def run(self):
         try:
             # Share only read-only weights/mappings. Never advance the live tree.
-            bot = copy.copy(self.runner.bot)
-            bot.mcts = copy.copy(bot.mcts)
-            bot.mcts.reset_tree()
-            bot.mcts._cache = {}
-            bot._recent_predictions = {}
+            bot = isolated_bot(self.live)
             bot.cancel_event = bot.mcts.cancel_event = self.cancel
             if self.cancel.is_set() or self.runner.stop.is_set():
                 return
@@ -267,7 +278,7 @@ class Ponder:
         move, complete, bot = self.result
         if move not in board.legal_moves:
             return None
-        live = self.runner.bot
+        live = self.live
         live._recent_predictions = bot._recent_predictions
         if self.runner.strategy != 'model':
             # Import only immutable inference results, never a speculative subtree.
@@ -305,10 +316,11 @@ class Runner:
         self.pending = None
         self.pending_until = 0
         self.lock = threading.Lock()
-        self.inference_lock = threading.Lock()
+        self.searching = set()
         self.stop = threading.Event()
 
-    def game(self, game_id):
+    def game(self, game_id, live=None):
+        bot = live if live is not None else self.bot
         awake = hold_awake()
         previous_extra = 0
         ponder = None
@@ -320,9 +332,8 @@ class Runner:
                         ponder = None
                     color, initial_fen = None, 'startpos'
                     submitted = None
-                    if hasattr(self.bot, 'mcts') and self.bot.mcts is not None:
-                        with self.inference_lock:
-                            self.bot.mcts.reset_tree()
+                    if hasattr(bot, 'mcts') and bot.mcts is not None:
+                        bot.mcts.reset_tree()
                     for event in self.api.stream('/api/bot/game/stream/' + game_id):
                         if self.stop.is_set():
                             return
@@ -331,7 +342,7 @@ class Runner:
                             player = event.get('black' if color else 'white') or {}
                             opponent = player.get('id')
                             is_bot = player.get('title') == 'BOT'
-                            self.bot.book_opponent = opponent
+                            bot.book_opponent = opponent
                             speed = event.get('speed') or CLOCKS[self.clock or '3+2'][2]
                             rated = event.get('rated', False)
                             initial_fen = event.get('initialFen', 'startpos')
@@ -362,9 +373,16 @@ class Runner:
                             state, color, self.depth, self.simulations, self.strategy, previous_extra)
                         LOG.info('%s ply=%d clock=%sms budget=%s', game_id, board.ply()+1,
                                  state.get('wtime' if color else 'btime'), budget)
+                        with self.lock:
+                            self.searching.add(game_id)
+                            if self.current_ponder:
+                                self.current_ponder.cancel.set()
                         previous_extra = depth - self.depth
                         deadline = None if budget is None else started + budget
-                        with self.inference_lock:
+                        if ponder and budget is not None:
+                            ponder.done.wait(min(.015, budget * .02))
+                        search_start = time.monotonic()
+                        try:
                             # Reuse shallow hits as cached evaluations when there is time to go deeper.
                             required = depth + 2 if normal is not None and normal > self.ponder_seconds else depth
                             move = ponder.consume(board, required, simulations) if ponder else None
@@ -372,33 +390,38 @@ class Runner:
                             if move is not None:
                                 mode = f'{self.strategy} ponder hit'
                             else:
-                                move = choose_move(self.bot, board, self.strategy, simulations,
+                                move = choose_move(bot, board, self.strategy, simulations,
                                                    deadline=deadline, depth=depth, extend=previous_extra > 0,
                                                    soft_deadline=None if normal is None else started + normal)
-                                if self.bot.last_book_move is not None:
-                                    name, count = self.bot.opening_config
+                                if bot.last_book_move is not None:
+                                    name, count = bot.opening_config
                                     mode = f'book {name} move={board.fullmove_number}/{count}'
                                 elif self.strategy == 'mcts':
-                                    mode = f'mcts {self.bot.mcts.last_simulations}/{simulations}, mate target={depth}'
-                                elif self.bot.last_mate:
-                                    mode = f'{self.strategy} mate in {self.bot.last_mate[1]}'
+                                    mode = f'mcts {bot.mcts.last_simulations}/{simulations}, mate target={depth}'
+                                elif bot.last_mate:
+                                    mode = f'{self.strategy} mate in {bot.last_mate[1]}'
                                 else:
-                                    root_n, reply_n = self.bot.last_widths
-                                    mode = (f'{self.strategy} depth={self.bot.last_depth}/{self.bot.last_target} base={self.depth} '
+                                    root_n, reply_n = bot.last_widths
+                                    mode = (f'{self.strategy} depth={bot.last_depth}/{bot.last_target} base={self.depth} '
                                             f'root_n={root_n} reply_cap={reply_n}')
                                     if normal is not None:
-                                        mode += f' normal={normal:.3f}s extensions={self.bot.last_search.get("time_extensions", 0)}'
-                                if self.strategy == 'hybrid' and self.bot.last_book_move is None:
-                                    mode += f' mcts={self.bot.mcts.last_simulations}/{min(simulations, HYBRID_CAP)}'
+                                        mode += f' normal={normal:.3f}s extensions={bot.last_search.get("time_extensions", 0)}'
+                                if self.strategy == 'hybrid' and bot.last_book_move is None:
+                                    mode += f' mcts={bot.mcts.last_simulations}/{min(simulations, HYBRID_CAP)}'
+                        finally:
+                            with self.lock:
+                                self.searching.discard(game_id)
                         LOG.info('%s clocks (ms): white=%s black=%s', game_id, state.get('wtime'), state.get('btime'))
                         if move is None or move not in board.legal_moves:
                             raise ValueError('Model returned an illegal move')
                         safe = prevent_stalemate(board, move)
                         if safe != move:
                             LOG.warning('%s: final safety check %s -> %s', game_id, move, safe)
-                            self.bot.mcts.reset_tree()
+                            bot.mcts.reset_tree()
                             move = safe
                         elapsed = time.monotonic() - started
+                        wait = search_start - started
+                        LOG.info('%s wait=%.3fs compute=%.3fs', game_id, wait, elapsed - wait)
                         self.api.request(f'/api/bot/game/{game_id}/move/{move.uci()}', post=True)
                         LOG.info('%s move confirmed in %.3fs', game_id, time.monotonic() - started)
                         submitted = moves
@@ -408,8 +431,9 @@ class Runner:
                             after = board.copy()
                             after.push(move)
                             with self.lock:
-                                if not after.is_game_over() and not (self.ponder_worker and self.ponder_worker.is_alive()):
-                                    ponder = Ponder(self, after, self.ponder_seconds, depth, simulations)
+                                if (len(self.active) <= 1 and not self.searching and not after.is_game_over()
+                                        and not (self.ponder_worker and self.ponder_worker.is_alive())):
+                                    ponder = Ponder(self, after, self.ponder_seconds, depth, simulations, bot)
                                     self.current_ponder = ponder
                                     self.ponder_worker = threading.Thread(target=ponder.run, daemon=True, name='ponder')
                                     self.ponder_worker.start()
@@ -437,20 +461,38 @@ class Runner:
                 awake.terminate()
                 awake.wait()
 
+    def outgoing(self):
+        challenges = self.api.request('/api/challenge').get('out')
+        if not isinstance(challenges, list):
+            raise ValueError('Missing outgoing challenge list')
+        return challenges
+
+    def restore_games(self):
+        games = self.api.request('/api/account/playing').get('nowPlaying')
+        if not isinstance(games, list):
+            raise ValueError('Missing active game list')
+        for game in games:
+            self.event({'type': 'gameStart', 'game': {'id': game['gameId']}})
+        return bool(games)
+
     def event(self, event):
         kind = event.get('type')
         if kind == 'gameStart':
             game_id = event['game']['id']
             with self.lock:
+                if game_id in self.active:
+                    return
                 if self.pending == 'creating':
                     self.early_status[game_id] = 'accepted'
                 self.history.resolve(game_id, 'accepted')
                 self.pending = None
-                if game_id in self.active:
-                    return
+                if self.active:
+                    LOG.warning('Server already started multiple games. Isolating %s and pausing ponder', game_id)
+                if self.current_ponder:
+                    self.current_ponder.cancel.set()
                 self.active.add(game_id)
             LOG.info('Following https://lichess.org/%s', game_id)
-            threading.Thread(target=self.game, args=(game_id,), daemon=True).start()
+            threading.Thread(target=self.game, args=(game_id, isolated_bot(self.bot)), daemon=True).start()
         elif kind in ('challengeCanceled', 'challengeDeclined'):
             status = 'declined' if kind == 'challengeDeclined' else 'canceled'
             with self.lock:
@@ -465,11 +507,20 @@ class Runner:
                 return
             ready = ready_for_game()
             with self.lock:
-                busy = not ready or bool(self.active) or (self.pending is not None and time.monotonic() < self.pending_until)
+                busy = not ready or bool(self.active) or (self.pending is not None
+                        and (self.auto_challenge or time.monotonic() < self.pending_until))
                 accept = not busy and challenge_allowed(challenge, self.allow_rated)
                 if self.clock:
                     control = challenge.get("timeControl") or {}
                     accept = accept and (control.get("limit"), control.get("increment")) == CLOCKS[self.clock][:2]
+            if accept:
+                accept = not self.restore_games() and not self.outgoing()
+                if accept and not self.auto_challenge:
+                    with self.lock:
+                        if time.monotonic() >= self.pending_until:
+                            self.pending = None
+            with self.lock:
+                accept = accept and not self.active and self.pending is None
                 if accept:
                     self.pending = challenge['id']
                     self.pending_until = time.monotonic() + 25
@@ -485,20 +536,17 @@ class Runner:
                 return
             self.next_challenge = now + 25
 
-        playing = self.api.request('/api/account/playing').get('nowPlaying', [])
-        if playing:
-            for game in playing:
-                self.event({'type': 'gameStart', 'game': {'id': game['gameId']}})
+        if self.restore_games():
             return
 
-        outgoing = self.api.request('/api/challenge').get('out', [])
+        outgoing = self.outgoing()
         ready = ready_for_game()
         if outgoing:
             with self.lock:
                 expired = self.pending is not None and now >= self.pending_until
             if expired or not ready:
                 for challenge in outgoing:
-                    if not expired and challenge["id"] != self.pending:
+                    if challenge["id"] != self.pending:
                         continue
                     self.api.request('/api/challenge/' + challenge['id'] + '/cancel', post=True)
                     self.history.resolve(challenge['id'], 'canceled' if not ready else 'expired')
@@ -513,9 +561,12 @@ class Runner:
             return
 
         with self.lock:
-            if self.pending and now < self.pending_until:
+            if self.pending:
+                if now >= self.pending_until:
+                    # Missing from outgoing may mean accepted. Let gameStart
+                    # arrive and recheck playing on the next pass.
+                    self.pending = None
                 return
-            self.pending = None
 
         if not ready:
             LOG.info('Auto-challenge paused while MacBook lid is closed or unavailable')
@@ -528,10 +579,12 @@ class Runner:
             LOG.info('No eligible online BOTs after rating, cooldown and acceptance filters')
             return
         opponent, strength = choice
-        if not ready_for_game():
+        # The online stream can be slow. Refresh both states before committing.
+        if (not ready_for_game() or self.outgoing()
+                or self.restore_games()):
             return
         with self.lock:
-            if self.active or self.pending:
+            if not self.connected or self.active or self.pending or self.stop.is_set():
                 return
             attempt = self.history.reserve(opponent, speed, strength)
             if attempt is None:
@@ -587,6 +640,7 @@ class Runner:
         while not self.stop.is_set():
             try:
                 with self.api.open('/api/stream/event') as stream:
+                    self.restore_games()
                     self.connected = True
                     for line in stream:
                         if not line.strip():
@@ -672,6 +726,11 @@ def main():
         return
     history_dir = layout.OUTPUTS / 'matchmaking'
     history_dir.mkdir(parents=True, exist_ok=True)
+    from runtime.job_supervisor import lock_file
+    try:
+        account_lock = lock_file(history_dir / (account['id'].lower() + '.lock'))
+    except RuntimeError:
+        parser.error('Another local bot is already running for this account')
     history = History(history_dir / (account['id'].lower() + '.sqlite3'))
     runner = Runner(
         api,
@@ -700,6 +759,8 @@ def main():
             runner.current_ponder.cancel.set()
             runner.ponder_worker.join(timeout=1)
         LOG.info('Stopped. Any unfinished games remain on Lichess; restart to reconnect.')
+    finally:
+        account_lock.close()
 
 
 if __name__ == '__main__':
