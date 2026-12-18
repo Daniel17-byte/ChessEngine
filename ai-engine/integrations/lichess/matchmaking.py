@@ -1,9 +1,20 @@
 """Rating-relative selection and durable, account-specific Lichess history."""
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import json
+import logging
+from pathlib import Path
 import random
 import sqlite3
+import tempfile
 import threading
 import time
 
+MAX_UNANSWERED = 3
+BLOCKED = """
+    SELECT opponent FROM challenges GROUP BY opponent
+    HAVING sum(status IN ('declined','expired')) >= ? AND sum(status='accepted') = 0
+"""
 COOLDOWN = 12 * 3600
 
 
@@ -49,8 +60,10 @@ def select(users, account, rating, speed, history, results, now, rng=random):
 class History:
     def __init__(self, path=':memory:'):
         self.lock = threading.Lock()
+        self.output = None if str(path) == ':memory:' else Path(path).with_suffix('.json')
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS bots (name TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS challenges (
                 seq INTEGER PRIMARY KEY, opponent TEXT, speed TEXT, rating INTEGER,
                 sent REAL, id TEXT UNIQUE, status TEXT);
@@ -58,10 +71,74 @@ class History:
             CREATE TABLE IF NOT EXISTS games (
                 id TEXT PRIMARY KEY, opponent TEXT, speed TEXT, finished REAL, score REAL);
         """)
+        self._export()
+
+    @contextmanager
+    def _write(self):
+        with self.lock:
+            before = self.db.total_changes
+            with self.db:
+                yield
+            if self.db.total_changes != before:
+                self._export()
+
+    def _export(self):
+        if self.output is None:
+            return
+        names = self.db.execute("""SELECT name FROM bots UNION SELECT opponent FROM challenges
+                                  UNION SELECT opponent FROM games ORDER BY 1""")
+        bots = {name: dict(history=[], accepted=0, declined=0, expired=0, excluded=False)
+                for name, in names}
+        for name, score in self.db.execute('SELECT opponent,score FROM games ORDER BY finished,rowid'):
+            bots[name]['history'].append({1:'win', 0:'loss', .5:'draw'}[score])
+        for name, status, count in self.db.execute("""SELECT opponent,status,count(*) FROM challenges
+                WHERE status IN ('accepted','declined','expired') GROUP BY opponent,status"""):
+            bots[name][status] = count
+        for name, in self.db.execute(BLOCKED, (MAX_UNANSWERED,)):
+            bots[name]['excluded'] = True
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', dir=self.output.parent, delete=False) as out:
+                temp = Path(out.name)
+                json.dump(bots, out, indent=2)
+                out.write('\n')
+            temp.replace(self.output)
+        except OSError:
+            logging.exception('Cannot refresh %s. SQLite history retained.', self.output)
+
+    def import_pgn(self, paths, account):
+        """Backfill results only. PGNs do not identify the challenger."""
+        import chess.pgn
+        rows = []
+        for path in paths:
+            with path.open(encoding='utf8') as stream:
+                while h := chess.pgn.read_headers(stream):
+                    white = h['White'].lower() == account.lower()
+                    other = 'Black' if white else 'White'
+                    if not white and h['Black'].lower() != account.lower():
+                        continue
+                    if h.get(other+'Title') != 'BOT' or not h.get('GameId'):
+                        continue
+                    score = {'1-0':1, '0-1':0, '1/2-1/2':.5}.get(h['Result'])
+                    if score is None:
+                        continue
+                    stamp = datetime.strptime(h['UTCDate']+' '+h['UTCTime'], '%Y.%m.%d %H:%M:%S')
+                    speed = next((v for v in ('bullet','blitz','rapid','classical')
+                                  if v in h['Event'].lower()), 'other')
+                    if not h['Event'].lower().startswith('rated '):
+                        speed = 'casual'
+                    rows.append((h['GameId'], h[other].lower(), speed,
+                                 stamp.replace(tzinfo=timezone.utc).timestamp(), score if white else 1-score))
+        with self._write():
+            self.db.executemany('INSERT OR IGNORE INTO games VALUES(?,?,?,?,?)', rows)
 
     def choose(self, users, account, rating, speed):
+        users = list(users)
+        names = {(u.get('id') or u.get('username') or '').lower() for u in users}
+        names.difference_update(('', account.lower()))
         now = time.time()
-        with self.lock:
+        with self._write():
+            self.db.executemany('INSERT OR IGNORE INTO bots VALUES(?)', ((n,) for n in names))
+            blocked = {name for name, in self.db.execute(BLOCKED, (MAX_UNANSWERED,))}
             history = {name: (last, games, attempts) for name, last, games, attempts in self.db.execute("""
                 SELECT opponent, max(stamp), sum(game), sum(attempt) FROM (
                     SELECT opponent, sent AS stamp, 0 AS game, 1 AS attempt FROM challenges
@@ -69,12 +146,16 @@ class History:
                 ) GROUP BY opponent""")}
             results = [r[0] for r in self.db.execute(
                 'SELECT score FROM games WHERE speed=? ORDER BY finished DESC, rowid DESC LIMIT 10', (speed,))]
-        return select(users, account, rating, speed, history, results, now)
+        eligible = (u for u in users if (u.get('id') or u.get('username') or '').lower() not in blocked)
+        return select(eligible, account, rating, speed, history, results, now)
 
     def reserve(self, name, speed, rating):
-        with self.lock, self.db:
+        with self._write():
             self.db.execute('BEGIN IMMEDIATE')
             now = time.time()
+            if self.db.execute('SELECT 1 FROM (' + BLOCKED + ') WHERE opponent=?',
+                               (MAX_UNANSWERED, name)).fetchone():
+                return None
             if self.db.execute('SELECT 1 FROM challenges WHERE opponent=? AND sent>?',
                                (name, now-COOLDOWN)).fetchone():
                 return None
@@ -82,17 +163,19 @@ class History:
                                    (name, speed, rating, now)).lastrowid
 
     def sent(self, seq, identifier):
-        with self.lock, self.db:
+        with self._write():
             self.db.execute("""UPDATE challenges SET id=?, status=CASE
                 WHEN EXISTS(SELECT 1 FROM games WHERE id=?) THEN 'accepted' ELSE 'pending' END
                 WHERE seq=?""", (identifier, identifier, seq))
 
     def resolve(self, identifier, status):
-        with self.lock, self.db:
-            self.db.execute("UPDATE challenges SET status=? WHERE id=? AND status='pending'", (status, identifier))
+        with self._write():
+            self.db.execute("""UPDATE challenges SET status=? WHERE id=? AND
+                (status='pending' OR ?='accepted' OR (status='canceled' AND ?='expired'))""",
+                (status, identifier, status, status))
 
     def finished(self, identifier, opponent, speed, score):
-        with self.lock, self.db:
+        with self._write():
             self.db.execute('INSERT OR IGNORE INTO games VALUES(?,?,?,?,?)',
                             (identifier, opponent.lower(), speed, time.time(), score))
             self.db.execute("UPDATE challenges SET status='accepted' WHERE id=?", (identifier,))

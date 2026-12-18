@@ -298,6 +298,7 @@ class Runner:
         self.simulations = simulations
         self.depth = depth
         self.history = history or History()
+        self.early_status = {}
         self.next_challenge = 0
         self.connected = False
         self.active = set()
@@ -327,7 +328,9 @@ class Runner:
                             return
                         if event['type'] == 'gameFull':
                             color = event['white'].get('id', '').lower() == self.account_id
-                            opponent = (event.get('black' if color else 'white') or {}).get('id')
+                            player = event.get('black' if color else 'white') or {}
+                            opponent = player.get('id')
+                            is_bot = player.get('title') == 'BOT'
                             self.bot.book_opponent = opponent
                             speed = event.get('speed') or CLOCKS[self.clock or '3+2'][2]
                             rated = event.get('rated', False)
@@ -339,11 +342,11 @@ class Runner:
                             continue
                         if state.get('status') not in ('created', 'started'):
                             LOG.info('Game %s finished: %s', game_id, state.get('status'))
-                            if (color is not None and rated and opponent and
+                            if (color is not None and is_bot and opponent and
                                     (state.get('winner') or state.get('status') in ('draw', 'stalemate'))):
                                 winner = state.get('winner')
                                 score = float(winner == ('white' if color else 'black')) if winner else .5
-                                self.history.finished(game_id, opponent, speed, score)
+                                self.history.finished(game_id, opponent, speed if rated else 'casual', score)
                             if state.get('status') and getattr(self, 'review_games', False):
                                 from evaluation.benchmarks.postgame import enqueue
                                 enqueue(game_id, initial_fen, state, color)
@@ -438,8 +441,10 @@ class Runner:
         kind = event.get('type')
         if kind == 'gameStart':
             game_id = event['game']['id']
-            self.history.resolve(game_id, 'accepted')
             with self.lock:
+                if self.pending == 'creating':
+                    self.early_status[game_id] = 'accepted'
+                self.history.resolve(game_id, 'accepted')
                 self.pending = None
                 if game_id in self.active:
                     return
@@ -447,8 +452,11 @@ class Runner:
             LOG.info('Following https://lichess.org/%s', game_id)
             threading.Thread(target=self.game, args=(game_id,), daemon=True).start()
         elif kind in ('challengeCanceled', 'challengeDeclined'):
-            self.history.resolve(event['challenge']['id'], 'declined' if kind == 'challengeDeclined' else 'canceled')
+            status = 'declined' if kind == 'challengeDeclined' else 'canceled'
             with self.lock:
+                if self.pending == 'creating':
+                    self.early_status[event['challenge']['id']] = status
+                self.history.resolve(event['challenge']['id'], status)
                 if self.pending == event['challenge']['id']:
                     self.pending = None
         elif kind == 'challenge':
@@ -517,7 +525,7 @@ class Runner:
         rating = account.get('perfs', {}).get(speed, {}).get('rating', 1500)
         choice = self.history.choose(self.api.stream('/api/bot/online'), self.account_id, rating, speed)
         if not choice:
-            LOG.info('No eligible online BOTs outside the 12h cooldown')
+            LOG.info('No eligible online BOTs after rating, cooldown and acceptance filters')
             return
         opponent, strength = choice
         if not ready_for_game():
@@ -528,6 +536,7 @@ class Runner:
             attempt = self.history.reserve(opponent, speed, strength)
             if attempt is None:
                 return
+            self.early_status.clear()
             self.pending = 'creating'
             self.pending_until = now + 25
 
@@ -550,8 +559,11 @@ class Runner:
             if response.get('challenge', response).get('status') == 'accepted':
                 self.history.resolve(identifier, 'accepted')
         with self.lock:
+            early = self.early_status.pop(identifier, None)
+            if early:
+                self.history.resolve(identifier, early)
             if self.pending == 'creating':
-                self.pending = identifier
+                self.pending = None if early else identifier
                 self.pending_until = time.monotonic() + 25
         LOG.info('Challenge sent to %s; waiting for acceptance', opponent)
 

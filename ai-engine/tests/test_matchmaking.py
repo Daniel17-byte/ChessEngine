@@ -50,3 +50,32 @@ def test_rating_filter_and_diversity():
     users = [bot('often', 1900), bot('rare', 1900)]
     assert sum(select(users, 'me', 1800, 'blitz', {'often': (0, 9, 0)}, [], 50000, rng)[0]
                == 'rare' for _ in range(500)) > 400
+
+
+def test_json_and_skipping_unresponsive_after_restart(tmp_path, monkeypatch):
+    import json
+    stamp = 100000
+    monkeypatch.setattr('integrations.lichess.matchmaking.time.time', lambda: stamp)
+    path = tmp_path/'account.sqlite3'
+    history = History(path)
+    for i, status in enumerate(['canceled', 'declined', 'expired', 'declined']):
+        seq = history.reserve('silent', 'bullet', 1900)
+        assert seq is not None
+        history.sent(seq, str(i))
+        history.resolve(str(i), status)
+        stamp += COOLDOWN
+    history.db.close()
+    history = History(path)
+    users = [bot('SILENT', 1900), bot('next', 2100)]
+    assert history.choose(users, 'me', 1800, 'blitz') == ('next', 2100)
+    assert history.reserve('silent', 'bullet', 1900) is None
+    data = json.loads(path.with_suffix('.json').read_text())
+    assert data['silent'] == dict(history=[], accepted=0, declined=2, expired=1, excluded=True)
+    assert data['next']['accepted'] == 0
+    history.resolve('3', 'accepted')
+    for game, score in [('3', 1), ('incoming', 0), ('another', .5), ('another', .5)]:
+        history.finished(game, 'Silent', 'blitz', score)
+    data = json.loads(path.with_suffix('.json').read_text())
+    assert data['silent']['history'] == ['win', 'loss', 'draw']
+    assert data['silent']['accepted'] == 1 and not data['silent']['excluded']
+    history.db.close()
