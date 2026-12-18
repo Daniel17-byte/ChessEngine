@@ -493,13 +493,14 @@ class ChessAI:
         iterations = range(2, limit + 1) if deadline is not None else (depth,)
         last_cost = 0.0
         stable = 0
+        verify = False
         prior_choice = None
         for target in iterations:
             started = time.monotonic() if deadline is not None else 0.0
             if target > depth:
                 # Avoid spending the lead on an iteration unlikely to finish.
                 if timed:
-                    if stop - started < max(.025, 1.6 * last_cost):
+                    if stop - started < max(.025, (1.0 if verify else 1.6) * last_cost):
                         break
                 elif deadline - started < max(.15, 1.5 * last_cost + .055):
                     break
@@ -520,7 +521,12 @@ class ChessAI:
                     swing = before is not None and abs(previous - before) >= .22
                     close = any(m != candidate and v >= previous - .055
                                 for m, v in search.root_scores.items())
-                    if swing or close or candidate != best_move:
+                    oscillating = (candidate != best_move and len(self.last_iterations) >= 3
+                                   and self.last_iterations[-3][1] == candidate.uci())
+                    tactical = (board.is_check() or board.is_capture(candidate)
+                                or candidate.promotion or board.gives_check(candidate))
+                    verify = oscillating or swing or (target == depth and tactical)
+                    if verify or close or candidate != best_move:
                         search.stats['swings'] += int(swing)
                         search.stats['close_calls'] += int(close)
                         search.stats['time_extensions'] += 1
@@ -531,7 +537,7 @@ class ChessAI:
                 best_move = candidate
                 self.last_depth = target
                 self.last_widths = (min(widths[0], len(legal_moves)), widths[1])
-                if timed and target >= max(3, depth) and stable >= 2 and not swing and not close:
+                if timed and target >= max(3, depth) and stable >= 2 and not verify and not close:
                     search.stats['stable_stop'] += 1
                     break
             # A win in the restricted policy tree is not a proven forced mate.

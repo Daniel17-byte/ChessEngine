@@ -173,15 +173,19 @@ def clock_limits(state, color, depth, simulations, strategy, previous_extra=0):
     if base is not None and state.get(side + 'inc') == 2000 and base >= .35:
         # Keep a bank for long games. Use only a fraction of a large lead.
         remaining = state[side + 'time'] / 1000
-        lead = max(0, remaining - state.get('btime' if color else 'wtime', remaining*1000)/1000 - 20)
-        normal = min(base, 1.1 + remaining / 85 + min(.8, lead / 100))
-        maximum = min(5., normal * 1.20, (remaining - .5) / 5)
+        rival = state.get('btime' if color else 'wtime')
+        lead = max(0., remaining - rival / 1000) if rival is not None else 0.
+        # Interpolate through 5/7/9/12/15 seconds at leads of 0/20/40/60/90.
+        ceiling = (5 + .10 * min(lead, 40) + .15 * min(max(lead - 40, 0), 20)
+                   + .10 * min(max(lead - 60, 0), 30))
+        maximum = min(ceiling, 1.3 + .16 * max(0, remaining - 30), (remaining - .5) / 5)
         if remaining <= 30:
-            maximum = min(maximum, 1.3, remaining / 10)
-            normal = min(normal, maximum)
+            maximum = min(maximum, remaining / 10)
         if strategy == 'mcts' or depth <= 1:
             return None, maximum, depth if strategy != 'mcts' else target, cap
-        return normal, maximum, min(target, depth + 2), cap
+        extra = sum(lead >= threshold for threshold in (20, 30, 40, 50, 60, 90))
+        target = depth + min(extra, max(0, 11 - depth)) if remaining > 30 else depth
+        return .8 * maximum, maximum, target, cap
     if base is None or strategy == 'mcts' or depth <= 1 or base < .35:
         return None, base, depth if depth == 1 and strategy != 'mcts' else target, cap
     remaining = state['wtime' if color else 'btime'] / 1000

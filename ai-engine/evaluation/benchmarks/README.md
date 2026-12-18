@@ -64,7 +64,10 @@ după alegerea mutării. Acest set măsoară decizii individuale, fără a estim
 implicit până la 5 secunde pe timpul adversarului. Folosește --no-ponder pentru
 dezactivare sau --ponder-seconds pentru ajustare. Parametrul --depth indică
 adâncimea de bază. La increment de două secunde, motorul alocă cel mult
-5 secunde pe mutare, inclusiv prelungirea de până la 20%. La cel mult 30 de
+5 secunde la ceasuri egale și 7, 9, 12 sau 15 secunde la un avantaj de
+20, 40, 60 sau 90 de secunde, cu interpolare între praguri. Bugetul scade
+gradual pe măsură ce se consumă rezerva. Modelul folosește inițial 80% din
+buget și poate extinde calculul în poziții tactice sau instabile. La cel mult 30 de
 secunde pe ceas, limita scade la 1,3 secunde sau mai puțin. Căutarea adaptivă
 poate adăuga până la două semimutări peste ținta calculată din ceasuri.
 

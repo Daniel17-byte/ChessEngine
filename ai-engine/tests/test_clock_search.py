@@ -122,7 +122,7 @@ def test_clock_limits_equal_clocks_and_reserve():
     from integrations.lichess.lichess_bot import clock_limits
     state = dict(wtime=180000, btime=180000, winc=2000, binc=2000)
     normal, maximum, depth, _ = clock_limits(state, False, 5, 4000, 'model')
-    assert 3 < normal < maximum < 4 and depth == 5
+    assert (normal, maximum) == (4, 5) and depth == 5
     assert clock_limits(state, True, 5, 4000, 'mcts')[0] is None
     state['btime'] = 1000
     assert clock_limits(state, False, 5, 4000, 'model')[:2] == (None, .1)
@@ -168,10 +168,40 @@ def test_replay_uses_pre_move_clocks(tmp_path):
 @pytest.mark.parametrize('strategy', ['model', 'hybrid', 'mcts'])
 def test_december_blitz_limits(strategy):
     from integrations.lichess.lichess_bot import clock_limits
-    for own, rival, ceiling in [(186,181,4), (173,193,4), (168,193,4), (73,53,2.4),
-                                (190,10,5), (30,10,1.3), (3,1,.31)]:
+    for own, rival, ceiling in [(186,181,5.5), (173,193,5), (73,53,7),
+                                (190,10,15), (30,10,1.3), (3,1,.3)]:
         state = dict(wtime=own*1000, btime=rival*1000, winc=2000, binc=2000)
         normal, maximum, depth, _ = clock_limits(state, True, 5, 4000, strategy)
-        assert 0 < (normal or maximum) <= maximum <= ceiling
+        assert 0 < (normal or maximum) <= maximum
+        assert maximum == pytest.approx(ceiling)
         if strategy != 'mcts':
-            assert depth <= 7
+            assert depth <= 11
+
+
+@pytest.mark.parametrize('lead,seconds,target', [(0,5,5), (20,7,6), (40,9,8),
+                                                  (60,12,10), (90,15,11), (106,15,11)])
+def test_black_blitz_lead(lead, seconds, target):
+    from integrations.lichess.lichess_bot import clock_limits
+    state = dict(btime=162000, wtime=(162-lead)*1000, winc=2000, binc=2000)
+    normal, maximum, depth, _ = clock_limits(state, False, 5, 4000, 'model')
+    assert (maximum, depth) == (seconds, target)
+    assert normal == pytest.approx(.8 * seconds)
+
+
+def test_tactical_choice_gets_one_extra_iteration():
+    board = chess.Board()
+    board.push_san("e4")
+    board.push_san("d5")
+    capture = board.parse_san("exd5")
+    bot = ChessAI.__new__(ChessAI)
+    bot._predict_policy = Mock(return_value=None)
+    bot._get_legal_and_top_model_moves = lambda *_: (list(board.legal_moves), [capture, board.parse_san("e5")])
+    def iteration(search, depth, previous):
+        search.root_scores = {capture: .3}
+        if depth == 5:
+            assert search.deadline == pytest.approx(5 - .055)
+        return .3, capture
+    with patch('core.chess_ai.time.monotonic', return_value=0), patch('core.chess_ai.Search.iteration', iteration):
+        assert bot.get_best_move_from_model(board, top_n=2, depth=4,
+            deadline=5, soft_deadline=3) == capture
+    assert bot.last_depth == 5
