@@ -65,3 +65,29 @@ def test_full_search_checks_five_then_deepens_three():
         assert review(neutral(), b, moves, time.monotonic()+2, stats) == moves[0]
     assert stats['top_n'] == 5 and stats['depth'] == 5
     assert run.call_count == 5 + 5 + 3 + 3
+
+
+def test_odonata_pawn_recovery_outside_shortlist():
+    from search.mcts_defense import pawn_options
+    b = chess.Board('6k1/2p3pp/1b2p3/3pPq2/3P1P2/4B2P/rP3PK1/3Q2R1 b - - 0 27')
+    moves = [b.parse_san(m) for m in ('h6', 'g6', 'Ra8')]
+    recovery = b.parse_san('Rxb2')
+    candidates, changes = pawn_options(b, moves, time.monotonic()+1)
+    assert recovery in candidates and changes[recovery] == 100
+    assert changes[moves[0]] == 0 and not b.move_stack
+
+
+@pytest.mark.parametrize('compensation,save', [(0., True), (.15, False)])
+def test_pawn_loss_requires_close_scores(compensation, save):
+    b = chess.Board()
+    moves = [b.parse_san(m) for m in ('e4', 'd4', 'c4')]
+    values = {moves[0]: compensation, moves[1]: 0., moves[2]: -.3}
+    changes = {moves[0]: -100, moves[1]: 0, moves[2]: 0}
+    def score(search, depth):
+        return values[search.board.peek()], None
+    stats = {}
+    with patch('search.mcts_defense.pawn_options', return_value=(moves, changes)), patch(
+            'search.mcts_defense.Search.run', score):
+        result = review(neutral(), b, moves, time.monotonic()+2, stats)
+    assert result == moves[int(save)]
+    assert stats['pawn_override'] == save

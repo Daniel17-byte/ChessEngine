@@ -22,6 +22,35 @@ def pressure(board, color):
     return hits + (attackers & ~(board.pawns | board.kings)).bit_count()
 
 
+def pawn_options(board, moves, deadline):
+    """Compare material after forcing exchanges, never reward a poisoned pawn."""
+    side = board.turn
+    start = balance(board)
+    candidates = list(moves)
+    enemy_pawns = board.pieces_mask(chess.PAWN, not side)
+    if start < 0 and board.pieces_mask(chess.PAWN, side).bit_count() < enemy_pawns.bit_count():
+        for move in board.generate_legal_captures():
+            if move in candidates or move.promotion:
+                continue
+            if (board.is_en_passant(move) or board.piece_type_at(move.to_square) == chess.PAWN
+                    ) and see(board, move, deadline) >= 100:
+                candidates.append(move)
+                break
+
+    changes = {}
+    for move in candidates:
+        board.push(move)
+        try:
+            if board.is_game_over() or board.is_repetition(3) or board.is_fifty_moves():
+                continue
+            delta = -quiet(board, depth=3, deadline=deadline) - start
+            if abs(delta) <= 200:
+                changes[move] = delta
+        finally:
+            board.pop()
+    return candidates, changes
+
+
 def review(engine, board, moves, deadline, stats):
     """Compare full windows at equal depth. Never commit a partial iteration."""
     side = board.turn
@@ -30,6 +59,16 @@ def review(engine, board, moves, deadline, stats):
     danger = pressure(board, side)
     stats.update(pressure=danger, depth=0, initial=moves[0].uci(), top_n=len(moves))
     choice = moves[0]
+    extended = len(moves) > 3
+    changes = {}
+    now = time.monotonic()
+    if deadline - now >= .05:
+        try:
+            moves, changes = pawn_options(work, moves, min(deadline, now + .025))
+        except TimeoutError:
+            pass
+    stats["pawn_candidates"] = len(moves) - stats["top_n"]
+    prior_safe = None
 
     def prediction(b):
         key = engine._position_key(b)
@@ -73,7 +112,7 @@ def review(engine, board, moves, deadline, stats):
     search = Search(work, candidates, evaluate, deadline)
     search.table_probe = table_value
     search.cancel_event = cancel
-    for depth in range(2, 6 if len(moves) > 3 else 5):
+    for depth in range(2, 6 if extended else 5):
         scores = {}
         try:
             for move in moves:
@@ -93,8 +132,27 @@ def review(engine, board, moves, deadline, stats):
         # Only a decisive refutation may overturn the vote after a single reply.
         margin = .40 if depth == 2 else (.16 if danger >= 3 else .22)
         choice = best if gap >= margin else moves[0]
+        # Only break close neural ties after two consecutive complete comparisons.
+        # Avoid replacing forcing sacrifices, exact outcomes or king defenses.
+        safe = None
+        if (choice == moves[0] and moves[0] in changes and danger < 3
+                and not board.is_check() and not board.gives_check(moves[0])
+                and not moves[0].promotion and abs(scores[moves[0]]) < .9):
+            alternatives = [m for m in moves[1:] if m in changes
+                            and changes[m] >= changes[moves[0]] + 100
+                            and changes[m] >= 0 and abs(scores[m]) < .9
+                            and scores[m] >= scores[moves[0]] - .025
+                            and (changes[moves[0]] <= -100 or balance(board) < 0)]
+            safe = max(alternatives, key=scores.get, default=None)
+            if safe is not None and safe == prior_safe:
+                choice = safe
+        prior_safe = safe
+        stats["pawn_override"] = safe is not None and choice == safe
         stats.update(depth=depth, gap=round(gap, 3), choice=choice.uci())
         if depth == 3 and len(moves) > 3:
             # Keep the original vote and the two strongest verified alternatives.
-            moves = [moves[0], *sorted(moves[1:], key=scores.get, reverse=True)[:2]]
+            ranked = sorted(moves[1:], key=scores.get, reverse=True)
+            if safe is not None:
+                ranked = [safe] + [m for m in ranked if m != safe]
+            moves = [moves[0], *ranked[:2]]
     return choice
