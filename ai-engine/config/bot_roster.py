@@ -222,14 +222,14 @@ def list_available_bots() -> list[dict]:
     return sorted(available, key=lambda x: x["elo"])
 
 
-def get_bot_move(bot_id: str, board: chess.Board) -> chess.Move:
+def get_bot_move(bot_id: str, board: chess.Board, *, game=None) -> chess.Move:
     """Calculează următoarea mutare pentru oricare bot din BOT_ROSTER."""
     if bot_id not in BOT_ROSTER:
         raise KeyError(f"Bot necunoscut: {bot_id}")
     cfg = BOT_ROSTER[bot_id]
 
     if cfg["type"] == "pytorch":
-        key = str(cfg["model_path"])
+        key = bot_id
         if key not in _PYTORCH_CACHE:
             ai = ChessAI(default_strategy=cfg["strategy"], load_model_from_disk=False)
             ai.model = load_chessnet_auto(cfg["model_path"], len(ai.idx_to_move), ai.device)
@@ -237,6 +237,7 @@ def get_bot_move(bot_id: str, board: chess.Board) -> chess.Move:
             ai.mcts.model = ai.model
             ai.mcts.c_puct = cfg.get("c_puct", 0.75)
             ai.mcts.draw_on_threefold = True
+            ai.mcts.batch_size = cfg.get("batch_size", 16)
             ai.epsilon = 0.0
             _PYTORCH_CACHE[key] = ai
         ai = _PYTORCH_CACHE[key]
@@ -255,10 +256,14 @@ def get_bot_move(bot_id: str, board: chess.Board) -> chess.Move:
         cache_key = f"lc0::{cfg['weights']}"
         if cache_key not in _UCI_CACHE:
             eng = chess.engine.SimpleEngine.popen_uci(str(cfg["bin"]), timeout=15)
-            eng.configure({"WeightsFile": str(cfg["weights"])})
+            options = {"WeightsFile": str(cfg["weights"])}
+            backend = eng.options.get("Backend")
+            if backend and "blas" in backend.var:
+                options["Backend"] = "blas"
+            eng.configure(options)
             _UCI_CACHE[cache_key] = eng
         eng = _UCI_CACHE[cache_key]
-        return eng.play(board, chess.engine.Limit(nodes=cfg["nodes"])).move
+        return eng.play(board, chess.engine.Limit(nodes=cfg["nodes"]), game=game).move
 
     if cfg["type"] == "uci":
         cache_key = f"uci::{bot_id}"
@@ -275,7 +280,7 @@ def get_bot_move(bot_id: str, board: chess.Board) -> chess.Move:
             if "move_time" in cfg
             else chess.engine.Limit(depth=cfg.get("depth", 6))
         )
-        return eng.play(board, limit).move
+        return eng.play(board, limit, game=game).move
 
     if cfg["type"] == "stockfish":
         cache_key = f"sf::{cfg['bin']}"
@@ -284,7 +289,7 @@ def get_bot_move(bot_id: str, board: chess.Board) -> chess.Move:
             _UCI_CACHE[cache_key] = eng
         eng = _UCI_CACHE[cache_key]
         configure_elo(eng, cfg["uci_elo"], threads=1)
-        return eng.play(board, chess.engine.Limit(time=cfg.get("move_time", 0.1))).move
+        return eng.play(board, chess.engine.Limit(time=cfg.get("move_time", 0.1)), game=game).move
 
     raise ValueError(f"Tip de bot nesuportat: {cfg['type']}")
 
