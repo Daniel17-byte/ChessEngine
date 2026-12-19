@@ -5,12 +5,15 @@ import chess
 
 from fastgame.tactics import balance, quiet, see
 from search.alpha_beta import Search
+from search.native_search import adaptive
 from search.mobility import defenses, inactivity, pawn_attacks, trap_threats, trapped
 from search.endgames import table_value
 
 
 def pressure(board, color):
     """Count attacked king-ring squares and distinct non-pawn attackers."""
+    if adaptive:
+        return adaptive.king_pressure(board, color)
     king = board.king(color)
     if king is None:
         return 0

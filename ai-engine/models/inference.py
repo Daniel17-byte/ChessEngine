@@ -33,6 +33,9 @@ def prepare_inference(model, device):
 
 @lru_cache(maxsize=4)
 def _load(path, version, n_moves, device):
+    if torch.device(device).type == 'mps':
+        # Fold in FP32 before transfer, preserving the channels-last layout.
+        return prepare_inference(load_chessnet_auto(path, n_moves, 'cpu'), 'cpu').to(device)
     return prepare_inference(load_chessnet_auto(path, n_moves, device), device)
 
 

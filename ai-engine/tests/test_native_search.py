@@ -92,3 +92,46 @@ def test_native_tree_matches_reference():
         roots[0].total_value += v
         b.backup(v)
         assert roots[0].best_move_by_visits() == roots[1].best_move_by_visits()
+
+
+def test_mobility_and_pressure_match_reference(monkeypatch):
+    from search import mobility, mcts_defense
+    monkeypatch.setattr(mobility, 'adaptive', None)
+    monkeypatch.setattr(mcts_defense, 'adaptive', None)
+    for board in positions():
+        for color in chess.COLORS:
+            assert native.king_pressure(board, color) == mcts_defense.pressure(board, color)
+        expected = list(mobility.pawn_attacks(board)), mobility.trapped(board)
+        with monkeypatch.context() as ctx:
+            ctx.setattr(mobility, 'adaptive', native)
+            assert (list(mobility.pawn_attacks(board)), mobility.trapped(board)) == expected
+
+
+def test_native_leaders_preserve_ties_and_q_threshold():
+    from search.mcts import q_challenger
+    rng = random.Random(42)
+    root = native.Node()
+    root.expand(dict.fromkeys(chess.Board().legal_moves, .05))
+    for _ in range(300):
+        for node in root.children:
+            node.visit_count = rng.randrange(25)
+            node.total_value = rng.uniform(-1, 1) * node.visit_count
+        root.visit_count = sum(n.visit_count for n in root.children)
+        first, second = sorted(root.children, key=lambda n: -n.visit_count)[:2]
+        assert root.leaders() == (first, second, q_challenger(root, first))
+        assert root.leaders(False) == (first, second, None)
+
+
+def test_native_policy_matches_legal_softmax():
+    import torch
+    names = json.loads((Path(__file__).parents[1] / 'resources/move_mapping.json').read_text())
+    index = native.MoveIndex({name: i for i, name in enumerate(names)})
+    rng = np.random.default_rng(42)
+    for board in positions():
+        moves = list(board.legal_moves)
+        row = rng.normal(1000, 7, len(names)).astype(np.float32)
+        probs = index.probabilities(moves, row)
+        expected = torch.softmax(torch.from_numpy(index.gather(moves, row)), 0)
+        assert list(probs) == moves
+        np.testing.assert_allclose(list(probs.values()), expected.numpy(), atol=2e-7)
+    assert native.MoveIndex({}).probabilities(moves, row) == dict.fromkeys(moves, 1/len(moves))

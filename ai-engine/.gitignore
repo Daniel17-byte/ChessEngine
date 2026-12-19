@@ -29,3 +29,7 @@ __pycache__/
 /outputs/benchmark_runs/
 /outputs/lichess_reviews/
 /outputs/matchmaking/
+
+# Local inference exports and isolated optional wheels
+/outputs/inference/
+/outputs/inference_deps/

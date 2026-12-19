@@ -1,6 +1,7 @@
 """Legal escapes and pawn advances that can trap a piece."""
 import chess
 from fastgame.tactics import see
+from search.native_search import adaptive
 
 
 def safe_exits(board, square, deadline=None):
@@ -26,7 +27,7 @@ def trapped(board, deadline=None):
     side = board.turn
     if board.is_check():
         return []
-    targets = board.occupied_co[side] & ~(board.pawns | board.kings)
+    targets = adaptive.pawn_targets(board) if adaptive else board.occupied_co[side] & ~(board.pawns | board.kings)
     result = []
     for sq in chess.scan_forward(targets):
         pawns = chess.BB_PAWN_ATTACKS[side][sq] & board.pieces_mask(chess.PAWN, not side)
@@ -42,8 +43,9 @@ def pawn_attacks(board):
     """Legal quiet pawn pushes attacking an enemy minor or major piece."""
     side = board.turn
     targets = board.occupied_co[not side] & ~(board.pawns | board.kings)
-    if targets:
-        for m in board.generate_legal_moves(from_mask=board.pawns, to_mask=~board.occupied):
+    destinations = adaptive.push_squares(board) if adaptive else ~board.occupied
+    if targets and destinations:
+        for m in board.generate_legal_moves(from_mask=board.pawns, to_mask=destinations):
             if chess.BB_PAWN_ATTACKS[side][m.to_square] & targets and not m.promotion and not board.is_capture(m):
                 yield m
 

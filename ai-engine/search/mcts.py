@@ -15,7 +15,7 @@ from search.mate_search import forced_mate
 from search.mcts_defense import pressure, review
 from search.repetition import tactical_choice, verify_finish
 from search.endgames import root_solution, table_value
-from search.native_search import search as native
+from search.native_search import adaptive as kernels, search as native
 
 try:
     from training.common.encoding import HAS_CYTHON_BATCH, cy_encode_board_batch
@@ -229,6 +229,9 @@ class MCTS:
                 self._store(key, ({}, val))
                 continue
 
+            if rows is not None and kernels is not None:
+                self._store(key, (self.move_index.probabilities(legal_moves, rows[i]), val))
+                continue
             if rows is not None:
                 legal_logits = torch.from_numpy(self.move_index.gather(legal_moves, rows[i]))
             else:
@@ -352,12 +355,16 @@ class MCTS:
                         break
                     current_batch = max(1, int(current_batch * left / (batch_cost * 1.25)))
             if adaptive and root.visit_count >= 64 and len(root.children) >= 2:
-                first, second = sorted(root.children, key=lambda n: n.visit_count, reverse=True)[:2]
+                if kernels is not None:
+                    first, second, rival = root.leaders(self.q_search)
+                else:
+                    first, second = sorted(root.children, key=lambda n: n.visit_count, reverse=True)[:2]
+                    rival = q_challenger(root, first) if self.q_search else None
                 # Increase exploration only at a contested root. Keep model calibration below it.
                 contested = second.visit_count >= .75 * first.visit_count
                 stable_batches = stable_batches + 1 if first.move == previous_leader else 1
                 previous_leader = first.move
-                disagreement = self.q_search and q_challenger(root, first) is not None
+                disagreement = rival is not None
                 self.last_q_batches += int(disagreement)
                 self.last_puct = self.c_puct * (1.25 if disagreement else 1.15 if contested else 1.)
                 if (not self.full_search and not contested and completed >= simulations * .5

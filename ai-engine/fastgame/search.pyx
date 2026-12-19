@@ -1,6 +1,6 @@
 # cython: language_level=3
 """Native search kernels for standard chess."""
-from libc.math cimport sqrt
+from libc.math cimport sqrt, exp, isfinite, INFINITY, ceil
 from libc.stdint cimport uint64_t
 import chess
 import numpy as np
@@ -47,6 +47,29 @@ cdef class Node:
         if best is None:
             raise ValueError("No children")
         return best
+
+    def leaders(self, bint check_q=True):
+        """Stable visit ranking and independently supported Q alternative."""
+        cdef Node child, first=None, second=None, rival=None
+        cdef long minimum = max(8, <long>ceil(self.visit_count * .025))
+        cdef double threshold, q, highest
+        for child in self.children:
+            if first is None or child.visit_count > first.visit_count:
+                second = first
+                first = child
+            elif second is None or child.visit_count > second.visit_count:
+                second = child
+        if check_q and first is not None:
+            threshold = first.q_value + .01
+            highest = threshold
+            for child in self.children:
+                if child is first or child.visit_count < minimum:
+                    continue
+                q = child.q_value
+                if q > highest:
+                    highest = q
+                    rival = child
+        return first, second, rival
 
     def best_move_by_visits(self):
         cdef Node child, best = None
@@ -120,6 +143,28 @@ cdef class MoveIndex:
                 out[i] = row[idx]
         return data
 
+    def probabilities(self, list moves, const float[:] row):
+        """Legal softmax without per-position tensors or small Torch launches."""
+        cdef Py_ssize_t n = len(moves), i
+        cdef int idx
+        cdef double values[256]
+        cdef double peak = -INFINITY, total = 0., v
+        if n == 0:
+            return {}
+        if n > 256:
+            raise ValueError("Too many legal moves for standard chess")
+        for i in range(n):
+            idx = self.lookup(moves[i])
+            v = row[idx] if 0 <= idx < row.shape[0] else -INFINITY
+            values[i] = v if isfinite(v) else -INFINITY
+            peak = max(peak, values[i])
+        if not isfinite(peak):
+            return dict.fromkeys(moves, 1. / n)
+        for i in range(n):
+            values[i] = exp(values[i] - peak)
+            total += values[i]
+        return {moves[i]: <float>(values[i] / total) for i in range(n)}
+
     def mask(self, boards, int size):
         data = np.zeros((len(boards), size), dtype=np.uint8)
         cdef unsigned char[:, ::1] out = data
@@ -168,3 +213,45 @@ def mate_in_one(board, int king):
         if mate:
             return move
     return None
+
+cdef inline uint64_t pawn_mask(uint64_t pawns, bint white) noexcept:
+    cdef uint64_t left = pawns & <uint64_t>0xfefefefefefefefe
+    cdef uint64_t right = pawns & <uint64_t>0x7f7f7f7f7f7f7f7f
+    if white:
+        return (left << 7) | (right << 9)
+    return (left >> 9) | (right >> 7)
+
+
+def pawn_targets(board):
+    cdef bint side = board.turn
+    cdef uint64_t enemies = board.occupied_co[not side]
+    cdef uint64_t own = board.occupied_co[side]
+    cdef uint64_t pawns = board.pawns, kings = board.kings
+    return own & ~(pawns | kings) & pawn_mask(enemies & pawns, not side)
+
+
+def push_squares(board):
+    cdef bint side = board.turn
+    cdef uint64_t enemies = board.occupied_co[not side]
+    cdef uint64_t pawns = board.pawns, kings = board.kings, occupied = board.occupied
+    return pawn_mask(enemies & ~(pawns | kings), not side) & ~occupied
+
+
+def king_pressure(board, bint color):
+    king = board.king(color)
+    if king is None:
+        return 0
+    cdef uint64_t ring = chess.BB_KING_ATTACKS[king] | chess.BB_SQUARES[king]
+    cdef uint64_t attackers = 0, mask, pawns = board.pawns, kings = board.kings
+    cdef int hits = 0, square
+    while ring:
+        square = (ring & -ring).bit_length() - 1
+        mask = board.attackers_mask(not color, square)
+        hits += mask != 0
+        attackers |= mask
+        ring &= ring - 1
+    attackers &= ~(pawns | kings)
+    while attackers:
+        hits += 1
+        attackers &= attackers - 1
+    return hits

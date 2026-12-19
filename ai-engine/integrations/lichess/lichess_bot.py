@@ -771,6 +771,9 @@ def main():
     parser.add_argument('--opening', choices=OPTIONS, default='auto', help='Preferred line, auto or off')
     parser.add_argument('--book-moves', type=int, choices=range(1,21), default=8, help='Full moves in book')
     parser.add_argument('--dynamic-batches', action='store_true', help='Experimental MCTS batch ramp 8/16/32')
+    from models.accelerated import BACKENDS, configure_bot
+    parser.add_argument('--inference-backend', choices=BACKENDS, default='auto',
+                        help='Use a local benchmark recommendation or select an inference runtime')
     parser.add_argument('--mcts-batch-size', type=int, default=32, help='Parallel MCTS leaves per inference')
     parser.add_argument('--threads', type=int, default=8, help='PyTorch CPU threads')
     parser.add_argument('--allow-rated', action='store_true', help='Also accept rated challenges')
@@ -805,6 +808,14 @@ def main():
     torch.set_num_threads(args.threads)
     bot = ChessAI(default_strategy=args.strategy, shared_inference=True,
                   inference_path=args.model_path)
+    try:
+        runtime = configure_bot(bot, args.inference_backend, args.model_path)
+    except Exception:
+        if args.inference_backend != 'auto':
+            raise
+        LOG.exception('Automatic backend unavailable, keeping PyTorch')
+        runtime = 'torch'
+    LOG.info('Inference backend=%s device=%s', runtime, bot.device)
     if args.strategy == 'mcts':
         bot.mcts.batch_size = args.mcts_batch_size
         bot.mcts.dynamic_batches = args.dynamic_batches

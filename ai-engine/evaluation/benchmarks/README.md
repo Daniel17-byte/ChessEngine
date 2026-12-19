@@ -89,3 +89,23 @@ puțin 200 cp este marcată ca blunder. Scorurile de mat sunt aproximări ale
 arbitrului. Testul reia istoricul, fără carte de deschideri, cu bugetul din
 Admin. Comparația cere același set de poziții. Inspect positions afișează
 mutarea și scorul intern al fiecărei iterații complete de căutare Model/Hybrid.
+
+### Inferență Miguel V2
+
+Din ai-engine, instalează opțional dependențele pentru export și rulează comparația locală.
+
+```bash
+./venv/bin/python -m pip install --target outputs/inference_deps -r requirements-inference.txt
+./venv/bin/python -m evaluation.benchmarks.inference_backends --threads 12 --repeats 7
+```
+
+Benchmark-ul folosește primele 128 de FEN-uri din miguel_agreement_games sau poziții
+generate reproductibil dacă setul lipsește. Compară politica legală și valoarea cu
+PyTorch CPU FP32. INT8 cuantizează numai straturile liniare. Core ML folosește
+FP16 și lasă sistemul să aleagă unitățile de calcul. Raportul și modelele exportate
+sunt în outputs/inference. Rulează din nou după schimbarea greutăților.
+
+Pe Lichess, --inference-backend auto respectă CHESS_INFERENCE_DEVICE explicit.
+În lipsa lui folosește recomandarea pentru același calculator, model, PyTorch
+și număr de fire. Fără raport compatibil se păstrează selecția PyTorch.
+Pentru a testa manual un export, folosește --inference-backend coreml sau onnx.

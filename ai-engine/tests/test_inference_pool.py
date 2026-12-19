@@ -41,3 +41,26 @@ def test_shared_weights_private_search(monkeypatch):
     assert not a._recent_predictions
     assert a.mcts.search(board, simulations=16, mate_depth=1) in board.legal_moves
     assert not b.mcts._cache
+
+
+def test_recommendation_is_machine_specific(tmp_path, monkeypatch):
+    from models import accelerated
+    import json
+    monkeypatch.setattr(accelerated, 'directory', lambda path:tmp_path)
+    assert accelerated.recommended('a') == 'torch'
+    report = tmp_path / 'benchmark.json'
+    for signature, expected in [(accelerated.signature(),'mps'), (['different'],'torch')]:
+        report.write_text(json.dumps(dict(signature=signature,recommended='mps')))
+        assert accelerated.recommended('a') == expected
+
+
+def test_inference_config_respects_cpu(monkeypatch):
+    from models import accelerated
+    monkeypatch.setenv('CHESS_INFERENCE_DEVICE','cpu')
+    ai = ChessAI(default_strategy='mcts', shared_inference=True)
+    path = model_path(ai.model_id)
+    monkeypatch.setattr(accelerated,'recommended',lambda p:'mps')
+    assert accelerated.configure_bot(ai,'auto',path) == 'torch'
+    assert accelerated.configure_bot(ai,'cpu',path) == 'cpu'
+    assert ai.device == ai.mcts.device == torch.device('cpu')
+    assert ai.model is ai.mcts.model
