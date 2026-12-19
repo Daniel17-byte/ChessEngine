@@ -10,6 +10,8 @@ import tempfile
 import threading
 import time
 
+MIN_RATING = 2000
+ELITE_RATING = 2500
 MAX_UNANSWERED = 3
 BLOCKED = """
     SELECT opponent FROM challenges GROUP BY opponent
@@ -28,7 +30,7 @@ def weights(results):
     return (10, 30, 35, 20, 5)
 
 
-def select(users, account, rating, speed, history, results, now, rng=random):
+def select(users, account, rating, speed, history, results, now, rng=random, *, prefer_elite=None):
     groups = [[] for _ in range(5)]
     seen = set()
     for user in users:
@@ -36,7 +38,7 @@ def select(users, account, rating, speed, history, results, now, rng=random):
         if not name or name == account or name in seen or user.get('disabled') or user.get('playing'):
             continue
         strength = user.get('perfs', {}).get(speed, {}).get('rating')
-        if type(strength) is not int or strength < rating - 200:
+        if type(strength) is not int or strength < max(MIN_RATING, rating - 200):
             continue
         last, games, attempts = history.get(name, (None, 0, 0))
         if last is not None and now - last < COOLDOWN:
@@ -44,6 +46,11 @@ def select(users, account, rating, speed, history, results, now, rng=random):
         seen.add(name)
         band = min(4, (strength - rating + 200) // 200)
         groups[band].append((name, strength, 1 / (1 + games + .25 * attempts)))
+    if prefer_elite is not None:
+        preferred = [[entry for entry in group if (entry[1] >= ELITE_RATING) == prefer_elite]
+                     for group in groups]
+        if any(preferred):
+            groups = preferred
     # Preserve the 90% target when a stronger band is empty.
     upper = [i for i in range(1, 5) if groups[i]]
     if not upper and not groups[0]:
@@ -63,6 +70,7 @@ class History:
         self.output = None if str(path) == ':memory:' else Path(path).with_suffix('.json')
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS opponent_ratings (id TEXT PRIMARY KEY, rating INTEGER);
             CREATE TABLE IF NOT EXISTS bots (name TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS challenges (
                 seq INTEGER PRIMARY KEY, opponent TEXT, speed TEXT, rating INTEGER,
@@ -146,8 +154,13 @@ class History:
                 ) GROUP BY opponent""")}
             results = [r[0] for r in self.db.execute(
                 'SELECT score FROM games WHERE speed=? ORDER BY finished DESC, rowid DESC LIMIT 10', (speed,))]
+            # Target one in four completed games, bounded to the last 20 per speed.
+            recent = [row[0] for row in self.db.execute("""
+                SELECT r.rating FROM games g JOIN opponent_ratings r ON g.id=r.id
+                WHERE g.speed=? ORDER BY g.finished DESC, g.rowid DESC LIMIT 19""", (speed,))]
+            prefer_elite = sum(r >= ELITE_RATING for r in recent) < (len(recent) + 1) // 4
         eligible = (u for u in users if (u.get('id') or u.get('username') or '').lower() not in blocked)
-        return select(eligible, account, rating, speed, history, results, now)
+        return select(eligible, account, rating, speed, history, results, now, prefer_elite=prefer_elite)
 
     def reserve(self, name, speed, rating):
         with self._write():
@@ -174,8 +187,13 @@ class History:
                 (status='pending' OR ?='accepted' OR (status='canceled' AND ?='expired'))""",
                 (status, identifier, status, status))
 
-    def finished(self, identifier, opponent, speed, score):
+    def finished(self, identifier, opponent, speed, score, rating=None):
         with self._write():
             self.db.execute('INSERT OR IGNORE INTO games VALUES(?,?,?,?,?)',
                             (identifier, opponent.lower(), speed, time.time(), score))
+            if type(rating) is int:
+                self.db.execute('INSERT OR IGNORE INTO opponent_ratings VALUES(?,?)', (identifier, rating))
+            else:
+                self.db.execute("""INSERT OR IGNORE INTO opponent_ratings
+                    SELECT id,rating FROM challenges WHERE id=? AND rating IS NOT NULL""", (identifier,))
             self.db.execute("UPDATE challenges SET status='accepted' WHERE id=?", (identifier,))

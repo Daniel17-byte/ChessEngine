@@ -17,7 +17,7 @@ import subprocess
 import sys
 import re
 import time
-from integrations.lichess.matchmaking import History
+from integrations.lichess.matchmaking import History, MIN_RATING
 from urllib.parse import urlencode, quote
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
@@ -244,7 +244,9 @@ def board_from_state(initial_fen, state):
 
 
 def challenge_allowed(challenge, allow_rated=False):
-    return (challenge.get('variant', {}).get('key') == 'standard'
+    rating = (challenge.get('challenger') or {}).get('rating')
+    return (type(rating) is int and rating >= MIN_RATING
+            and challenge.get('variant', {}).get('key') == 'standard'
             and challenge.get('speed') in ('bullet', 'blitz', 'rapid', 'classical')
             and (allow_rated or not challenge.get('rated', False)))
 
@@ -409,7 +411,7 @@ class Runner:
                                     (state.get('winner') or state.get('status') in ('draw', 'stalemate'))):
                                 winner = state.get('winner')
                                 score = float(winner == ('white' if color else 'black')) if winner else .5
-                                self.history.finished(game_id, opponent, speed if rated else 'casual', score)
+                                self.history.finished(game_id, opponent, speed if rated else 'casual', score, player.get('rating'))
                             if state.get('status') and getattr(self, 'review_games', False):
                                 from evaluation.benchmarks.postgame import enqueue
                                 enqueue(game_id, initial_fen, state, color)

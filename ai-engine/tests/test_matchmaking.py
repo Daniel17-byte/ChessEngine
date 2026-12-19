@@ -9,9 +9,9 @@ def bot(name, rating):
 
 
 def test_distribution_and_results():
-    users = [bot(str(n), 1600+n*200) for n in range(5)]
+    users = [bot(str(n), 2000+n*200) for n in range(5)]
     rng = random.Random(18)
-    counts = Counter(select(users, 'me', 1800, 'blitz', {}, [], 0, rng)[0] for _ in range(10000))
+    counts = Counter(select(users, 'me', 2200, 'blitz', {}, [], 0, rng)[0] for _ in range(10000))
     print(counts)
     for n, percentage in enumerate(weights([])):
         assert abs(counts[str(n)] / 100 - percentage) < 1.5
@@ -47,7 +47,7 @@ def test_rating_filter_and_diversity():
              dict(bot('busy', 1810), playing=True), bot('top', 2650)]
     assert select(users, 'me', 1800, 'blitz', {}, [], 0) == ('top', 2650)
     rng = random.Random(5)
-    users = [bot('often', 1900), bot('rare', 1900)]
+    users = [bot('often', 2100), bot('rare', 2100)]
     assert sum(select(users, 'me', 1800, 'blitz', {'often': (0, 9, 0)}, [], 50000, rng)[0]
                == 'rare' for _ in range(500)) > 400
 
@@ -66,7 +66,7 @@ def test_json_and_skipping_unresponsive_after_restart(tmp_path, monkeypatch):
         stamp += COOLDOWN
     history.db.close()
     history = History(path)
-    users = [bot('SILENT', 1900), bot('next', 2100)]
+    users = [bot('SILENT', 2100), bot('next', 2100)]
     assert history.choose(users, 'me', 1800, 'blitz') == ('next', 2100)
     assert history.reserve('silent', 'bullet', 1900) is None
     data = json.loads(path.with_suffix('.json').read_text())
@@ -79,3 +79,20 @@ def test_json_and_skipping_unresponsive_after_restart(tmp_path, monkeypatch):
     assert data['silent']['history'] == ['win', 'loss', 'draw']
     assert data['silent']['accepted'] == 1 and not data['silent']['excluded']
     history.db.close()
+
+
+def test_completed_game_mix(tmp_path):
+    h = History(tmp_path/'mix.sqlite3')
+    choose = lambda users: h.choose(users, 'me', 1800, 'blitz')
+    assert choose([bot('low', 1999)]) is None
+    ratings = []
+    for i in range(40):
+        pool = [bot('regular'+str(i), 2000), bot('elite'+str(i), 2500)]
+        name, rating = choose(pool)
+        if i == 3:
+            assert choose(pool[:1])[1] == 2000
+            assert choose(pool) == (name, 2500)
+        h.finished(str(i), name, 'blitz', 0., rating)
+        ratings.append(rating)
+    assert ratings == [2000, 2000, 2000, 2500] * 10
+    h.db.close()

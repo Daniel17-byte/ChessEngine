@@ -19,8 +19,10 @@ def test_reconstruct_server_position():
 
 
 def test_only_standard_live_casual_by_default():
-    challenge={'variant':{'key':'standard'},'speed':'blitz','rated':False}
+    challenge={'challenger':{'rating':2000},'variant':{'key':'standard'},'speed':'blitz','rated':False}
     assert challenge_allowed(challenge)
+    for rating in (1999, None, "2000"):
+        assert not challenge_allowed({**challenge, "challenger": {"rating": rating}})
     assert not challenge_allowed({**challenge,'rated':True})
     assert challenge_allowed({**challenge,'rated':True},allow_rated=True)
     assert not challenge_allowed({**challenge,'variant':{'key':'chess960'}})
@@ -35,7 +37,7 @@ def auto_runner():
         {'out':[]} if path=='/api/challenge' else
         {'perfs':{'blitz':{'rating':1600}}} if path=='/api/account' else
         {'challenge':{'id':'outgoing1'}})
-    api.stream.return_value=iter([{'id':'otherbot','perfs':{'blitz':{'rating':1700},'bullet':{'rating':1800}}}])
+    api.stream.return_value=iter([{'id':'otherbot','perfs':{'blitz':{'rating':2100},'bullet':{'rating':2000}}}])
     runner=Runner(api,Mock(),'miguelv2_bot',auto_challenge=True)
     runner.connected=True
     return runner
