@@ -15,7 +15,7 @@ from runtime.job_supervisor import atomic_json
 
 ROOT = Path(__file__).parent
 KIND = 'positions-v1'
-SIZES = {'conversion': 8, 'quick': 25, 'critical': 60, 'clocks': 29, 'standard': 500, 'full': 589}
+SIZES = {'conversion': 8, 'quick': 25, 'critical': 61, 'clocks': 29, 'standard': 500, 'full': 590}
 
 
 def settings(data):

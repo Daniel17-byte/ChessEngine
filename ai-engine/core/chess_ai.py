@@ -27,6 +27,7 @@ from models.production_models import DEFAULT_MODEL, MODELS, model_path as produc
 from search.mcts import MCTS
 from search.repetition import tactical_choice, material
 from search.endgames import root_solution, table_value
+from search.mobility import defenses, inactivity, pawn_attacks, trap_threats, trapped
 from search.opening_book import book_move, validate_book
 from fastgame.tactics import quiet, balance, see
 from search.alpha_beta import Search
@@ -411,6 +412,14 @@ class ChessAI:
             if critical or converting:
                 widths = (min(10, widths[0] + (3 if critical else 1)), widths[1] + int(critical))
 
+        rescues = []
+        if improve and top_n >= 3 and (stop is None or stop - time.monotonic() > .025):
+            try:
+                threats = trap_threats(board, stop)
+                rescues = list(dict.fromkeys(defenses(board, threats, stop)))[:3]
+            except TimeoutError:
+                pass
+
         def nn_eval(b):
             """Use neural network value head from root player's perspective."""
             _, val = self._predict_policy_and_value(b, prediction_cache)
@@ -437,6 +446,9 @@ class ChessAI:
                     return side * (9 if tactical > 0 else -9)
                 swing = (tactical - balance(b)) / 100
                 score = max(-1., min(1., score + side * max(-.35, min(.35, swing * .065))))
+            if improve and abs(score) < .9:
+                penalty = .24 if trapped(b, stop) else inactivity(b, stop)
+                score += -penalty if b.turn == root_turn else penalty
             return score
 
         def candidates(b, ply):
@@ -446,13 +458,16 @@ class ChessAI:
             # Forced replies and promotions must survive the policy cut.
             if ply == 0 and shortlist:
                 top = top_moves
+            if ply == 0 and rescues:
+                top = list(dict.fromkeys([*top, *rescues]))
             if b.is_check() or not top:
                 return legal
             if search.tactical and ply == 1:
                 # The opponent may have a checking sacrifice or a winning
                 # capture far below the policy cutoff. Include every such reply.
+                pushes = set(pawn_attacks(b))
                 extras = [m for m in legal if m not in top and
-                          (m.promotion or b.gives_check(m) or
+                          (m in pushes or m.promotion or b.gives_check(m) or
                            (b.is_capture(m) and see(b, m, stop) >= 100))]
                 search.stats['extra_candidates'] += len(extras)
                 return top + extras

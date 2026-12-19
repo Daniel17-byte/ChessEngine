@@ -358,5 +358,11 @@
     "fen": "6R1/8/8/2P5/1K6/3r4/PP3kp1/8 b - - 0 52",
     "solution": "d3g3",
     "source": "00X0Q"
+  },
+  {
+    "category": "trappedPiece",
+    "fen": "4k3/1p3ppb/p2q1n1p/P1pP4/2B4N/1PQ2P1P/6P1/6K1 w - - 1 28",
+    "solution": "g2g4",
+    "source": "9Op8puCe/55"
   }
 ]

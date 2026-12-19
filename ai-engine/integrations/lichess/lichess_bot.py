@@ -24,6 +24,7 @@ from urllib.error import HTTPError, URLError
 import chess
 from search.mate_search import DEFAULT_DEPTH
 from search.mcts_defense import pressure
+from search.mobility import trap_threats
 from search.endgames import root_solution
 from search.repetition import prevent_stalemate
 from search.opening_book import OPTIONS, book_move, validate_book
@@ -212,7 +213,8 @@ def middlegame_push(board, state, used, budget):
     heavy = (board.queens | board.rooks) & board.occupied_co[board.turn]
     attacked = any(board.is_attacked_by(not board.turn, sq) for sq in chess.scan_forward(heavy))
     if not (board.is_check() or risk >= 3 or (risk >= 2 and pressure(board, not board.turn) >= 2)
-            or (attacked and (phase == 1 or risk >= 2)) or turn in (27, 31, 40)):
+            or (attacked and (phase == 1 or risk >= 2)) or turn in (27, 31, 40)
+            or trap_threats(board)):
         return None
     # Retain at least 75 seconds and spend at most 40% of the lead on top of 10s.
     limit = min(24., own - 75., 10. + .4 * (own - rival))

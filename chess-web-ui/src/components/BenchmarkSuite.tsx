@@ -4,8 +4,8 @@ import {benchmarkPositions, PositionResult, benchmarkAction, benchmarkReportUrl,
 import s from "../styles/Admin.module.css";
 
 const suites: Record<string,string> = {
-    recent:"Lichess mistakes", quick:"Quick · 25", conversion:"Conversion · 8", standard:"Standard · 500", critical:"Critical puzzles · 60",
-    clocks:"Lichess clocks · 29", full:"Full · 589"
+    recent:"Lichess mistakes", quick:"Quick · 25", conversion:"Conversion · 8", standard:"Standard · 500", critical:"Critical puzzles · 61",
+    clocks:"Lichess clocks · 29", full:"Full · 590"
 };
 const defaults: SuiteConfig = {suite:"quick", model:"miguelV2_best.pth", mode:"model", depth:5, milliseconds:500, simulations:96, judge:14};
 function delta(value:number, old?:number, higher=false, unit="") {

@@ -5,6 +5,7 @@ import chess
 
 from fastgame.tactics import balance, quiet, see
 from search.alpha_beta import Search
+from search.mobility import defenses, inactivity, pawn_attacks, trap_threats, trapped
 from search.endgames import table_value
 
 
@@ -68,6 +69,33 @@ def review(engine, board, moves, deadline, stats):
         except TimeoutError:
             pass
     stats["pawn_candidates"] = len(moves) - stats["top_n"]
+    exposed = set()
+    if deadline - time.monotonic() > .025:
+        try:
+            threats = trap_threats(board, deadline)
+            if threats:
+                rescues = list(dict.fromkeys(defenses(board, threats, deadline)))[:3]
+                moves = list(dict.fromkeys([*moves, *rescues]))
+                stats["trap_threats"] = [push.uci() for push, _ in threats]
+            # Recompute after each candidate: a move may block an escape
+            # that was still open in the original position.
+            for move in moves:
+                if board.gives_check(move) or move.promotion:
+                    continue
+                work.push(move)
+                try:
+                    for push in pawn_attacks(work):
+                        work.push(push)
+                        try:
+                            if trapped(work, deadline):
+                                exposed.add(move)
+                                break
+                        finally:
+                            work.pop()
+                finally:
+                    work.pop()
+        except TimeoutError:
+            return choice
     prior_safe = None
 
     def prediction(b):
@@ -85,9 +113,10 @@ def review(engine, board, moves, deadline, stats):
         ranked = sorted(policy, key=policy.get, reverse=True)
         width = 5 if ply == 1 else 3
         ring = chess.BB_KING_ATTACKS[b.king(side)]
+        pushes = set(pawn_attacks(b)) if ply == 1 else set()
         result = ranked[:width]
         for move in ranked[width:]:
-            if (move.promotion or b.gives_check(move)
+            if (move in pushes or move.promotion or b.gives_check(move)
                     or (b.is_capture(move) and see(b, move, deadline) >= 100)):
                 result.append(move)
             elif ply == 1 and danger >= 3:
@@ -107,7 +136,8 @@ def review(engine, board, moves, deadline, stats):
             return sign * (9 if tactical > 0 else -9)
         swing = max(-.35, min(.35, (tactical - balance(b)) * .00065))
         risk = min(.09, .015 * max(0, pressure(b, side) - 2))
-        return sign * (value + swing) - risk
+        mobility = .24 if trapped(b, deadline) else inactivity(b, deadline)
+        return sign * (value + swing - mobility) - risk
 
     search = Search(work, candidates, evaluate, deadline)
     search.table_probe = table_value
@@ -127,6 +157,10 @@ def review(engine, board, moves, deadline, stats):
             break
         if time.monotonic() >= deadline:
             break
+        # Do not penalize forcing sacrifices or override proven outcomes.
+        for move in exposed:
+            if depth >= 3 and move in scores and abs(scores[move]) < .9:
+                scores[move] -= .26
         best = max(scores, key=scores.get)
         gap = scores[best] - scores[moves[0]]
         # Only a decisive refutation may overturn the vote after a single reply.
@@ -138,7 +172,7 @@ def review(engine, board, moves, deadline, stats):
         if (choice == moves[0] and moves[0] in changes and danger < 3
                 and not board.is_check() and not board.gives_check(moves[0])
                 and not moves[0].promotion and abs(scores[moves[0]]) < .9):
-            alternatives = [m for m in moves[1:] if m in changes
+            alternatives = [m for m in moves[1:] if m in changes and m not in exposed
                             and changes[m] >= changes[moves[0]] + 100
                             and changes[m] >= 0 and abs(scores[m]) < .9
                             and scores[m] >= scores[moves[0]] - .025
