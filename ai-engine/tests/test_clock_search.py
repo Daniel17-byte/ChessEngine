@@ -223,3 +223,43 @@ def test_odonata_middlegame_push(phase, fen):
     assert middlegame_push(board, state | dict(wtime=10000, btime=90000), set(), 9) == (phase, 15)
     board.fullmove_number = 41
     assert middlegame_push(board, state, set(), 9) is None
+
+
+def test_five_full_searches_from_actual_book_exit():
+    api, bot = Mock(), Mock()
+    bot.opening_config = ('auto', 20)
+    bot.mcts.last_simulations = 12000
+    bot.mcts.last_mate = None
+    line = 'e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6 O-O Be7 Re1 b5 Bb3 d6 h3'.split()
+    b = chess.Board()
+    events, flags = [], []
+    for san in line:
+        if b.turn:
+            state = dict(type='gameState', status='started', moves=' '.join(m.uci() for m in b.move_stack),
+                         wtime=180000, btime=180000, winc=2000, binc=2000)
+            events.append(state if events else dict(type='gameFull', white={'id':'me'}, state=state))
+        b.push_san(san)
+    events.append(dict(type='gameState', status='mate'))
+    api.stream.return_value = iter(events)
+
+    def select(bot, board, strategy, simulations, **kwargs):
+        move = board.parse_san(line[board.ply()])
+        bot.last_book_move = move if board.ply() in (0, 2, 8) and bot.opening_config[0] == 'auto' else None
+        if not bot.last_book_move:
+            flags.append((bot.mcts.full_search, kwargs['deadline']))
+        return move
+
+    with patch('integrations.lichess.lichess_bot.choose_move', select), patch(
+            'integrations.lichess.lichess_bot.time.monotonic', return_value=100):
+        Runner(api, bot, 'me', clock='3+2', strategy='mcts', simulations=12000).game('id')
+    assert flags == [(True, 118)] * 5 + [(False, 105)]
+    assert not bot.mcts.full_search
+
+
+def test_opening_budget_reserve():
+    from integrations.lichess.lichess_bot import opening_budget
+    state = dict(btime=180000, wtime=180000, binc=2000)
+    assert opening_budget(state, False, 5) == 18
+    assert opening_budget(state | dict(btime=140000), False, 5) == 12
+    assert opening_budget(state | dict(btime=90000), False, 5) is None
+    assert opening_budget(state | dict(binc=0), False, 5) is None

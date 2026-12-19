@@ -195,6 +195,17 @@ def clock_limits(state, color, depth, simulations, strategy, previous_extra=0):
     return base, maximum, target, cap
 
 
+def opening_budget(state, color, budget):
+    """Spend up to 18 seconds after book exit, tapering when behind."""
+    side, other = ('w', 'b') if color else ('b', 'w')
+    own = state.get(side + 'time', 0) / 1000
+    rival = state.get(other + 'time', 0) / 1000
+    if budget is None or state.get(side + 'inc') != 2000 or own <= 90 or rival <= 0:
+        return None
+    limit = min(18., own - 90., 18. - max(0., rival - own) * .15)
+    return limit if limit > budget else None
+
+
 def middlegame_push(board, state, used, budget):
     """One full MCTS search per phase, only with a healthy blitz clock."""
     turn = board.fullmove_number
@@ -360,6 +371,7 @@ class Runner:
         awake = hold_awake()
         previous_extra = 0
         used_pushes = set()
+        first_search_ply = None
         blitz = self.clock == "3+2"
         ponder = None
         try:
@@ -411,11 +423,23 @@ class Runner:
                             continue
                         normal, budget, depth, simulations = clock_limits(
                             state, color, self.depth, self.simulations, self.strategy, previous_extra)
-                        push = None
-                        if blitz and self.strategy == 'mcts':
+                        push = opening_limit = None
+                        config = getattr(bot, 'opening_config', None)
+                        # Arm before choose_move: only it knows whether the book has an entry.
+                        opening_index = (0 if first_search_ply is None else
+                                         (board.ply() - first_search_ply) // 2)
+                        opening_window = (blitz and self.strategy == 'mcts'
+                                          and isinstance(config, tuple) and config[0] != 'off'
+                                          and 0 <= opening_index < 5)
+                        if opening_window:
+                            opening_limit = opening_budget(state, color, budget)
+                        if opening_limit:
+                            budget = opening_limit
+                        elif blitz and self.strategy == 'mcts' and not opening_window:
                             push = middlegame_push(board, state, used_pushes, budget)
                             if push:
                                 _, budget = push
+                        full_search = bool(push or opening_limit)
                         LOG.info('%s ply=%d clock=%sms budget=%s', game_id, board.ply()+1,
                                  state.get('wtime' if color else 'btime'), budget)
                         with self.lock:
@@ -430,19 +454,25 @@ class Runner:
                         try:
                             # Reuse shallow hits as cached evaluations when there is time to go deeper.
                             required = depth + 2 if normal is not None and normal > self.ponder_seconds else depth
-                            move = ponder.consume(board, required, simulations) if ponder and not push else None
-                            if ponder and push:
+                            move = ponder.consume(board, required, simulations) if ponder and not full_search else None
+                            if ponder and full_search:
                                 ponder.cancel.set()
                             ponder = None
-                            if move is not None:
+                            ponder_hit = move is not None
+                            if ponder_hit:
                                 mode = f'{self.strategy} ponder hit'
                             else:
-                                bot.mcts.full_search = bool(push)
+                                bot.mcts.full_search = full_search
                                 try:
+                                    # Stay in search after leaving the book, even on a transposition.
+                                    if opening_window and first_search_ply is not None:
+                                        bot.opening_config = ('off', config[1])
                                     move = choose_move(bot, board, self.strategy, simulations,
                                                        deadline=deadline, depth=depth, extend=previous_extra > 0,
                                                        soft_deadline=None if normal is None else started + normal)
                                 finally:
+                                    if opening_window:
+                                        bot.opening_config = config
                                     bot.mcts.full_search = False
                                 if push and bot.last_book_move is None and bot.mcts.last_simulations:
                                     used_pushes.add(push[0])
@@ -454,7 +484,7 @@ class Runner:
                                     mode = f'book {name} move={board.fullmove_number}/{count}'
                                 elif self.strategy == 'mcts':
                                     mode = f'mcts {bot.mcts.last_simulations}/{simulations}, mate target={depth} syzygy={bot.mcts.last_table_hits}'
-                                    mode += f' reused={bot.mcts.last_reused} puct={bot.mcts.last_puct} locked={bot.mcts.last_locked}'
+                                    mode += f' reused={bot.mcts.last_reused} puct={bot.mcts.last_puct} q_batches={bot.mcts.last_q_batches} locked={bot.mcts.last_locked}'
                                     if isinstance(bot.mcts.last_review, dict) and bot.mcts.last_review:
                                         mode += f' review={bot.mcts.last_review}'
                                 elif bot.last_mate:
@@ -484,6 +514,13 @@ class Runner:
                         self.api.request(f'/api/bot/game/{game_id}/move/{move.uci()}', post=True)
                         LOG.info('%s move confirmed in %.3fs', game_id, time.monotonic() - started)
                         submitted = moves
+                        if opening_window and not ponder_hit and not bot.last_book_move:
+                            if first_search_ply is None:
+                                first_search_ply = board.ply()
+                            if opening_limit:
+                                LOG.info('%s post-book MCTS %d/5 sims=%d/%d budget=%.2fs',
+                                         game_id, opening_index + 1, bot.mcts.last_simulations,
+                                         simulations, budget)
                         if (self.ponder_seconds and not self.stop.is_set() and
                                 (budget is None or budget - elapsed > -0.1) and
                                 state.get('wtime' if color else 'btime', 60000) > 5000):
@@ -733,6 +770,7 @@ def main():
                         help='Base depth in plies for model and mate search (up to two extra model plies beyond the clock target, depth 1 stays fixed)')
     parser.add_argument('--opening', choices=OPTIONS, default='auto', help='Preferred line, auto or off')
     parser.add_argument('--book-moves', type=int, choices=range(1,21), default=8, help='Full moves in book')
+    parser.add_argument('--dynamic-batches', action='store_true', help='Experimental MCTS batch ramp 8/16/32')
     parser.add_argument('--mcts-batch-size', type=int, default=32, help='Parallel MCTS leaves per inference')
     parser.add_argument('--threads', type=int, default=8, help='PyTorch CPU threads')
     parser.add_argument('--allow-rated', action='store_true', help='Also accept rated challenges')
@@ -769,6 +807,7 @@ def main():
                   inference_path=args.model_path)
     if args.strategy == 'mcts':
         bot.mcts.batch_size = args.mcts_batch_size
+        bot.mcts.dynamic_batches = args.dynamic_batches
     bot.model_id = args.model_path.name
     bot.opening_config = (args.opening, args.book_moves)
     LOG.info('Opening: %s, limit: %d full moves', *bot.opening_config)

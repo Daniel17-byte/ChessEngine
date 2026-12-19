@@ -88,6 +88,15 @@ class _PythonNode:
 _Node = native.Node if native else _PythonNode
 
 
+def q_challenger(root, leader):
+    """Ignore optimistic leaves with too little support to justify extra search."""
+    minimum = max(8, math.ceil(root.visit_count * .025))
+    return max((child for child in root.children
+                if child is not leader and child.visit_count >= minimum
+                and child.q_value > leader.q_value + .01),
+               key=lambda child: child.q_value, default=None)
+
+
 class MCTS:
     """
     Batched Monte Carlo Tree Search folosind ChessNet (policy + value).
@@ -117,11 +126,14 @@ class MCTS:
         self.mate_depth = mate_depth
         self.last_simulations = 0
         self.last_table_hits = 0
+        self.last_q_batches = 0
         self.last_locked = False
         self.last_reused = 0
         self.last_puct = c_puct
         self.draw_on_threefold = False
         self.full_search = False
+        self.dynamic_batches = False
+        self.q_search = True
 
         self._cache = {}
         self._cache_size = cache_size
@@ -310,13 +322,17 @@ class MCTS:
             self._root_key = key
         return root
 
-    def _run_simulations(self, root: _Node, board: chess.Board, simulations: int, deadline=None, *, competitive=False):
+    def _run_simulations(self, root: _Node, board: chess.Board, simulations: int, deadline=None, *, competitive=False, on_batch=None):
         completed = 0
         self.last_reused = root.visit_count
         self.last_puct = self.c_puct
         adaptive = competitive and deadline is not None
         cancel = getattr(self, "cancel_event", None)
         batch_cost = 0.
+        previous_leader = None
+        stable_batches = 0
+        self.last_q_batches = 0
+        self.last_locked = False
         # Only reversible history can participate in a future repetition.
         history = board.copy(stack=board.halfmove_clock)
         table_results = {}
@@ -324,6 +340,8 @@ class MCTS:
             if cancel is not None and cancel.is_set():
                 raise TimeoutError
             current_batch = min(self.batch_size, simulations - completed)
+            if adaptive and self.dynamic_batches and root.visit_count < 64:
+                current_batch = min(current_batch, 8 if root.visit_count < 16 else 16)
             if deadline is not None:
                 started = time.monotonic()
                 left = deadline - started
@@ -337,8 +355,13 @@ class MCTS:
                 first, second = sorted(root.children, key=lambda n: n.visit_count, reverse=True)[:2]
                 # Increase exploration only at a contested root. Keep model calibration below it.
                 contested = second.visit_count >= .75 * first.visit_count
-                self.last_puct = self.c_puct * (1.15 if contested else 1.)
+                stable_batches = stable_batches + 1 if first.move == previous_leader else 1
+                previous_leader = first.move
+                disagreement = self.q_search and q_challenger(root, first) is not None
+                self.last_q_batches += int(disagreement)
+                self.last_puct = self.c_puct * (1.25 if disagreement else 1.15 if contested else 1.)
                 if (not self.full_search and not contested and completed >= simulations * .5
+                        and not disagreement and stable_batches >= 3
                         and first.visit_count - second.visit_count > simulations - completed):
                     self.last_locked = True
                     break
@@ -403,6 +426,8 @@ class MCTS:
                 self._expand_from_cached(node, probs)
                 self._backpropagate(node, val)
                 completed += 1
+            if on_batch is not None:
+                on_batch(root)
             if adaptive and positions:
                 batch_cost = max(batch_cost * .8, time.monotonic() - started)
         return completed
@@ -426,6 +451,7 @@ class MCTS:
         """
         depth = self.mate_depth if mate_depth is None else mate_depth
         self.last_table_hits = 0
+        self.last_q_batches = 0
         self.last_locked = False
         self.last_reused = 0
         self.last_puct = self.c_puct
@@ -493,8 +519,15 @@ class MCTS:
                 return entry[1] if position.turn == board.turn else -entry[1]
 
             if review_stop and self.last_simulations >= 32 and time.monotonic() < review_stop:
-                width = 5 if self.full_search else 3
+                width = 5
                 candidates = list(dict.fromkeys([best, *ranked_moves()]))[:width]
+                if self.q_search and root.visit_count >= 64:
+                    leader = max(root.children, key=lambda child: child.visit_count)
+                    alternative = q_challenger(root, leader)
+                    if alternative is not None:
+                        self.last_review['q_candidate'] = alternative.move.uci()
+                        if alternative.move not in candidates:
+                            candidates.append(alternative.move)
                 best = review(self, board, candidates, review_stop, self.last_review)
             if static_value(board) >= .35:
                 best = verify_finish(board, best, ranked_moves, static_value, deadline, {},

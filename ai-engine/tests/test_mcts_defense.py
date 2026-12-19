@@ -53,7 +53,7 @@ def test_review_only_for_competitive_clock_with_reserve():
             engine.search(b, deadline=deadline)
             assert check.called == expected
             if expected:
-                assert len(check.call_args.args[2]) == 3
+                assert len(check.call_args.args[2]) == 5
                 assert engine._run_simulations.call_args.args[3] < check.call_args.args[3] < deadline
 
 
@@ -91,3 +91,18 @@ def test_pawn_loss_requires_close_scores(compensation, save):
         result = review(neutral(), b, moves, time.monotonic()+2, stats)
     assert result == moves[int(save)]
     assert stats['pawn_override'] == save
+
+
+def test_q_candidate_outside_top_five_is_reviewed():
+    b = chess.Board()
+    m = neutral()
+    m.draw_on_threefold = True
+    root = m._acquire_root(b)
+    root.visit_count = 210
+    for child, n in zip(root.children, (60,50,40,30,20,10)):
+        child.visit_count = n
+    root.children[5].total_value = 3
+    m._run_simulations = Mock(return_value=210)
+    with patch('search.mcts.review', side_effect=lambda e,b,m,d,s:m[0]) as check:
+        m.search(b, deadline=time.monotonic()+3)
+    assert check.call_args.args[2] == [n.move for n in root.children[:6]]

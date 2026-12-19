@@ -58,3 +58,54 @@ def test_clocked_root_exploration(counts, locked):
         assert m._run_simulations(root, board, 64, time.monotonic()+5, competitive=True) == 64
         assert not m.last_locked
         assert m._run_simulations(root, board, 64, time.monotonic()-1, competitive=True) == 0
+
+
+def test_q_candidate_requires_support_and_margin():
+    from search.mcts import q_challenger
+    m, b, _ = engine()
+    m.reset_tree()
+    m._store(m._position_key(b), ({b.parse_san(s): .5 for s in ('e4', 'd4')}, 0.))
+    root = m._acquire_root(b)
+    leader, rival = root.children
+    root.visit_count = 400
+    rival.visit_count = 9
+    rival.total_value = 5
+    assert q_challenger(root, leader) is None
+    rival.visit_count = 10
+    rival.total_value = .05
+    assert q_challenger(root, leader) is None
+    rival.total_value = 1
+    assert q_challenger(root, leader) is rival
+
+
+def test_q_disagreement_keeps_search_running():
+    m, b, _ = engine()
+    m.reset_tree()
+    m._store(m._position_key(b), ({b.parse_san(s): .5 for s in ('e4', 'd4')}, 0.))
+    root = m._acquire_root(b)
+    root.visit_count = 200
+    for child, count in zip(root.children, (180,20)):
+        child.visit_count = count
+        child.is_expanded = True
+        work = b.copy()
+        work.push(child.move)
+        m._store(m._position_key(work), ({}, 0.))
+    root.children[1].total_value = 8
+    assert m._run_simulations(root,b,64,time.monotonic()+2,competitive=True) == 64
+    assert m.last_q_batches == 4 and not m.last_locked
+    assert m.last_puct == pytest.approx(1.25 * m.c_puct)
+
+
+def test_dynamic_batches_respect_configured_cap():
+    m, b, root = engine()
+    child = root.children[0]
+    child.is_expanded = True
+    position = b.copy()
+    position.push(child.move)
+    m._store(m._position_key(position), ({}, 0.))
+    m.dynamic_batches = True
+    m.full_search = True
+    sizes = []
+    m._run_simulations(root, b, 80, time.monotonic()+2, competitive=True,
+                       on_batch=lambda n: sizes.append(n.visit_count))
+    assert sizes == [8, 16, 32, 48, 64, 80]
