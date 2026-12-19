@@ -109,3 +109,18 @@ def test_dynamic_batches_respect_configured_cap():
     m._run_simulations(root, b, 80, time.monotonic()+2, competitive=True,
                        on_batch=lambda n: sizes.append(n.visit_count))
     assert sizes == [8, 16, 32, 48, 64, 80]
+
+
+def test_intensive_stable_vote_keeps_three_quarters():
+    m, board, _ = engine()
+    m.reset_tree()
+    m.full_search = True
+    m._store(m._position_key(board), ({board.parse_san('e4'): .999, board.parse_san('d4'): .001}, 0.))
+    root = m._acquire_root(board)
+    for child in root.children:
+        child.is_expanded = True
+        b = board.copy()
+        b.push(child.move)
+        m._store(m._position_key(b), ({}, 0.))
+    done = m._run_simulations(root, board, 2048, time.monotonic()+5, competitive=True)
+    assert m.last_locked and done == 1536

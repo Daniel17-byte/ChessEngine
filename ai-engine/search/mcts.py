@@ -4,6 +4,7 @@
 ============================================================================
 """
 
+from collections import deque
 import copy
 import math
 import time
@@ -347,6 +348,7 @@ class MCTS:
         cancel = getattr(self, "cancel_event", None)
         batch_cost = 0.
         previous_leader = None
+        recent_q = deque(maxlen=16)
         stable_batches = 0
         self.last_q_batches = 0
         self.last_locked = False
@@ -381,8 +383,19 @@ class MCTS:
                 disagreement = rival is not None
                 self.last_q_batches += int(disagreement)
                 self.last_puct = self.c_puct * (1.25 if disagreement else 1.15 if contested else 1.)
-                if (not self.full_search and not contested and completed >= simulations * .5
-                        and not disagreement and stable_batches >= 3
+                if stable_batches == 1 or disagreement or contested:
+                    recent_q.clear()
+                recent_q.append(first.q_value)
+                # Intensive moves keep at least 75% of the requested simulations.
+                # Stop only if the vote is irreversible and Q has settled.
+                ready = completed >= simulations * .5 and stable_batches >= 3
+                if self.full_search:
+                    ready = (completed >= max(1024, simulations * .75)
+                             and len(recent_q) == recent_q.maxlen
+                             and max(recent_q) - min(recent_q) < .015
+                             and first.visit_count >= 4 * second.visit_count
+                             and not board.is_check() and pressure(board, board.turn) < 3)
+                if (ready and not contested and not disagreement
                         and first.visit_count - second.visit_count > simulations - completed):
                     self.last_locked = True
                     break
@@ -571,6 +584,9 @@ class MCTS:
                         self.last_review['q_candidate'] = alternative.move.uci()
                         if alternative.move not in candidates:
                             candidates.append(alternative.move)
+                if self.full_search and self.last_locked:
+                    # Preserve the original review allowance even on early exit.
+                    review_stop = min(review_stop, time.monotonic() + (review_stop - search_deadline))
                 best = self.review_candidates(board, candidates, review_stop)
             if static_value(board) >= .35:
                 best = verify_finish(board, best, ranked_moves, static_value, deadline, {},

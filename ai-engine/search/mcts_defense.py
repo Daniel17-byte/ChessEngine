@@ -6,8 +6,17 @@ import chess
 from fastgame.tactics import balance, quiet, see
 from search.alpha_beta import Search
 from search.native_search import adaptive
+from search.structure import positional
 from search.mobility import defenses, inactivity, pawn_attacks, trap_threats, trapped
 from search.endgames import table_value
+
+
+def knight_fork(board, move):
+    """Include quiet forks of two pieces even outside the policy shortlist."""
+    if not chess.BB_SQUARES[move.from_square] & board.knights:
+        return False
+    targets = chess.BB_KNIGHT_ATTACKS[move.to_square] & board.occupied_co[not board.turn]
+    return (targets & ~board.pawns).bit_count() >= 2
 
 
 def pressure(board, color):
@@ -124,6 +133,7 @@ def review(engine, board, moves, deadline, stats):
         result = ranked[:width]
         for move in ranked[width:]:
             if (move in pushes or move.promotion or b.gives_check(move)
+                    or (ply == 1 and knight_fork(b, move))
                     or (b.is_capture(move) and see(b, move, deadline) >= 100)):
                 result.append(move)
             elif ply == 1 and danger >= 3:
@@ -144,7 +154,8 @@ def review(engine, board, moves, deadline, stats):
         swing = max(-.35, min(.35, (tactical - balance(b)) * .00065))
         risk = min(.09, .015 * max(0, pressure(b, side) - 2))
         mobility = .24 if trapped(b, deadline) else inactivity(b, deadline)
-        return sign * (value + swing - mobility) - risk
+        structure = positional(b) if side else -positional(b)
+        return sign * (value + swing - mobility) - risk + structure
 
     search = Search(work, candidates, evaluate, deadline)
     search.table_probe = table_value

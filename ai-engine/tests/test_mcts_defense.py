@@ -162,3 +162,11 @@ def test_mixed_shallow_override_needs_confirmation():
                side_effect=[(0.,None),(.52,None),(.1,None),TimeoutError]):
         assert engine.review_candidates(b, moves, time.monotonic()+1) == moves[0]
     assert engine.last_review['depth'] == 2
+
+
+def test_quiet_knight_fork_rhcQHj0Q():
+    from search.mcts_defense import knight_fork
+    board = chess.Board('r1b5/2b1rkpp/pp3p2/8/1N1R4/2P1B3/PP3PPP/4R1K1 b - - 4 21')
+    board.push_san('Bb7')
+    assert knight_fork(board, board.parse_san('Nd5'))
+    assert not knight_fork(board, board.parse_san('Nc2'))
