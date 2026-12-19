@@ -12,7 +12,7 @@ import torch
 import chess
 import logging
 from search.mate_search import forced_mate
-from search.repetition import tactical_choice
+from search.repetition import tactical_choice, verify_finish
 from search.endgames import root_solution
 from search.native_search import search as native
 
@@ -115,6 +115,9 @@ class MCTS:
         self.batch_size = batch_size
         self.mate_depth = mate_depth
         self.last_simulations = 0
+        self.last_locked = False
+        self.last_reused = 0
+        self.last_puct = c_puct
         self.draw_on_threefold = False
 
         self._cache = {}
@@ -275,7 +278,8 @@ class MCTS:
             if self._root_key == key:
                 root = self._root
                 if not root.is_expanded:
-                    self._evaluate_batch([(board, key)])
+                    if key not in self._cache:
+                        self._evaluate_batch([(board, key)])
                     probs, _ = self._cache[key]
                     self._expand_from_cached(root, probs, add_noise=add_noise)
                 elif add_noise:
@@ -303,62 +307,88 @@ class MCTS:
             self._root_key = key
         return root
 
-    def _run_simulations(self, root: _Node, board: chess.Board, simulations: int, deadline=None):
+    def _run_simulations(self, root: _Node, board: chess.Board, simulations: int, deadline=None, *, competitive=False):
         completed = 0
+        self.last_reused = root.visit_count
+        self.last_puct = self.c_puct
+        adaptive = competitive and deadline is not None
+        cancel = getattr(self, "cancel_event", None)
+        batch_cost = 0.
+        # Only reversible history can participate in a future repetition.
+        history = board.copy(stack=board.halfmove_clock)
         while completed < simulations:
-            if getattr(self, "cancel_event", None) is not None and self.cancel_event.is_set():
+            if cancel is not None and cancel.is_set():
                 raise TimeoutError
-            if deadline is not None and time.monotonic() >= deadline:
-                break
             current_batch = min(self.batch_size, simulations - completed)
-            pending_leaves = []       # (node, key)
-            to_evaluate_map = {}      # key -> sim_board (evită duplicate în același batch)
+            if deadline is not None:
+                started = time.monotonic()
+                left = deadline - started
+                if left <= 0:
+                    break
+                if adaptive and batch_cost and left < batch_cost * 1.25:
+                    if left < max(.005, batch_cost * .35):
+                        break
+                    current_batch = max(1, int(current_batch * left / (batch_cost * 1.25)))
+            if adaptive and root.visit_count >= 64 and len(root.children) >= 2:
+                first, second = sorted(root.children, key=lambda n: n.visit_count, reverse=True)[:2]
+                # Increase exploration only at a contested root. Keep model calibration below it.
+                contested = second.visit_count >= .75 * first.visit_count
+                self.last_puct = self.c_puct * (1.15 if contested else 1.)
+                if (not contested and completed >= simulations * .5
+                        and first.visit_count - second.visit_count > simulations - completed):
+                    self.last_locked = True
+                    break
 
-            for _ in range(current_batch):
-                node = root
-                sim_board = board.copy()
+            pending = []
+            positions = {}
+            seen = set()
+            try:
+                for _ in range(current_batch):
+                    node = root
+                    sim_board = history.copy()
+                    while node.is_expanded and node.children:
+                        node = node.best_child(self.last_puct if node is root else self.c_puct)
+                        sim_board.push(node.move)
 
-                # 1. SELECT cu UCB
-                while node.is_expanded and node.children:
-                    node = node.best_child(self.c_puct)
-                    sim_board.push(node.move)
+                    if sim_board.is_game_over() or (self.draw_on_threefold and sim_board.is_repetition(3)):
+                        self._backpropagate(node, _terminal_value(sim_board))
+                        completed += 1
+                        continue
 
-                # 2. Verificăm dacă e poziție terminală
-                if sim_board.is_game_over() or (self.draw_on_threefold and sim_board.is_repetition(3)):
-                    val = _terminal_value(sim_board)
-                    self._backpropagate(node, val)
-                    completed += 1
-                    continue
+                    key = self._position_key(sim_board)
+                    cached = self._cache.get(key)
+                    if cached is not None:
+                        self.cache_hits += 1
+                        probs, val = cached
+                        self._expand_from_cached(node, probs)
+                        self._backpropagate(node, val)
+                        completed += 1
+                        continue
 
-                key = self._position_key(sim_board)
-                cached = self._cache.get(key)
-                if cached is not None:
-                    self.cache_hits += 1
-                    probs, val = cached
-                    self._expand_from_cached(node, probs, add_noise=False)
-                    self._backpropagate(node, val)
-                    completed += 1
-                    continue
+                    # A second visit to the same unexpanded node adds no information.
+                    # Flush now, then descend through its children on the next pass.
+                    if id(node) in seen:
+                        break
+                    seen.add(id(node))
+                    self.cache_misses += 1
+                    self._apply_virtual_loss(node)
+                    pending.append((node, key))
+                    positions.setdefault(key, sim_board)
 
-                # Nod necunoscut: aplicăm Virtual Loss și îl adăugăm în lotul de evaluare
-                self.cache_misses += 1
-                self._apply_virtual_loss(node)
-                pending_leaves.append((node, key))
-                if key not in to_evaluate_map:
-                    to_evaluate_map[key] = sim_board
-
-            # Evaluăm toate frunzele noi dintr-un singur apel GPU/CPU
-            if to_evaluate_map:
-                self._evaluate_batch([(b, k) for k, b in to_evaluate_map.items()])
-
-            # Expandăm și facem backpropagate pentru frunzele din batch
-            for node, key in pending_leaves:
-                self._revert_virtual_loss(node)
+                if positions:
+                    if cancel is not None and cancel.is_set():
+                        raise TimeoutError
+                    self._evaluate_batch([(b, k) for k, b in positions.items()])
+            finally:
+                for node, _ in pending:
+                    self._revert_virtual_loss(node)
+            for node, key in pending:
                 probs, val = self._cache[key]
-                self._expand_from_cached(node, probs, add_noise=False)
+                self._expand_from_cached(node, probs)
                 self._backpropagate(node, val)
                 completed += 1
-
+            if adaptive and positions:
+                batch_cost = max(batch_cost * .8, time.monotonic() - started)
         return completed
 
     def shortlist(self, board, simulations, count, deadline=None):
@@ -379,6 +409,9 @@ class MCTS:
         Rulează Batched MCTS cu N simulări și returnează cea mai bună mutare.
         """
         depth = self.mate_depth if mate_depth is None else mate_depth
+        self.last_locked = False
+        self.last_reused = 0
+        self.last_puct = self.c_puct
         self.last_mate = None
         if self.draw_on_threefold and not add_noise:
             exact, self.last_mate = root_solution(board, depth, deadline, getattr(self, 'cancel_event', None))
@@ -403,9 +436,10 @@ class MCTS:
         if deadline is not None and self.draw_on_threefold:
             # Leave room for the last inference batch and repetition check.
             search_deadline -= min(.1, max(0, deadline - time.monotonic()) * .1)
-        self.last_simulations = self._run_simulations(root, board, simulations, search_deadline)
+        self.last_simulations = self._run_simulations(
+            root, board, simulations, search_deadline, competitive=self.draw_on_threefold and not add_noise)
         # When even one batch would be too late, use the highest legal policy prior.
-        if self.last_simulations == 0 and root.children:
+        if self.last_simulations == 0 and not self.last_reused and root.children:
             logging.getLogger(__name__).info("Policy fallback: no completed MCTS simulation")
             best = max(root.children, key=lambda child: child.prior).move
         else:
@@ -420,6 +454,17 @@ class MCTS:
             def ranked_moves():
                 ordered = sorted(root.children, key=lambda c: (c.visit_count, c.prior), reverse=True)
                 return (child.move for child in ordered)
+            # Reuse cached neural values in the root perspective. Missing
+            # evaluations are neutral and cannot justify a replacement.
+            def static_value(position):
+                entry = self._cache.get(self._position_key(position))
+                if entry is None:
+                    return 0.
+                return entry[1] if position.turn == board.turn else -entry[1]
+
+            if static_value(board) >= .35:
+                best = verify_finish(board, best, ranked_moves, static_value, deadline, {},
+                                     getattr(self, "cancel_event", None))
             best = tactical_choice(board, best, ranked_moves, deadline,
                                   rejected={c.move for c in root.children if c.visit_count and c.q_value < 0})
 

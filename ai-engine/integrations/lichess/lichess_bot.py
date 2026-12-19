@@ -261,7 +261,7 @@ class Ponder:
                     self.runner.strategy != 'mcts' and bot.last_mate):
                 complete = True
             elif self.runner.strategy == 'mcts':
-                complete = bot.mcts.last_simulations >= self.simulations
+                complete = bot.mcts.last_locked or bot.mcts.last_simulations >= self.simulations
             else:
                 complete = bot.last_depth >= self.depth
             self.result = (move, complete, bot)
@@ -296,6 +296,10 @@ class Ponder:
         if complete and depth <= reached and (self.runner.strategy != 'mcts' or simulations <= self.simulations):
             live.board, live.is_white = board, board.turn
             live.mcts.reset_tree()
+            if self.runner.strategy == 'mcts' and bot.mcts._expected is not None:
+                # The worker is finished and the full predicted history matched.
+                live.mcts._root, live.mcts._expected = bot.mcts._root, bot.mcts._expected
+                bot.mcts.reset_tree()
             return move
         return None
 
@@ -402,6 +406,7 @@ class Runner:
                                     mode = f'book {name} move={board.fullmove_number}/{count}'
                                 elif self.strategy == 'mcts':
                                     mode = f'mcts {bot.mcts.last_simulations}/{simulations}, mate target={depth}'
+                                    mode += f' reused={bot.mcts.last_reused} puct={bot.mcts.last_puct} locked={bot.mcts.last_locked}'
                                 elif bot.last_mate:
                                     mode = f'{self.strategy} mate in {bot.last_mate[1]}'
                                 else:
@@ -678,6 +683,7 @@ def main():
                         help='Base depth in plies for model and mate search (up to two extra model plies beyond the clock target, depth 1 stays fixed)')
     parser.add_argument('--opening', choices=OPTIONS, default='auto', help='Preferred line, auto or off')
     parser.add_argument('--book-moves', type=int, choices=range(1,21), default=8, help='Full moves in book')
+    parser.add_argument('--mcts-batch-size', type=int, default=32, help='Parallel MCTS leaves per inference')
     parser.add_argument('--threads', type=int, default=8, help='PyTorch CPU threads')
     parser.add_argument('--allow-rated', action='store_true', help='Also accept rated challenges')
     parser.add_argument('--clock', choices=CLOCKS, help='Restrict incoming and outgoing challenges to this clock')
@@ -694,6 +700,8 @@ def main():
         parser.error('--depth must be positive')
     if args.simulations < 1:
         parser.error('--simulations must be positive')
+    if not 1 <= args.mcts_batch_size <= 256:
+        parser.error('--mcts-batch-size must be between 1 and 256')
     if args.threads < 1:
         parser.error('--threads must be positive')
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
@@ -709,11 +717,13 @@ def main():
     torch.set_num_threads(args.threads)
     bot = ChessAI(default_strategy=args.strategy, shared_inference=True,
                   inference_path=args.model_path)
+    if args.strategy == 'mcts':
+        bot.mcts.batch_size = args.mcts_batch_size
     bot.model_id = args.model_path.name
     bot.opening_config = (args.opening, args.book_moves)
     LOG.info('Opening: %s, limit: %d full moves', *bot.opening_config)
     bot.mcts.c_puct = MODELS[bot.model_id][2] if bot.model_id in MODELS else 0.75
-    mode_desc = f'mcts (base {args.simulations} sim, c_puct={bot.mcts.c_puct})' if args.strategy == 'mcts' else 'model adaptive top_n=3..7'
+    mode_desc = f'mcts (base {args.simulations} sim, batch={bot.mcts.batch_size}, c_puct={bot.mcts.c_puct})' if args.strategy == 'mcts' else 'model adaptive top_n=3..7'
     if args.strategy == 'hybrid':
         mode_desc = f'hybrid MCTS (cap {min(args.simulations, HYBRID_CAP)}) + alpha-beta'
     if args.ponder:

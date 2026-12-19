@@ -23,7 +23,13 @@ def test_real_ponder_isolation_and_exact_history(monkeypatch, strategy):
     other = chess.Board(task.board.fen())
     assert task.consume(other,2,16) is None
     assert not bot._recent_predictions
-    assert task.consume(task.board.copy(),2,16) in task.board.legal_moves
+    subtree = task.result[2].mcts._root
+    move = task.consume(task.board.copy(),2,16)
+    assert move in task.board.legal_moves
+    if strategy == 'mcts':
+        assert subtree is not None and bot.mcts._root is subtree
+        assert bot.mcts._expected.peek() == move
+        assert task.result[2].mcts._root is None
     assert not runner.api.request.called
 
 
