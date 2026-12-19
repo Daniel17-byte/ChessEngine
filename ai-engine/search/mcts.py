@@ -14,7 +14,7 @@ import logging
 from search.mate_search import forced_mate
 from search.mcts_defense import pressure, review
 from search.repetition import tactical_choice, verify_finish
-from search.endgames import root_solution
+from search.endgames import root_solution, table_value
 from search.native_search import search as native
 
 try:
@@ -116,6 +116,7 @@ class MCTS:
         self.batch_size = batch_size
         self.mate_depth = mate_depth
         self.last_simulations = 0
+        self.last_table_hits = 0
         self.last_locked = False
         self.last_reused = 0
         self.last_puct = c_puct
@@ -317,6 +318,7 @@ class MCTS:
         batch_cost = 0.
         # Only reversible history can participate in a future repetition.
         history = board.copy(stack=board.halfmove_clock)
+        table_results = {}
         while completed < simulations:
             if cancel is not None and cancel.is_set():
                 raise TimeoutError
@@ -355,6 +357,18 @@ class MCTS:
                         self._backpropagate(node, _terminal_value(sim_board))
                         completed += 1
                         continue
+
+                    if self.draw_on_threefold and sim_board.occupied.bit_count() <= 7:
+                        # Keep clock-sensitive outcomes separate from neural predictions.
+                        tb_key = (self._position_key(sim_board), sim_board.halfmove_clock)
+                        if tb_key not in table_results:
+                            table_results[tb_key] = table_value(sim_board)
+                        exact = table_results[tb_key]
+                        if exact is not None:
+                            self.last_table_hits += 1
+                            self._backpropagate(node, exact)
+                            completed += 1
+                            continue
 
                     key = self._position_key(sim_board)
                     cached = self._cache.get(key)
@@ -410,6 +424,7 @@ class MCTS:
         Rulează Batched MCTS cu N simulări și returnează cea mai bună mutare.
         """
         depth = self.mate_depth if mate_depth is None else mate_depth
+        self.last_table_hits = 0
         self.last_locked = False
         self.last_reused = 0
         self.last_puct = self.c_puct
@@ -418,6 +433,7 @@ class MCTS:
         if self.draw_on_threefold and not add_noise:
             exact, self.last_mate = root_solution(board, depth, deadline, getattr(self, 'cancel_event', None))
             if exact is not None:
+                self.last_table_hits = 1
                 self.last_simulations = 0
                 self.reset_tree()
                 return exact

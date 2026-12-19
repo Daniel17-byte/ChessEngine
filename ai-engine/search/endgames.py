@@ -12,8 +12,14 @@ LOG = logging.getLogger(__name__)
 
 @lru_cache(maxsize=1)
 def tables():
-    path = Path(os.getenv("SYZYGY_PATH", layout.RESOURCES / "syzygy"))
-    return chess.syzygy.open_tablebase(str(path)) if path.is_dir() else None
+    paths = os.environ.get("SYZYGY_PATH", "").split(os.pathsep)
+    folders = [layout.RESOURCES / "syzygy", *(Path(p) for p in paths if p)]
+    tb = chess.syzygy.Tablebase()
+    count = 0
+    for folder in dict.fromkeys(folders):
+        if folder.is_dir():
+            count += tb.add_directory(str(folder))
+    return tb if count else None
 
 
 def table_move(board, deadline=None):
@@ -26,39 +32,49 @@ def table_move(board, deadline=None):
     tiny = board.occupied.bit_count() <= 4
     work = board.copy()
     scores = []
+    incomplete = False
     try:
-        # Check root coverage before probing every successor.
         tb.probe_wdl(work)
-        for move in work.legal_moves:
-            if not tiny and deadline is not None and time.monotonic() >= deadline:
-                return None
-            zeroing = work.is_zeroing(move)
-            work.push(move)
+    except (KeyError, OSError):
+        # A capture into a covered ending can still prove a win.
+        incomplete = True
+    moves = sorted(work.legal_moves, key=work.is_capture, reverse=True)
+    for move in moves:
+        if not tiny and deadline is not None and time.monotonic() >= deadline:
+            incomplete = True
+            break
+        zeroing = work.is_zeroing(move)
+        work.push(move)
+        try:
             if work.is_checkmate():
                 return move
             if work.is_game_over() or work.is_repetition(3) or work.is_fifty_moves():
                 dtz = 0
+            elif zeroing:
+                # The clock was reset. WDL alone suffices, even without DTZ.
+                wdl = -tb.probe_wdl(work)
+                dtz = wdl // 2 if abs(wdl) == 2 else 0
             else:
                 dtz = -tb.probe_dtz(work)
             outcome = 0
             if dtz and abs(dtz) + work.halfmove_clock <= 100:
                 outcome = 1 if dtz > 0 else -1
-            distance = (1 if zeroing else abs(dtz))
-            # DTZ is distance to a pawn move/capture, not distance to mate.
-            # Do not reward giving away a queen to reset the halfmove clock.
+            distance = 1 if zeroing else abs(dtz)
             exposed = False
             if outcome > 0 and board.queens & board.occupied_co[board.turn]:
                 queens = work.queens & work.occupied_co[board.turn]
                 exposed = any(work.generate_legal_captures(to_mask=queens))
-            # Near the claim threshold always prioritise DTZ progress.
             keep = not exposed if board.halfmove_clock < 80 else True
             scores.append(((outcome, keep, -outcome * distance, not work.is_repetition(2)), move))
+        except (KeyError, OSError):
+            incomplete = True
+        finally:
             work.pop()
-    except (KeyError, OSError):
-        return None
     if not scores:
         return None
     rank, move = max(scores, key=lambda pair: pair[0])
+    if incomplete and rank[0] != 1:
+        return None
     LOG.info("Syzygy: %s outcome=%+d", move, rank[0])
     return move
 

@@ -62,9 +62,6 @@ def review(engine, board, moves, deadline, stats):
 
     def evaluate(b):
         sign = 1 if b.turn == side else -1
-        exact = table_value(b)
-        if exact is not None:
-            return sign * exact * 2
         _, value = prediction(b)
         tactical = quiet(b, depth=3, deadline=deadline)
         if abs(tactical) >= 29000:
@@ -74,6 +71,7 @@ def review(engine, board, moves, deadline, stats):
         return sign * (value + swing) - risk
 
     search = Search(work, candidates, evaluate, deadline)
+    search.table_probe = table_value
     search.cancel_event = cancel
     for depth in (2, 3, 4):
         scores = {}

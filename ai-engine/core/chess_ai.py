@@ -413,10 +413,6 @@ class ChessAI:
 
         def nn_eval(b):
             """Use neural network value head from root player's perspective."""
-            outcome = table_value(b)
-            if outcome is not None:
-                search.stats['table_hits'] += 1
-                return outcome * (2.0 if b.turn == root_turn else -2.0)
             _, val = self._predict_policy_and_value(b, prediction_cache)
             score = val if b.turn == root_turn else -val
             if lead >= 2 and score >= .35:
@@ -481,6 +477,7 @@ class ChessAI:
             return value if b.turn == root_turn else -value
 
         search = Search(board, candidates, nn_eval, stop)
+        search.table_probe = table_value
         search.static = static_value
         search.cancel_event = getattr(self, "cancel_event", None)
         self.last_search = search.stats

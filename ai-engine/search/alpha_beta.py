@@ -22,6 +22,7 @@ class Search:
         self.extend_checks = os.getenv("CHESS_CHECK_EXTENSIONS", "1") != "0"
         self.tactical = os.getenv("CHESS_TACTICAL", "1") != "0"
         self.static = None
+        self.table_probe = None
         self.table = {}
         self.order_cache = {}
         self.killers = {}
@@ -67,6 +68,11 @@ class Search:
             return (self.mate + depth) * (-1 if maximizing else 1), None
         if b.is_insufficient_material() or b.is_fifty_moves() or b.is_repetition(3) or b.is_stalemate():
             return 0., None
+        if ply and self.table_probe and b.occupied.bit_count() <= 7:
+            exact = self.table_probe(b)
+            if exact is not None:
+                self.stats['table_hits'] += 1
+                return exact * (2. if maximizing else -2.), None
         # Extend only forced checks at the horizon, once per real line.
         if (depth == 0 and not extended and not probe and self.extend_checks
                 and b.is_check() and b.legal_moves.count() <= 2):
