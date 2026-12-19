@@ -12,6 +12,7 @@ import torch
 import chess
 import logging
 from search.mate_search import forced_mate
+from search.mcts_defense import pressure, review
 from search.repetition import tactical_choice, verify_finish
 from search.endgames import root_solution
 from search.native_search import search as native
@@ -412,6 +413,7 @@ class MCTS:
         self.last_locked = False
         self.last_reused = 0
         self.last_puct = self.c_puct
+        self.last_review = {}
         self.last_mate = None
         if self.draw_on_threefold and not add_noise:
             exact, self.last_mate = root_solution(board, depth, deadline, getattr(self, 'cancel_event', None))
@@ -433,9 +435,15 @@ class MCTS:
                 return self.last_mate[0]
         root = self._acquire_root(board, add_noise=add_noise)
         search_deadline = deadline
+        review_stop = None
         if deadline is not None and self.draw_on_threefold:
             # Leave room for the last inference batch and repetition check.
-            search_deadline -= min(.1, max(0, deadline - time.monotonic()) * .1)
+            remaining = max(0, deadline - time.monotonic())
+            search_deadline -= min(.1, remaining * .1)
+            if not add_noise and remaining >= 1.5 and len(root.children) > 1:
+                review_stop = search_deadline
+                critical = board.is_check() or pressure(board, board.turn) >= 3
+                search_deadline -= min(.65, remaining * (.14 if critical else .08))
         self.last_simulations = self._run_simulations(
             root, board, simulations, search_deadline, competitive=self.draw_on_threefold and not add_noise)
         # When even one batch would be too late, use the highest legal policy prior.
@@ -462,6 +470,9 @@ class MCTS:
                     return 0.
                 return entry[1] if position.turn == board.turn else -entry[1]
 
+            if review_stop and self.last_simulations >= 32 and time.monotonic() < review_stop:
+                candidates = list(dict.fromkeys([best, *ranked_moves()]))[:3]
+                best = review(self, board, candidates, review_stop, self.last_review)
             if static_value(board) >= .35:
                 best = verify_finish(board, best, ranked_moves, static_value, deadline, {},
                                      getattr(self, "cancel_event", None))

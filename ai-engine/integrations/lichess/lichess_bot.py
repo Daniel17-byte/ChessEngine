@@ -407,6 +407,8 @@ class Runner:
                                 elif self.strategy == 'mcts':
                                     mode = f'mcts {bot.mcts.last_simulations}/{simulations}, mate target={depth}'
                                     mode += f' reused={bot.mcts.last_reused} puct={bot.mcts.last_puct} locked={bot.mcts.last_locked}'
+                                    if isinstance(bot.mcts.last_review, dict) and bot.mcts.last_review:
+                                        mode += f' review={bot.mcts.last_review}'
                                 elif bot.last_mate:
                                     mode = f'{self.strategy} mate in {bot.last_mate[1]}'
                                 else:
