@@ -23,6 +23,7 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 import chess
 from search.mate_search import DEFAULT_DEPTH
+from search.mcts_defense import pressure
 from search.endgames import root_solution
 from search.repetition import prevent_stalemate
 from search.opening_book import OPTIONS, book_move, validate_book
@@ -193,6 +194,31 @@ def clock_limits(state, color, depth, simulations, strategy, previous_extra=0):
     return base, maximum, target, cap
 
 
+def middlegame_push(board, state, used, budget):
+    """One full MCTS search per phase, only with a healthy blitz clock."""
+    turn = board.fullmove_number
+    if (budget is None or not 16 <= turn <= 40 or board.occupied.bit_count() < 12
+            or not board.queens or board.legal_moves.count() < 2):
+        return None
+    phase = 1 if turn <= 27 else 2 if turn <= 31 else 3
+    if phase in used:
+        return None
+    side, other = ('w', 'b') if board.turn else ('b', 'w')
+    own = state.get(side + 'time', 0) / 1000
+    rival = state.get(other + 'time', 0) / 1000
+    if state.get(side + 'inc') != 2000 or own < 90 or rival <= 0 or own < rival:
+        return None
+    risk = pressure(board, board.turn)
+    heavy = (board.queens | board.rooks) & board.occupied_co[board.turn]
+    attacked = any(board.is_attacked_by(not board.turn, sq) for sq in chess.scan_forward(heavy))
+    if not (board.is_check() or risk >= 3 or (risk >= 2 and pressure(board, not board.turn) >= 2)
+            or (attacked and (phase == 1 or risk >= 2)) or turn in (27, 31, 40)):
+        return None
+    # Retain at least 75 seconds and spend at most 40% of the lead on top of 10s.
+    limit = min(24., own - 75., 10. + .4 * (own - rival))
+    return phase, max(budget, limit)
+
+
 def search_budget(state, color):
     return search_plan(state, color, DEFAULT_DEPTH, 4000)[0]
 
@@ -331,6 +357,8 @@ class Runner:
         bot = live if live is not None else self.bot
         awake = hold_awake()
         previous_extra = 0
+        used_pushes = set()
+        blitz = self.clock == "3+2"
         ponder = None
         try:
             while not self.stop.is_set():
@@ -353,6 +381,8 @@ class Runner:
                             bot.book_opponent = opponent
                             speed = event.get('speed') or CLOCKS[self.clock or '3+2'][2]
                             rated = event.get('rated', False)
+                            if event.get('clock'):
+                                blitz = event['clock'].get('initial') == 180000
                             initial_fen = event.get('initialFen', 'startpos')
                             state = event['state']
                         elif event['type'] == 'gameState':
@@ -379,6 +409,11 @@ class Runner:
                             continue
                         normal, budget, depth, simulations = clock_limits(
                             state, color, self.depth, self.simulations, self.strategy, previous_extra)
+                        push = None
+                        if blitz and self.strategy == 'mcts':
+                            push = middlegame_push(board, state, used_pushes, budget)
+                            if push:
+                                _, budget = push
                         LOG.info('%s ply=%d clock=%sms budget=%s', game_id, board.ply()+1,
                                  state.get('wtime' if color else 'btime'), budget)
                         with self.lock:
@@ -393,14 +428,25 @@ class Runner:
                         try:
                             # Reuse shallow hits as cached evaluations when there is time to go deeper.
                             required = depth + 2 if normal is not None and normal > self.ponder_seconds else depth
-                            move = ponder.consume(board, required, simulations) if ponder else None
+                            move = ponder.consume(board, required, simulations) if ponder and not push else None
+                            if ponder and push:
+                                ponder.cancel.set()
                             ponder = None
                             if move is not None:
                                 mode = f'{self.strategy} ponder hit'
                             else:
-                                move = choose_move(bot, board, self.strategy, simulations,
-                                                   deadline=deadline, depth=depth, extend=previous_extra > 0,
-                                                   soft_deadline=None if normal is None else started + normal)
+                                bot.mcts.full_search = bool(push)
+                                try:
+                                    move = choose_move(bot, board, self.strategy, simulations,
+                                                       deadline=deadline, depth=depth, extend=previous_extra > 0,
+                                                       soft_deadline=None if normal is None else started + normal)
+                                finally:
+                                    bot.mcts.full_search = False
+                                if push and bot.last_book_move is None and bot.mcts.last_simulations:
+                                    used_pushes.add(push[0])
+                                    LOG.info('%s full MCTS phase=%s move=%d sims=%d/%d budget=%.2fs',
+                                             game_id, push[0], board.fullmove_number,
+                                             bot.mcts.last_simulations, simulations, budget)
                                 if bot.last_book_move is not None:
                                     name, count = bot.opening_config
                                     mode = f'book {name} move={board.fullmove_number}/{count}'

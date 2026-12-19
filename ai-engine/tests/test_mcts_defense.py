@@ -55,3 +55,13 @@ def test_review_only_for_competitive_clock_with_reserve():
             if expected:
                 assert len(check.call_args.args[2]) == 3
                 assert engine._run_simulations.call_args.args[3] < check.call_args.args[3] < deadline
+
+
+def test_full_search_checks_five_then_deepens_three():
+    b = chess.Board()
+    stats = {}
+    moves = list(b.legal_moves)[:5]
+    with patch('search.mcts_defense.Search.run', return_value=(0., None)) as run:
+        assert review(neutral(), b, moves, time.monotonic()+2, stats) == moves[0]
+    assert stats['top_n'] == 5 and stats['depth'] == 5
+    assert run.call_count == 5 + 5 + 3 + 3

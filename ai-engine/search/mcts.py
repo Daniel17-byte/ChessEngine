@@ -121,6 +121,7 @@ class MCTS:
         self.last_reused = 0
         self.last_puct = c_puct
         self.draw_on_threefold = False
+        self.full_search = False
 
         self._cache = {}
         self._cache_size = cache_size
@@ -337,7 +338,7 @@ class MCTS:
                 # Increase exploration only at a contested root. Keep model calibration below it.
                 contested = second.visit_count >= .75 * first.visit_count
                 self.last_puct = self.c_puct * (1.15 if contested else 1.)
-                if (not contested and completed >= simulations * .5
+                if (not self.full_search and not contested and completed >= simulations * .5
                         and first.visit_count - second.visit_count > simulations - completed):
                     self.last_locked = True
                     break
@@ -441,6 +442,8 @@ class MCTS:
             # Leave most of the clock budget for simulations.
             now = time.monotonic()
             cutoff = None if deadline is None else now + (deadline - now) * 0.25
+            if self.full_search and cutoff is not None:
+                cutoff = min(cutoff, now + 1.)
             cancel = getattr(self, "cancel_event", None)
             self.last_mate = forced_mate(board, depth, cutoff, **({"cancel": cancel} if cancel else {}))
             if cancel is not None and cancel.is_set():
@@ -459,7 +462,10 @@ class MCTS:
             if not add_noise and remaining >= 1.5 and len(root.children) > 1:
                 review_stop = search_deadline
                 critical = board.is_check() or pressure(board, board.turn) >= 3
-                search_deadline -= min(.65, remaining * (.14 if critical else .08))
+                if self.full_search:
+                    search_deadline -= min(3., remaining * (.15 if critical else .10))
+                else:
+                    search_deadline -= min(.65, remaining * (.14 if critical else .08))
         self.last_simulations = self._run_simulations(
             root, board, simulations, search_deadline, competitive=self.draw_on_threefold and not add_noise)
         # When even one batch would be too late, use the highest legal policy prior.
@@ -487,7 +493,8 @@ class MCTS:
                 return entry[1] if position.turn == board.turn else -entry[1]
 
             if review_stop and self.last_simulations >= 32 and time.monotonic() < review_stop:
-                candidates = list(dict.fromkeys([best, *ranked_moves()]))[:3]
+                width = 5 if self.full_search else 3
+                candidates = list(dict.fromkeys([best, *ranked_moves()]))[:width]
                 best = review(self, board, candidates, review_stop, self.last_review)
             if static_value(board) >= .35:
                 best = verify_finish(board, best, ranked_moves, static_value, deadline, {},

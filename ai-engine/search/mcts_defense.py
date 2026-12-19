@@ -28,7 +28,7 @@ def review(engine, board, moves, deadline, stats):
     work = board.copy()
     cancel = getattr(engine, 'cancel_event', None)
     danger = pressure(board, side)
-    stats.update(pressure=danger, depth=0, initial=moves[0].uci())
+    stats.update(pressure=danger, depth=0, initial=moves[0].uci(), top_n=len(moves))
     choice = moves[0]
 
     def prediction(b):
@@ -73,7 +73,7 @@ def review(engine, board, moves, deadline, stats):
     search = Search(work, candidates, evaluate, deadline)
     search.table_probe = table_value
     search.cancel_event = cancel
-    for depth in (2, 3, 4):
+    for depth in range(2, 6 if len(moves) > 3 else 5):
         scores = {}
         try:
             for move in moves:
@@ -94,4 +94,7 @@ def review(engine, board, moves, deadline, stats):
         margin = .40 if depth == 2 else (.16 if danger >= 3 else .22)
         choice = best if gap >= margin else moves[0]
         stats.update(depth=depth, gap=round(gap, 3), choice=choice.uci())
+        if depth == 3 and len(moves) > 3:
+            # Keep the original vote and the two strongest verified alternatives.
+            moves = [moves[0], *sorted(moves[1:], key=scores.get, reverse=True)[:2]]
     return choice

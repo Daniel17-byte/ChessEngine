@@ -205,3 +205,21 @@ def test_tactical_choice_gets_one_extra_iteration():
         assert bot.get_best_move_from_model(board, top_n=2, depth=4,
             deadline=5, soft_deadline=3) == capture
     assert bot.last_depth == 5
+
+
+@pytest.mark.parametrize('phase,fen', [
+    (1, '5rk1/2p3pp/1b2pq2/3pP3/3P1P2/4B3/1P3P1P/3Q1R1K b - - 0 24'),
+    (2, 'r5k1/2p3p1/1b2p2p/3pPq2/3P1P2/1Q2B1RP/1P3P1K/8 b - - 5 30'),
+    (3, '4r3/2p2kp1/1bQ1p2p/3pPq2/1P1P1P2/4B1RP/5P1K/8 b - - 4 34'),
+])
+def test_odonata_middlegame_push(phase, fen):
+    from integrations.lichess.lichess_bot import middlegame_push
+    board = chess.Board(fen)
+    state = dict(wtime=110000, btime=149000, binc=2000)
+    assert middlegame_push(board, state, set(), 9) == (phase, 24)
+    assert middlegame_push(board, state, {phase}, 9) is None
+    for changes in (dict(btime=89000), dict(wtime=160000), dict(binc=0)):
+        assert middlegame_push(board, state | changes, set(), 9) is None
+    assert middlegame_push(board, state | dict(wtime=10000, btime=90000), set(), 9) == (phase, 15)
+    board.fullmove_number = 41
+    assert middlegame_push(board, state, set(), 9) is None

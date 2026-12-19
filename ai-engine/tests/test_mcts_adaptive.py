@@ -52,3 +52,9 @@ def test_clocked_root_exploration(counts, locked):
     assert done == (32 if locked else 64)
     assert m.last_puct == pytest.approx(.75 if locked else .75 * 1.15)
     assert m.c_puct == .75 and m.last_reused == sum(counts)
+    if locked:
+        m.full_search = True
+        m.last_locked = False
+        assert m._run_simulations(root, board, 64, time.monotonic()+5, competitive=True) == 64
+        assert not m.last_locked
+        assert m._run_simulations(root, board, 64, time.monotonic()-1, competitive=True) == 0
