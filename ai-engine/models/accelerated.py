@@ -1,5 +1,6 @@
 """Optional inference-only runtimes. Exports are separate from training weights."""
 import json
+import logging
 import os
 import platform
 import sys
@@ -10,7 +11,7 @@ import torch
 
 from config import paths
 
-BACKENDS = ("auto", "torch", "cpu", "fp16", "mps", "mps-fp16", "onnx", "int8", "coreml")
+BACKENDS = ("auto", "mixed", "torch", "cpu", "fp16", "mps", "mps-fp16", "onnx", "int8", "coreml")
 
 
 def optional_dependencies():
@@ -109,15 +110,22 @@ def configure_bot(bot, name, path):
     """Apply a validated backend before any games start, without mutating shared weights."""
     import copy
     from models.inference import shared_model
-    if name == 'auto':
+    automatic = name == 'auto'
+    if automatic:
         if os.getenv('CHESS_INFERENCE_DEVICE', 'auto').lower() != 'auto':
             return 'torch'
         name = recommended(path)
         if name.startswith('mps') and not torch.backends.mps.is_available():
             return 'torch'
+        if (name == 'mps' and bot.default_strategy == 'mcts'
+                and (directory(path)/'network.mlpackage').is_dir()):
+            name = 'mixed'
     if name == 'torch':
         return name
-    device = torch.device('mps' if name.startswith('mps') else 'cpu')
+    if name == 'mixed' and not torch.backends.mps.is_available():
+        logging.warning('MPS unavailable, keeping PyTorch')
+        return 'torch'
+    device = torch.device('mps' if name.startswith('mps') or name == 'mixed' else 'cpu')
     n = len(bot.idx_to_move)
     if name in ('coreml', 'onnx', 'int8'):
         model = Runtime(name, path, n)
@@ -131,6 +139,20 @@ def configure_bot(bot, name, path):
         if (policy.shape != (1,n) or value.shape != (1,1) or
                 not torch.isfinite(policy).all() or not torch.isfinite(value).all()):
             raise ValueError('Invalid inference output')
+    reviewer = None
+    if name == 'mixed':
+        try:
+            candidate = Runtime('coreml', path, n).eval()
+            with torch.inference_mode():
+                p, v = candidate(torch.zeros(1,18,8,8))
+                if (p.shape != policy.shape or v.shape != value.shape or
+                        not torch.isfinite(p).all() or not torch.isfinite(v).all()):
+                    raise ValueError('Invalid Core ML heads')
+            reviewer = candidate
+        except Exception as exc:
+            logging.warning('Core ML unavailable, using MPS for review: %s', exc)
+            name = 'mps'
+    bot.mcts.review_model = reviewer
     bot.device = bot.mcts.device = device
     bot.model = bot.mcts.model = model
     bot.mcts.reset_tree()

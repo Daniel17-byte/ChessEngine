@@ -106,3 +106,59 @@ def test_q_candidate_outside_top_five_is_reviewed():
     with patch('search.mcts.review', side_effect=lambda e,b,m,d,s:m[0]) as check:
         m.search(b, deadline=time.monotonic()+3)
     assert check.call_args.args[2] == [n.move for n in root.children[:6]]
+
+
+def test_mixed_review_seven_plies_only_when_complete():
+    engine = neutral()
+    engine.review_model = Mock()
+    engine.last_review = {}
+    b = chess.Board()
+    moves = list(b.legal_moves)[:5]
+    with patch('search.mcts_defense.Search.run', return_value=(0., None)):
+        assert engine.review_candidates(b, moves, time.monotonic()+2) == moves[0]
+    assert engine.last_review['depth'] == 7
+    assert engine.last_review['backend'] == 'coreml'
+
+
+def test_mixed_inference_failure_keeps_tree_and_retries():
+    import torch
+    import numpy as np
+    b = chess.Board()
+    moves = list(b.legal_moves)
+    model = Mock(return_value=(torch.zeros(1,20),torch.zeros(1,1)))
+    engine = MCTS(model, torch.device('cpu'), {m.uci():i for i,m in enumerate(moves)},
+                  [], lambda _:np.zeros((18,8,8),dtype=np.float32))
+    engine.last_review = {}
+    engine.review_model = Mock(side_effect=RuntimeError('test error'))
+    root = engine._acquire_root(b)
+    result = engine.review_candidates(b,moves[:3],time.monotonic()+.2)
+    assert result in moves and engine._root is root
+    assert engine.review_model is None and engine.last_review['backend']=='cpu'
+    assert not b.move_stack
+
+
+def test_mixed_review_keeps_private_predictions():
+    engine = neutral()
+    engine.last_review = {}
+    engine.review_model = Mock()
+    b = chess.Board()
+    engine._store('old', 1)
+    def inspect(worker, board, moves, deadline, stats):
+        assert worker.model is engine.review_model and worker._review_base['old']==1
+        worker._store('private', 2)
+        return moves[0]
+    with patch('search.mcts.review', inspect):
+        engine.review_candidates(b,list(b.legal_moves),time.monotonic()+1)
+    assert engine._cache == {'old':1}
+
+
+def test_mixed_shallow_override_needs_confirmation():
+    b = chess.Board()
+    moves = list(b.legal_moves)[:3]
+    engine = neutral()
+    engine.review_model = Mock()
+    engine.last_review = {}
+    with patch('search.mcts_defense.Search.run',
+               side_effect=[(0.,None),(.52,None),(.1,None),TimeoutError]):
+        assert engine.review_candidates(b, moves, time.monotonic()+1) == moves[0]
+    assert engine.last_review['depth'] == 2

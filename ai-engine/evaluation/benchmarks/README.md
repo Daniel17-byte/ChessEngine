@@ -109,3 +109,20 @@ Pe Lichess, --inference-backend auto respectă CHESS_INFERENCE_DEVICE explicit.
 În lipsa lui folosește recomandarea pentru același calculator, model, PyTorch
 și număr de fire. Fără raport compatibil se păstrează selecția PyTorch.
 Pentru a testa manual un export, folosește --inference-backend coreml sau onnx.
+
+### MCTS mixt pe Apple Silicon
+
+Cu --strategy mcts și --inference-backend auto, recomandarea locală mps și
+un export network.mlpackage disponibil activează verificarea mixtă. Pentru
+selecție explicită folosește --inference-backend mixed. Varianta mps păstrează
+verificarea exclusiv în PyTorch. CHESS_INFERENCE_DEVICE explicit are prioritate
+în modul auto.
+
+MCTS evaluează loturile pe MPS. Verificarea Alpha-Beta reutilizează predicțiile
+deja calculate și cere doar pozițiile noi de la Core ML, cu o limită de 7
+semimutări și același termen de oprire. Predicțiile FP16 rămân locale verificării.
+Dacă predicția eșuează, motorul revine la PyTorch în timpul disponibil.
+
+Pentru comparație rulează `./venv/bin/python -m evaluation.benchmarks.mixed_review`
+după export și generarea setului miguel_agreement. Rezultatele se scriu în
+`outputs/benchmarks/miguel_agreement_games/mixed_depth7.csv`.

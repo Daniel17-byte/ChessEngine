@@ -101,8 +101,12 @@ def review(engine, board, moves, deadline, stats):
             return choice
     prior_safe = None
 
+    base_cache = getattr(engine, "_review_base", {})
+
     def prediction(b):
         key = engine._position_key(b)
+        if key in base_cache:
+            return base_cache[key]
         if key not in engine._cache:
             if time.monotonic() >= deadline:
                 raise TimeoutError
@@ -145,7 +149,8 @@ def review(engine, board, moves, deadline, stats):
     search = Search(work, candidates, evaluate, deadline)
     search.table_probe = table_value
     search.cancel_event = cancel
-    for depth in range(2, 6 if extended else 5):
+    max_depth = 7 if stats.get("backend") == "coreml" else (5 if extended else 4)
+    for depth in range(2, max_depth + 1):
         scores = {}
         try:
             for move in moves:
@@ -168,6 +173,10 @@ def review(engine, board, moves, deadline, stats):
         gap = scores[best] - scores[moves[0]]
         # Only a decisive refutation may overturn the vote after a single reply.
         margin = .40 if depth == 2 else (.16 if danger >= 3 else .22)
+        # Two plies miss the follow-up to a quiet threat. Keep the MCTS vote
+        # until a deeper iteration confirms it, except for mate/tablebase scores.
+        if depth == 2 and stats.get("backend") == "coreml" and max(abs(scores[best]), abs(scores[moves[0]])) < 2:
+            margin = float("inf")
         choice = best if gap >= margin else moves[0]
         # Only break close neural ties after two consecutive complete comparisons.
         # Avoid replacing forcing sacrifices, exact outcomes or king defenses.

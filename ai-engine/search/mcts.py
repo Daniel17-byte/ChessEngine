@@ -4,6 +4,7 @@
 ============================================================================
 """
 
+import copy
 import math
 import time
 import random
@@ -97,6 +98,10 @@ def q_challenger(root, leader):
                key=lambda child: child.q_value, default=None)
 
 
+class ReviewInferenceError(RuntimeError):
+    """Optional Core ML inference failed."""
+
+
 class MCTS:
     """
     Batched Monte Carlo Tree Search folosind ChessNet (policy + value).
@@ -115,6 +120,7 @@ class MCTS:
             batch_size=16,
             mate_depth=None,
     ):
+        self.review_model = None
         self.model = model
         self.device = device
         self.move_to_idx = move_to_idx
@@ -210,7 +216,15 @@ class MCTS:
         inp = torch.from_numpy(arr).to(self.device, non_blocking=(self.device.type == "cuda"))
 
         with torch.inference_mode():
-            output = self.model(inp)
+            if self.model is self.review_model:
+                try:
+                    output = self.model(inp)
+                    if any(not torch.isfinite(head).all() for head in output):
+                        raise ValueError('Nonfinite Core ML prediction')
+                except Exception as exc:
+                    raise ReviewInferenceError(str(exc)) from exc
+            else:
+                output = self.model(inp)
             if isinstance(output, tuple):
                 policy_logits, value_tensor = output
                 values = value_tensor.squeeze(-1).cpu().tolist()
@@ -446,6 +460,28 @@ class MCTS:
         ranked = sorted(root.children, key=lambda child: (child.visit_count, child.prior), reverse=True)
         return [child.move for child in ranked[:count]]
 
+    def review_candidates(self, board, candidates, deadline):
+        """Keep FP16 leaf predictions local to this review, never in the MPS tree."""
+        if self.review_model is not None:
+            worker = copy.copy(self)
+            worker.device = torch.device('cpu')
+            worker.model = self.review_model
+            worker._cache = {}
+            worker._review_base = self._cache
+            self.last_review['backend'] = 'coreml'
+            try:
+                move = review(worker, board, candidates, deadline, self.last_review)
+                self.last_review['new_evals'] = len(worker._cache)
+                return move
+            except ReviewInferenceError as exc:
+                logging.warning("Core ML prediction failed, switching to PyTorch: %s", exc)
+                self.review_model = None
+                self.last_review = {}
+                if time.monotonic() >= deadline:
+                    return candidates[0]
+        self.last_review['backend'] = str(self.device)
+        return review(self, board, candidates, deadline, self.last_review)
+
     def search(
             self,
             board: chess.Board,
@@ -535,7 +571,7 @@ class MCTS:
                         self.last_review['q_candidate'] = alternative.move.uci()
                         if alternative.move not in candidates:
                             candidates.append(alternative.move)
-                best = review(self, board, candidates, review_stop, self.last_review)
+                best = self.review_candidates(board, candidates, review_stop)
             if static_value(board) >= .35:
                 best = verify_finish(board, best, ranked_moves, static_value, deadline, {},
                                      getattr(self, "cancel_event", None))

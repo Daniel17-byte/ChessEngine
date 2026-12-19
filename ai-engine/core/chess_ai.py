@@ -176,6 +176,7 @@ class ChessAI:
         self._recent_predictions = {}
         self.model = model
         self.model_id = model_id
+        self.mcts.review_model = None
         self.mcts.model = self.model
         self.mcts.c_puct = MODELS[model_id][2]
         self.mcts.reset_tree()
