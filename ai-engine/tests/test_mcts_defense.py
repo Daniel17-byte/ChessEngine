@@ -170,3 +170,49 @@ def test_quiet_knight_fork_rhcQHj0Q():
     board.push_san('Bb7')
     assert knight_fork(board, board.parse_san('Nd5'))
     assert not knight_fork(board, board.parse_san('Nc2'))
+
+
+def test_low_prior_free_queen_is_taken_after_confirmation():
+    b = chess.Board('6k1/5ppp/8/8/3q4/2P5/5PPP/6K1 w - - 0 1')
+    capture = b.parse_san('cxd4')
+    moves = [m for m in b.legal_moves if m != capture][:5]
+    stats = {}
+    with patch('search.mcts_defense.Search.run', return_value=(0., None)):
+        assert review(neutral(), b, moves, time.monotonic()+2, stats) == capture
+    assert stats['material'][capture.uci()] == 900
+    assert stats['reason'] == 'material'
+    assert not b.move_stack
+
+
+def test_tactical_pool_scans_both_sides_without_mutating_board():
+    from search.mcts_defense import tactical_pool
+    b = chess.Board('6k1/5ppp/8/8/R2q4/2P5/5PPP/6K1 w - - 0 1')
+    capture = b.parse_san('cxd4')
+    ranked = [m for m in b.legal_moves if m != capture] + [capture]
+    stats = {}
+    before = b.fen()
+    pool = tactical_pool(b, ranked, time.monotonic()+1, stats)
+    assert capture in pool and len(pool) == 12
+    assert stats['threats']['d4a4'] == 500
+    assert stats["threats"]["d4c3"] == 100
+    assert b.fen() == before and not b.move_stack
+
+
+def test_lone_horizon_reversal_does_not_discard_rook():
+    b = chess.Board('6k1/5ppp/8/8/3r4/2P5/5PPP/6K1 w - - 0 1')
+    moves = [b.parse_san('cxd4'), b.parse_san('h3')]
+    def score(search, depth):
+        return (.36 if depth == 3 and search.board.peek() == moves[1] else 0.), None
+    with patch('search.mcts_defense.Search.run', score):
+        assert review(neutral(), b, moves, time.monotonic()+2, {}) == moves[0]
+
+
+@pytest.mark.parametrize('q, take', [(-.72, True), (-.85, False)])
+def test_supported_rook_capture_requires_close_tree_values(q, take):
+    b = chess.Board('6k1/5ppp/8/8/3r4/2P5/5PPP/6K1 w - - 0 1')
+    moves = [b.parse_san('h3'), b.parse_san('cxd4')]
+    stats = {'root': {'h2h3': (6000, -.68), 'c3d4': (1100, q)}}
+    def score(search, depth):
+        return (-.19 if search.board.peek() == moves[1] else 0.), None
+    with patch('search.mcts_defense.Search.run', score):
+        assert review(neutral(), b, moves, time.monotonic()+2, stats) == moves[int(take)]

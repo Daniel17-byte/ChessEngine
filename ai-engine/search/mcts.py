@@ -14,7 +14,7 @@ import torch
 import chess
 import logging
 from search.mate_search import forced_mate
-from search.mcts_defense import pressure, review
+from search.mcts_defense import pressure, review, tactical_pool
 from search.repetition import tactical_choice, verify_finish
 from search.endgames import root_solution, table_value
 from search.native_search import adaptive as kernels, search as native
@@ -575,8 +575,13 @@ class MCTS:
                 return entry[1] if position.turn == board.turn else -entry[1]
 
             if review_stop and self.last_simulations >= 32 and time.monotonic() < review_stop:
-                width = 5
-                candidates = list(dict.fromkeys([best, *ranked_moves()]))[:width]
+                ranked = list(dict.fromkeys([best, *ranked_moves()]))
+                candidates = ranked[:5]
+                try:
+                    candidates = tactical_pool(board.copy(stack=False), ranked,
+                                               min(review_stop, time.monotonic() + .01), self.last_review)
+                except TimeoutError:
+                    pass
                 if self.q_search and root.visit_count >= 64:
                     leader = max(root.children, key=lambda child: child.visit_count)
                     alternative = q_challenger(root, leader)
@@ -584,15 +589,26 @@ class MCTS:
                         self.last_review['q_candidate'] = alternative.move.uci()
                         if alternative.move not in candidates:
                             candidates.append(alternative.move)
+                self.last_review["root"] = {
+                    c.move.uci(): (c.visit_count, round(c.q_value, 3))
+                    for c in root.children if c.move in candidates}
                 if self.full_search and self.last_locked:
                     # Preserve the original review allowance even on early exit.
                     review_stop = min(review_stop, time.monotonic() + (review_stop - search_deadline))
                 best = self.review_candidates(board, candidates, review_stop)
+            reviewed = best
             if static_value(board) >= .35:
                 best = verify_finish(board, best, ranked_moves, static_value, deadline, {},
                                      getattr(self, "cancel_event", None))
             best = tactical_choice(board, best, ranked_moves, deadline,
                                   rejected={c.move for c in root.children if c.visit_count and c.q_value < 0})
+
+            if self.last_review:
+                self.last_review["final"] = best.uci()
+                if best != reviewed:
+                    self.last_review["reason"] = "safety"
+                else:
+                    self.last_review.setdefault("reason", "visits")
 
         # Pregătește automat sub-arborele pentru mutarea jucată
         if self.reuse_tree:

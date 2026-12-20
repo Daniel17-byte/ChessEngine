@@ -35,29 +35,56 @@ def pressure(board, color):
     return hits + (attackers & ~(board.pawns | board.kings)).bit_count()
 
 
+def winning_captures(board, deadline):
+    """Scan legal captures independently of policy, including en passant."""
+    result = {}
+    for move in list(board.generate_legal_captures()):
+        gain = see(board, move, deadline)
+        if gain > 0:
+            result[move] = gain
+    return result
+
+
+def tactical_pool(board, ranked, deadline, stats):
+    """Reserve places for profitable exchanges and escapes from material threats."""
+    own = winning_captures(board, deadline)
+    threats = {}
+    if not board.is_check():
+        other = board.copy(stack=False)
+        other.push(chess.Move.null())
+        threats = winning_captures(other, deadline)
+    stats['captures'] = {m.uci(): v for m, v in own.items()}
+    stats['threats'] = {m.uci(): v for m, v in threats.items()}
+    targets = {m.to_square for m in threats}
+    width = 12 if board.is_check() or len(targets) > 1 else (8 if own or targets else 5)
+    extras = sorted(own, key=own.get, reverse=True)
+    for move in ranked:
+        if len(set(ranked[:5] + extras)) >= width:
+            break
+        if move.from_square in targets or move.promotion or knight_fork(board, move):
+            extras.append(move)
+    mandatory = list(dict.fromkeys(ranked[:5] + extras))
+    return list(dict.fromkeys(mandatory + ranked[:width]))[:max(width, len(mandatory))]
+
+
 def pawn_options(board, moves, deadline):
-    """Compare material after forcing exchanges, never reward a poisoned pawn."""
-    side = board.turn
+    """Compare net gains after exchanges, including pieces outside the shortlist."""
     start = balance(board)
     candidates = list(moves)
-    enemy_pawns = board.pieces_mask(chess.PAWN, not side)
-    if start < 0 and board.pieces_mask(chess.PAWN, side).bit_count() < enemy_pawns.bit_count():
-        for move in board.generate_legal_captures():
-            if move in candidates or move.promotion:
-                continue
-            if (board.is_en_passant(move) or board.piece_type_at(move.to_square) == chess.PAWN
-                    ) and see(board, move, deadline) >= 100:
-                candidates.append(move)
-                break
+    for move in winning_captures(board, deadline):
+        if move not in candidates:
+            candidates.append(move)
 
     changes = {}
     for move in candidates:
+        capture = board.is_capture(move)
         board.push(move)
         try:
             if board.is_game_over() or board.is_repetition(3) or board.is_fifty_moves():
                 continue
-            delta = -quiet(board, depth=3, deadline=deadline) - start
-            if abs(delta) <= 200:
+            depth = 5 if capture else 3
+            delta = -quiet(board, depth=depth, deadline=deadline) - start
+            if abs(delta) < 2000:
                 changes[move] = delta
         finally:
             board.pop()
@@ -81,6 +108,7 @@ def review(engine, board, moves, deadline, stats):
         except TimeoutError:
             pass
     stats["pawn_candidates"] = len(moves) - stats["top_n"]
+    stats["material"] = {m.uci(): v for m, v in changes.items()}
     exposed = set()
     if deadline - time.monotonic() > .025:
         try:
@@ -109,6 +137,9 @@ def review(engine, board, moves, deadline, stats):
         except TimeoutError:
             return choice
     prior_safe = None
+    votes = stats.get("root", {})
+    prior_refutation = None
+    initial_balance = balance(board)
 
     base_cache = getattr(engine, "_review_base", {})
 
@@ -148,14 +179,18 @@ def review(engine, board, moves, deadline, stats):
     def evaluate(b):
         sign = 1 if b.turn == side else -1
         _, value = prediction(b)
-        tactical = quiet(b, depth=3, deadline=deadline)
+        exchange = b.halfmove_clock == 0 and b.move_stack and any(
+            b.generate_legal_captures(to_mask=chess.BB_SQUARES[b.peek().to_square]))
+        tactical = quiet(b, depth=5 if exchange else 3, deadline=deadline)
         if abs(tactical) >= 29000:
             return sign * (9 if tactical > 0 else -9)
         swing = max(-.35, min(.35, (tactical - balance(b)) * .00065))
         risk = min(.09, .015 * max(0, pressure(b, side) - 2))
         mobility = .24 if trapped(b, deadline) else inactivity(b, deadline)
         structure = positional(b) if side else -positional(b)
-        return sign * (value + swing - mobility) - risk + structure
+        # Credit settled gains even when the exchange ended before the horizon.
+        settled = max(-.10, min(.10, (sign * balance(b) - initial_balance) * .0002))
+        return sign * (value + swing - mobility) - risk + structure + settled
 
     search = Search(work, candidates, evaluate, deadline)
     search.table_probe = table_value
@@ -188,7 +223,37 @@ def review(engine, board, moves, deadline, stats):
         # until a deeper iteration confirms it, except for mate/tablebase scores.
         if depth == 2 and stats.get("backend") == "coreml" and max(abs(scores[best]), abs(scores[moves[0]])) < 2:
             margin = float("inf")
+        if depth >= 3 and board.is_capture(moves[0]) and danger >= 2:
+            margin = .16
+        # A single horizon reversal is weak evidence against a clean piece win.
+        # Require consecutive completed depths unless the search proves an outcome.
+        refutation = best if gap >= margin else None
+        if (changes.get(moves[0], 0) >= 300 and changes.get(best, 0) < 100
+                and max(abs(scores[best]), abs(scores[moves[0]])) < 2
+                and gap < .55):
+            leader = votes.get(moves[0].uci(), (0,))[0]
+            rival = votes.get(best.uci(), (0,))[0]
+            if leader >= 4 * max(1, rival):
+                margin = max(margin, .40)
+            if refutation != prior_refutation:
+                margin = float("inf")
+        prior_refutation = refutation
         choice = best if gap >= margin else moves[0]
+        # Prefer an immediate rook/queen win when both branches have real
+        # MCTS support and similar Q. Do not chase material against a forced line.
+        if (depth >= 3 and choice == moves[0] and danger < 2 and not board.is_check()
+                and not board.gives_check(choice) and not choice.promotion
+                and changes.get(choice) == 0 and abs(scores[choice]) < .9):
+            count, q = votes.get(choice.uci(), (0, 0.))
+            supported = []
+            for move in moves[1:]:
+                visits, value = votes.get(move.uci(), (0, 0.))
+                if (changes.get(move, 0) >= 500 and move not in exposed
+                        and visits >= max(64, count * .10) and value >= q - .05
+                        and abs(scores[move]) < .9 and scores[move] >= scores[choice] - .25):
+                    supported.append(move)
+            if supported:
+                choice = max(supported, key=scores.get)
         # Only break close neural ties after two consecutive complete comparisons.
         # Avoid replacing forcing sacrifices, exact outcomes or king defenses.
         safe = None
@@ -199,12 +264,16 @@ def review(engine, board, moves, deadline, stats):
                             and changes[m] >= changes[moves[0]] + 100
                             and changes[m] >= 0 and abs(scores[m]) < .9
                             and scores[m] >= scores[moves[0]] - .025
-                            and (changes[moves[0]] <= -100 or balance(board) < 0)]
+                            and (changes[moves[0]] <= -100 or initial_balance < 0
+                                 or changes[m] >= 300)]
             safe = max(alternatives, key=scores.get, default=None)
             if safe is not None and safe == prior_safe:
                 choice = safe
         prior_safe = safe
         stats["pawn_override"] = safe is not None and choice == safe
+        stats["scores"] = {m.uci(): round(v, 3) for m, v in scores.items()}
+        stats["reason"] = ("visits" if choice == moves[0] else
+                           "material" if stats["pawn_override"] or choice != best else "search")
         stats.update(depth=depth, gap=round(gap, 3), choice=choice.uci())
         if depth == 3 and len(moves) > 3:
             # Keep the original vote and the two strongest verified alternatives.
