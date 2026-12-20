@@ -66,3 +66,29 @@ def test_api_before_first_move_and_change():
         assert participant_config(data)['opening'] == 'queens-gambit'
     finally:
         app.game_sessions.pop('book-test', None)
+
+
+@pytest.mark.parametrize('strategy', ['model', 'mcts', 'hybrid'])
+def test_default_first_moves_local_and_lichess(strategy):
+    board = chess.Board()
+    bot = ChessAI.__new__(ChessAI)
+    bot.opening_config = settings({})
+    bot.mcts = Mock()
+    with patch('search.opening_book.reader', return_value=None):
+        for san in ('e4', 'c5'):
+            expected = board.parse_san(san)
+            assert bot.select_move(board, strategy) == expected
+            assert choose_move(bot, board, strategy) == expected
+            board.push(expected)
+    bot.mcts.search.assert_not_called()
+
+
+def test_auto_returns_to_book_after_first_move_or_other_white_opening():
+    for line, reply in [('e4 c5', 'Nc3'), ('d4', 'Nf6')]:
+        board = chess.Board()
+        for san in line.split():
+            board.push_san(san)
+        expected = board.parse_san(reply)
+        with patch('search.opening_book.reader') as source:
+            source.return_value.find_all.return_value = [Mock(move=expected, weight=1)]
+            assert book_move(board, settings({})) == expected

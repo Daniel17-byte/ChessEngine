@@ -862,7 +862,7 @@ def main():
     parser.add_argument('--simulations', type=int, default=4000, help='Base MCTS simulations (default 4000, up to 2x with clock advantage)')
     parser.add_argument('--depth', type=int, default=DEFAULT_DEPTH,
                         help='Base depth in plies for model and mate search (up to two extra model plies beyond the clock target, depth 1 stays fixed)')
-    parser.add_argument('--opening', choices=OPTIONS, default='auto', help='Preferred line, auto or off')
+    parser.add_argument('--opening', choices=OPTIONS, default='auto', help='Default auto plays 1.e4 as White and 1...c5 against e4, then uses the book')
     parser.add_argument('--book-moves', type=int, choices=range(1,21), default=8, help='Full moves in book')
     parser.add_argument('--dynamic-batches', action='store_true', help='Experimental MCTS batch ramp 8/16/32')
     from models.accelerated import BACKENDS, configure_bot

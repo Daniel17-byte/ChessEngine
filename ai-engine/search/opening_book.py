@@ -18,7 +18,7 @@ LINES = {
     'queens-gambit': ('Gambitul damei', 'd4 d5 c4'),
     'kings-indian': ('Indiană a regelui', 'd4 Nf6 c4 g6'),
 }
-OPTIONS = {'auto': 'Automat', **{k: v[0] for k, v in LINES.items()}, 'off': 'Dezactivată'}
+OPTIONS = {'auto': 'Automat · 1.e4 / 1...c5 după e4', **{k: v[0] for k, v in LINES.items()}, 'off': 'Dezactivată'}
 
 
 def settings(data, defaults=('auto', 8)):
@@ -57,6 +57,9 @@ def book_move(board, config, model=None, opponent=None):
     if (name == 'off' or ply >= count * 2 or board.chess960 or
             board.ply() != ply or board.root().fen() != chess.STARTING_FEN or board.is_repetition(2)):
         return None
+    # Pin only the first move for each color. Resume weighted play on move two.
+    if name == 'auto' and ply < 2 and board.move_stack == MOVES['sicilian'][:ply]:
+        return MOVES['sicilian'][ply]
     lines = {k: line[ply] for k, line in MOVES.items()
              if ply < len(line) and line[:ply] == board.move_stack}
     if name in lines:
