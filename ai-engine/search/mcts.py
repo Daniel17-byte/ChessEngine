@@ -14,6 +14,7 @@ import chess
 import logging
 from search.mate_search import forced_mate
 from search.policy_recovery import emergency_move
+from search.opponent import ReplyCoverage, worst_replies
 from search.root_exploration import RootExploration
 from search.mcts_defense import pressure, review, tactical_pool
 from search.repetition import tactical_choice, verify_finish
@@ -357,6 +358,7 @@ class MCTS:
         exploration = (RootExploration(root.children, simulations, board)
                        if competitive and len(root.children) >= 2 and simulations > 0 else None)
         cancel = getattr(self, "cancel_event", None)
+        coverage = ReplyCoverage(simulations) if competitive and simulations >= 256 else None
         batch_cost = 0.
         previous_leader = None
         recent_q = deque(maxlen=16)
@@ -412,6 +414,8 @@ class MCTS:
                     break
 
             forced = exploration.batch(current_batch) if exploration else []
+            if coverage:
+                coverage.update(root.children, completed)
             pending = []
             positions = {}
             seen = set()
@@ -419,9 +423,13 @@ class MCTS:
                 for slot in range(current_batch):
                     node = root
                     sim_board = history.copy()
-                    if slot < len(forced):
-                        node = forced[slot]
+                    if root.is_expanded and root.children:
+                        node = forced[slot] if slot < len(forced) else root.best_child(self.last_puct)
                         sim_board.push(node.move)
+                        reply = coverage.select(node) if coverage else None
+                        if reply is not None:
+                            node = reply
+                            sim_board.push(node.move)
                     while node.is_expanded and node.children:
                         node = node.best_child(self.last_puct if node is root else self.c_puct)
                         sim_board.push(node.move)
@@ -481,6 +489,8 @@ class MCTS:
                 batch_cost = max(batch_cost * .8, time.monotonic() - started)
         if exploration:
             self.last_exploration = exploration.report()
+        if coverage:
+            self.last_exploration["replies"] = coverage.report(root.children)
         return completed
 
     def shortlist(self, board, simulations, count, deadline=None):
@@ -620,6 +630,7 @@ class MCTS:
                         self.last_review['q_candidate'] = alternative.move.uci()
                         if alternative.move not in candidates:
                             candidates.append(alternative.move)
+                self.last_review["worst"] = worst_replies(root.children, candidates)
                 self.last_review["root"] = {
                     c.move.uci(): (c.visit_count, round(c.q_value, 3))
                     for c in root.children if c.move in candidates}

@@ -320,11 +320,35 @@ def review(engine, board, moves, deadline, stats):
             engine._evaluate_batch([(b, key)])
         return engine._cache[key]
 
+    worst = stats.get("worst", {})
+    previous_replies = {}
+    scanned = {}
+
     def candidates(b, ply):
         if b.is_check():
             return list(b.legal_moves)
         policy, _ = prediction(b)
         ranked = sorted(policy, key=policy.get, reverse=True)
+        if ply == 1:
+            root_move = b.peek().uci()
+            # Scan the legal board even if the policy omitted a reply.
+            legal = list(b.legal_moves)
+            ranked.extend(m for m in legal if m not in policy)
+            suspect = worst.get(root_move)
+            if suspect:
+                reply = chess.Move.from_uci(suspect[0])
+                if reply in legal:
+                    ranked.remove(reply)
+                    ranked.insert(0, reply)
+            if root_move not in scanned:
+                motifs, forks = {}, {}
+                ideas = attacking_moves(b, legal, min(deadline, time.monotonic() + .002),
+                                        forks, motifs)
+                scanned[root_move] = sorted(ideas, key=ideas.get, reverse=True)[:3]
+                if scanned[root_move]:
+                    stats.setdefault("opponent_tactics", {})[root_move] = [
+                        m.uci() for m in scanned[root_move]]
+
         width = 5 if ply == 1 else 3
         ring = chess.BB_KING_ATTACKS[b.king(side)]
         pushes = set(pawn_attacks(b)) if ply == 1 else set()
@@ -341,6 +365,8 @@ def review(engine, board, moves, deadline, stats):
                         result.append(move)
                 finally:
                     b.pop()
+        if ply == 1:
+            result.extend(m for m in scanned[root_move] if m not in result)
         return result
 
     def evaluate(b):
@@ -365,11 +391,12 @@ def review(engine, board, moves, deadline, stats):
     max_depth = 7 if stats.get("backend") == "coreml" else (5 if extended else 4)
     for depth in range(2, max_depth + 1):
         scores = {}
+        replies = {}
         try:
             for move in moves:
                 work.push(move)
                 try:
-                    scores[move] = search.run(depth - 1)[0]
+                    scores[move], replies[move] = search.run(depth - 1)
                 finally:
                     work.pop()
         except TimeoutError:
@@ -378,6 +405,20 @@ def review(engine, board, moves, deadline, stats):
             break
         if time.monotonic() >= deadline:
             break
+        # Penalize only when two complete minimax passes agree with the
+        # dangerous MCTS reply. Never turn a single noisy leaf into a veto.
+        confirmed = {}
+        for move, reply in replies.items():
+            threat = worst.get(move.uci())
+            if (depth >= 3 and threat and reply and reply == previous_replies.get(move)
+                    and reply.uci() == threat[0] and abs(scores[move]) < .9
+                    and scores[move] < votes.get(move.uci(), (0, -1))[1] - .08):
+                penalty = min(.12, max(0., scores[move] - threat[1]) * .35)
+                if penalty:
+                    scores[move] -= penalty
+                    confirmed[move.uci()] = reply.uci()
+        previous_replies = replies
+        stats["confirmed_replies"] = confirmed
         # Do not penalize forcing sacrifices or override proven outcomes.
         for move in exposed:
             if depth >= 3 and move in scores and abs(scores[move]) < .9:
@@ -395,7 +436,7 @@ def review(engine, board, moves, deadline, stats):
         # A single horizon reversal is weak evidence against a clean piece win.
         # Require consecutive completed depths unless the search proves an outcome.
         refutation = best if gap >= margin else None
-        if (moves[0] not in risky and changes.get(moves[0], 0) >= 300 and changes.get(best, 0) < 100
+        if (moves[0].uci() not in confirmed and moves[0] not in risky and changes.get(moves[0], 0) >= 300 and changes.get(best, 0) < 100
                 and max(abs(scores[best]), abs(scores[moves[0]])) < 2
                 and gap < .55):
             leader = votes.get(moves[0].uci(), (0,))[0]
@@ -415,7 +456,7 @@ def review(engine, board, moves, deadline, stats):
             supported = []
             for move in moves[1:]:
                 visits, value = votes.get(move.uci(), (0, 0.))
-                if (changes.get(move, 0) >= 500 and move not in exposed and move not in risky
+                if (move.uci() not in confirmed and changes.get(move, 0) >= 500 and move not in exposed and move not in risky
                         and visits >= max(64, count * .10) and value >= q - .05
                         and abs(scores[move]) < .9 and scores[move] >= scores[choice] - .25):
                     supported.append(move)
@@ -427,7 +468,7 @@ def review(engine, board, moves, deadline, stats):
         if (choice == moves[0] and moves[0] in changes and danger < 3
                 and not board.is_check() and not board.gives_check(moves[0])
                 and not moves[0].promotion and abs(scores[moves[0]]) < .9):
-            alternatives = [m for m in moves[1:] if m in changes and m not in exposed and m not in risky
+            alternatives = [m for m in moves[1:] if m in changes and m not in exposed and m not in risky and m.uci() not in confirmed
                             and changes[m] >= changes[moves[0]] + 100
                             and changes[m] >= 0 and abs(scores[m]) < .9
                             and scores[m] >= scores[moves[0]] - .025
@@ -442,7 +483,7 @@ def review(engine, board, moves, deadline, stats):
         attack = None
         if (attacks and choice == moves[0] and danger < 3 and not board.is_check()
                 and changes.get(choice, 0) <= 0 and abs(scores[choice]) < .90):
-            options = [m for m in moves[1:] if m not in risky and m not in exposed
+            options = [m for m in moves[1:] if m not in risky and m not in exposed and m.uci() not in confirmed
                        and attacks.get(m.uci(), 0) > max(1, attacks.get(choice.uci(), 0))
                        and changes.get(m, -10000) >= 0 and abs(scores[m]) < .9
                        and scores[m] >= scores[choice] - (
