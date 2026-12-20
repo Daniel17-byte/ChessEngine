@@ -261,6 +261,7 @@ def isolated_bot(source):
     bot = copy.copy(source)
     bot.mcts = copy.copy(source.mcts)
     bot.mcts.reset_tree()
+    bot.mcts.retain_root = False
     bot.mcts._cache = {}
     bot._recent_predictions = {}
     bot.last_search = {}
@@ -320,6 +321,9 @@ class Ponder:
                     continue
                 stop = now + (self.until - now) * shares[index] / sum(shares[index:])
                 bot = isolated_bot(predictor)
+                # Keep the whole vote until we know whether the server reply
+                # matches and the live search needs more simulations.
+                bot.mcts.retain_root = self.runner.strategy == 'mcts'
                 bot.cancel_event = bot.mcts.cancel_event = self.cancel
                 try:
                     move = choose_move(bot, board, self.runner.strategy, self.simulations,
@@ -336,6 +340,10 @@ class Ponder:
                     complete = bot.mcts.last_locked or bot.mcts.last_simulations >= self.simulations
                 else:
                     complete = bot.last_depth >= self.depth
+                if complete and bot.mcts.retain_root and bot.mcts._root is not None:
+                    bot.mcts.advance(move)
+                    bot.mcts._expected = board.copy()
+                    bot.mcts._expected.push(move)
                 result = (move, complete, bot)
                 with self.lock:
                     self.results[reply] = (board, result)
@@ -357,16 +365,29 @@ class Ponder:
         if not entry:
             return None
         predicted, (move, complete, bot) = entry
-        if predicted.move_stack != board.move_stack or predicted.fen() != board.fen():
+        if (predicted.move_stack != board.move_stack or predicted.fen() != board.fen()
+                or predicted.root().fen() != board.root().fen()):
             return None
         if move not in board.legal_moves:
             return None
         live = self.live
         live._recent_predictions = bot._recent_predictions
         if self.runner.strategy != 'model':
-            # Import only immutable inference results, never a speculative subtree.
+            # Cached predictions remain useful even without a transferable tree.
             for key, value in bot.mcts._cache.items():
                 live.mcts._store(key, value)
+        if (self.runner.strategy == 'mcts' and not complete and live.mcts.reuse_tree
+                and bot.mcts._root is not None and bot.mcts._expected is None
+                and bot.mcts._root_key == live.mcts._position_key(board)):
+            # The published worker is finished. Transfer ownership only if
+            # this line has more visits than the live reply subtree.
+            prior = live.mcts._root
+            if prior is not None and live.mcts._expected is not None:
+                prior = next((c for c in prior.children if c.move == board.peek()), None)
+            if prior is None or prior.visit_count < bot.mcts._root.visit_count:
+                live.mcts.reset_tree()
+                live.mcts._root, live.mcts._root_key = bot.mcts._root, bot.mcts._root_key
+                bot.mcts.reset_tree()
         if cache_only:
             return None
         if self.runner.strategy == 'hybrid' and not (bot.last_book_move or bot.last_mate):

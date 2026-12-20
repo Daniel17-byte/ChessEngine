@@ -3,26 +3,56 @@ from collections import deque
 
 
 class ReplyCoverage:
-    def __init__(self, budget):
+    def __init__(self, budget, board=None):
+        self.board = board
         self.target = min(3, max(1, budget // 4000))
         self.remaining = budget // 20
+        self.limit = self.remaining
+        self.allowance = self.limit
+        self.focus_order = []
         self.queues = {}
         self.focus = set()
         self.refresh = 0
 
     def update(self, children, completed):
         if self.remaining and completed >= self.refresh:
-            self.focus = set(sorted(children, key=lambda c: (c.visit_count, c.prior),
-                                    reverse=True)[:5])
-            self.refresh = completed + 128
+            self.focus_order = sorted(children, key=lambda c: (c.visit_count, c.prior), reverse=True)[:5]
+            self.focus = set(self.focus_order)
+            self.refresh = completed + 64
+            if self.board is not None:
+                # The requested cap may be much larger than the timed search.
+                # Reserve most visits for PUCT even on an interrupted round.
+                self.allowance = min(self.limit, 32 + completed // 3) - (self.limit - self.remaining)
+
+    def supplement(self, forced, batch_size):
+        """Reserve up to one eighth of a batch for underexplored contenders."""
+        slots = min(batch_size // 8, batch_size - len(forced), self.allowance)
+        if slots <= 0:
+            return
+        for parent in self.focus_order:
+            if parent in forced or not parent.children:
+                continue
+            if parent.visit_count < len(parent.children) + 1:
+                forced.append(parent)
+                slots -= 1
+                if not slots:
+                    break
 
     def select(self, parent):
-        # Only redirect a simulation already allocated to this root move.
-        # This leaves the visit vote between our moves intact.
-        if not self.remaining or parent not in self.focus or not parent.children:
+        if not self.remaining or self.allowance <= 0 or parent not in self.focus or not parent.children:
             return None
         if parent not in self.queues:
-            self.queues[parent] = deque(sorted(parent.children, key=lambda c: -c.prior))
+            if self.board is not None:
+                work = self.board.copy(stack=False)
+                work.push(parent.move)
+                def priority(child):
+                    move = child.move
+                    forcing = move.promotion or work.is_capture(move) or work.gives_check(move)
+                    return (child.visit_count, -child.prior - (.08 if forcing else 0))
+            else:
+                def priority(child):
+                    return -child.prior
+            self.queues[parent] = deque(sorted(parent.children, key=priority))
         queue = self.queues[parent]
         for _ in range(len(queue)):
             reply = queue.popleft()
@@ -32,6 +62,7 @@ class ReplyCoverage:
             if reply.virtual_loss:
                 continue
             self.remaining -= 1
+            self.allowance -= 1
             return reply
         return None
 

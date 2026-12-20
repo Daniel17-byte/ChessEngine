@@ -27,6 +27,8 @@ def metrics(rows):
     if rows[0].get('ponderMs') is not None:
         result.update(topOne=sum(r['predicted'] for r in rows),
                       prepared=sum(r['prepared'] for r in rows), instant=sum(r['instant'] for r in rows),
+                      resumed=sum(r.get('treeVisits', 0) > 0 for r in rows),
+                      treeVisits=sum(r.get('treeVisits', 0) for r in rows),
                       reused=sum(r['reused'] for r in rows), ponderMs=round(mean(r['ponderMs'] for r in rows)))
     if not any('rootTotal' in r for r in rows):
         return result

@@ -225,6 +225,59 @@ def queen_guard(board, chosen, alternatives, deadline):
     return chosen, False
 
 
+def guard_checking_line(board, chosen, alternatives, deadline, cancel=None):
+    """Veto a proven checking mate only after screening a replacement."""
+    from search.mate_search import forcing_mate
+    now = time.monotonic()
+    stop = min(deadline - .003, now + .060)
+    work = board.copy()
+
+    def screen(move, limit):
+        work.push(move)
+        try:
+            if work.is_checkmate():
+                return 'win'
+            if work.is_game_over() or work.is_repetition(3) or work.is_fifty_moves():
+                return 'draw'
+            threat = forcing_mate(work, 7, limit, cancel)
+            if time.monotonic() >= limit or (cancel is not None and cancel.is_set()):
+                return 'unknown'
+            return threat[0] if threat else 'play'
+        finally:
+            work.pop()
+
+    if stop - now < .004:
+        return chosen
+    attack = screen(chosen, now + (stop - now) * .50)
+    if not isinstance(attack, chess.Move):
+        return chosen
+
+    # Search direct defenses before another branch with the same mating net.
+    def defense_priority(move):
+        work.push(move)
+        try:
+            if not work.is_legal(attack):
+                return 2
+            if work.attacks_mask(move.to_square) & chess.BB_SQUARES[attack.to_square]:
+                return 1
+            return 0
+        finally:
+            work.pop()
+
+    fallback = chosen
+    for move in sorted(alternatives(), key=defense_priority, reverse=True):
+        if time.monotonic() >= stop or (cancel is not None and cancel.is_set()):
+            break
+        if move == chosen:
+            continue
+        result = screen(move, stop)
+        if result in ('win', 'play'):
+            return move
+        if result == 'draw':
+            fallback = move
+    return fallback
+
+
 def tactical_choice(board, chosen, alternatives, deadline=None, *, rejected=()):
     def ranked():
         return (m for m in alternatives() if m not in rejected)

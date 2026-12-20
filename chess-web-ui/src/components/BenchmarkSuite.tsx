@@ -107,7 +107,8 @@ function Result({run,previous}:{run:SuiteRun; previous?:SuiteRun}) {
         <div className={s.labGrid}>{cards.map(([key,title,unit,higher])=><div key={key} className={s.labMetric}>{title}
             <strong>{m[key]}{unit}</strong>{delta(m[key],p?.[key],higher,key==="best"?" pp":unit)}</div>)}</div>
         {m.prepared!=null && <p>Top prediction {m.topOne}/{m.done} · prepared {m.prepared}/{m.done} · instant replies {m.instant}
-            · {m.reused} cached evaluations · {m.ponderMs} ms mean pondering time</p>}
+            · {m.reused} cached evaluations
+            {m.treeVisits != null && <> · {m.resumed} resumed trees ({m.treeVisits} visits)</>} · {m.ponderMs} ms mean pondering time</p>}
         {m.reviewed!=null && <p>{m.reviewed}/{m.done} tactical reviews · mean depth {m.reviewDepth??"—"} · {m.overrides} changed decisions
             · {m.overrideBest} changed to best · {m.overrideLost} changed away from best · {m.threatCases} confirmed threats
             · {m.tableCases} tablebase hits by position · {m.earlyStops} early stops</p>}

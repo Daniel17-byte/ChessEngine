@@ -283,3 +283,33 @@ def test_short_review_narrows_early_without_losing_supported_capture():
         review(neutral(), b, moves, time.monotonic()+.45, stats)
     assert stats['widths'] == [12, 10, 3, 3]
     assert capture.uci() in stats['scores']
+
+
+def test_initiative_does_not_displace_advanced_passed_pawn():
+    from search.mcts_defense import advanced_passer, tactical_pool
+    board = chess.Board('8/8/5k1p/6pP/1R4P1/1p2KP2/8/1r6 b - - 0 43')
+    pawn, check = (board.parse_uci(m) for m in ('b3b2', 'b1e1'))
+    assert advanced_passer(board, pawn)
+    ranked = [m for m in board.legal_moves if m != pawn] + [pawn]
+    assert pawn in tactical_pool(board, ranked, time.monotonic()+1, {})
+    with patch('search.mcts_defense.Search.run', return_value=(0., None)):
+        assert review(neutral(), board, [pawn, check], time.monotonic()+1,
+                      {'attacks': {check.uci(): 3}}) == pawn
+
+
+def test_shallow_review_needs_support_against_strong_vote():
+    board = chess.Board()
+    first, second = [board.parse_san(m) for m in ('e4', 'd4')]
+    stats = {'root': {'e2e4': (120, .5), 'd2d4': (10, .1)}}
+    with patch('search.mcts_defense.Search.run',
+               side_effect=[(0.,None),(.52,None),TimeoutError]):
+        assert review(neutral(), board, [first, second], time.monotonic()+1, stats) == first
+
+
+def test_short_review_narrows_after_first_complete_pass():
+    board = chess.Board()
+    moves = list(board.legal_moves)[:8]
+    stats = {}
+    with patch('search.mcts_defense.Search.run', return_value=(0., None)):
+        review(neutral(), board, moves, time.monotonic()+.2, stats)
+    assert stats['widths'][:2] == [8, 5]

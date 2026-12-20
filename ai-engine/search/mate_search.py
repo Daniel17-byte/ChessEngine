@@ -81,10 +81,10 @@ def forcing_mate(board, plies, deadline, cancel=None):
         if (not left or work.is_insufficient_material() or work.is_fifty_moves()
                 or work.is_repetition(3)):
             return None
+        if attacking and left == 1:
+            return 1 if forced_mate(work, 1) else None
         moves = list(work.legal_moves)
         if attacking:
-            if left == 1:
-                return 1 if forced_mate(work, 1) else None
             moves = [m for m in moves if work.gives_check(m)]
         longest = None
         for move in moves:

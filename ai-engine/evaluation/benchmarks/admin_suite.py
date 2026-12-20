@@ -154,6 +154,8 @@ def evaluate(bot, engine, config, case):
     else:
         move = choose_move(bot, board, mode, sims, deadline=start+maximum, depth=depth,
                            soft_deadline=start+normal if normal else None, extend=depth > config['depth'])
+    if ponder_data and mode == 'mcts':
+        ponder_data['treeVisits'] = bot.mcts.last_reused if ready is None else 0
     elapsed = round(1000*(time.monotonic()-start), 2)
     if move not in board.legal_moves:
         raise ValueError('Illegal benchmark move')

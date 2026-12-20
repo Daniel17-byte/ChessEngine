@@ -176,6 +176,25 @@ def adaptive_width(board, motifs, *, clock_ms=None, post_book=False):
     return 8, "quiet"
 
 
+def advanced_passer(board, move):
+    """Pawn reaching the sixth or seventh rank with no opposing pawn ahead."""
+    if board.piece_type_at(move.from_square) != chess.PAWN or move.promotion:
+        return False
+    square = move.to_square
+    rank = chess.square_rank(square if board.turn else chess.square_mirror(square))
+    if rank < 5:
+        return False
+    lane = chess.BB_SQUARES[square]
+    lane |= chess.shift_left(lane) | chess.shift_right(lane)
+    shift = chess.shift_up if board.turn else chess.shift_down
+    enemies = board.pawns & board.occupied_co[not board.turn]
+    while lane:
+        lane = shift(lane)
+        if lane & enemies:
+            return False
+    return True
+
+
 def tactical_pool(board, ranked, deadline, stats, *, clock_ms=None, post_book=False):
     """Reserve places for profitable exchanges and escapes from material threats."""
     own = winning_captures(board, deadline)
@@ -199,6 +218,8 @@ def tactical_pool(board, ranked, deadline, stats, *, clock_ms=None, post_book=Fa
     # Never discard a profitable exchange, verified fork or direct mate threat.
     mandatory = list(dict.fromkeys([ranked[0], *sorted(own, key=own.get, reverse=True),
                     *(m for m in attacks if m.uci() in forks or attacks[m] == 5)]))
+    passers = [m for m in ranked if advanced_passer(board, m)]
+    mandatory.extend(m for m in passers if m not in mandatory)
     priority = sorted(attacks, key=attacks.get, reverse=True)[:2]
     rescues = [m for m in ranked if m.from_square in targets or m.promotion][:2]
     lead = min(5, max(2, width // 2))
@@ -308,6 +329,7 @@ def review(engine, board, moves, deadline, stats):
     votes = stats.get("root", {})
     prior_refutation = None
     initial_balance = balance(board)
+    preserve_passer = advanced_passer(board, moves[0])
 
     base_cache = getattr(engine, "_review_base", {})
 
@@ -437,7 +459,14 @@ def review(engine, board, moves, deadline, stats):
         margin = .40 if depth == 2 else (.16 if danger >= 3 else .22)
         # Two plies miss the follow-up to a quiet threat. Keep the MCTS vote
         # until a deeper iteration confirms it, except for mate/tablebase scores.
-        if depth == 2 and stats.get("backend") == "coreml" and max(abs(scores[best]), abs(scores[moves[0]])) < 2:
+        leader_visits, leader_q = votes.get(moves[0].uci(), (0, 0.))
+        rival_visits, rival_q = votes.get(best.uci(), (0, 0.))
+        unsupported = (leader_visits >= max(32, 4 * rival_visits)
+                       and leader_q > rival_q + .05 and moves[0] not in risky
+                       and changes.get(moves[0], 0) >= 0 and changes.get(best, 0) <= 0)
+        forcing_leader = board.gives_check(moves[0]) and board.is_capture(moves[0])
+        if (depth == 2 and (stats.get("backend") == "coreml" or unsupported or forcing_leader)
+                and max(abs(scores[best]), abs(scores[moves[0]])) < 2):
             margin = float("inf")
         if depth >= 3 and board.is_capture(moves[0]) and danger >= 2:
             margin = .16
@@ -489,7 +518,7 @@ def review(engine, board, moves, deadline, stats):
         # Prefer sustained initiative in a close comparison. A check alone
         # never overrides a material win, a forced result or a defensive move.
         attack = None
-        if (attacks and choice == moves[0] and danger < 3 and not board.is_check()
+        if (attacks and not preserve_passer and choice == moves[0] and danger < 3 and not board.is_check()
                 and changes.get(choice, 0) <= 0 and abs(scores[choice]) < .90):
             options = [m for m in moves[1:] if m not in risky and m not in exposed and m.uci() not in confirmed
                        and attacks.get(m.uci(), 0) > max(1, attacks.get(choice.uci(), 0))
@@ -497,7 +526,8 @@ def review(engine, board, moves, deadline, stats):
                        and scores[m] >= scores[choice] - (
                            .10 if stats.get("forks", {}).get(m.uci(), 0) >= 300 else .025)]
             attack = max(options, key=lambda m: scores[m] + .01 * attacks[m.uci()], default=None)
-            if depth >= 3 and attack and attack == prior_attack:
+            if (depth >= 3 and attack and attack == prior_attack
+                    and (not leader_visits or votes.get(attack.uci(), (0, -2.))[1] >= leader_q - .05)):
                 choice = attack
         prior_attack = attack
         stats["pawn_override"] = safe is not None and choice == safe
@@ -511,6 +541,10 @@ def review(engine, board, moves, deadline, stats):
         # Narrow only after a complete comparison. Preserve the original
         # vote, a pending tactical confirmation and the strongest challenger.
         limit = {2: 10, 3: 6, 4: 3}.get(depth, 2)
+        # Under a short clock, finish a third ply on the leading lines
+        # rather than discarding an unfinished comparison of ten moves.
+        if depth == 2 and extended and deadline - time.monotonic() < .25:
+            limit = 5
         if depth == 3 and (len(moves) <= 5 or deadline - time.monotonic() < .55):
             limit = 3
         if len(moves) > limit:

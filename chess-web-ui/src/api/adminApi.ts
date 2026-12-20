@@ -263,7 +263,7 @@ export async function changeModel(action: "promote" | "rollback", run_id?: strin
 
 export type SuiteConfig = {suite: string; mode: string; model: string; depth: number; judge: number; milliseconds: number; simulations: number};
 export type SuiteMetrics = {
-    topOne?:number; prepared?:number; instant?:number; reused?:number; ponderMs?:number;
+    topOne?:number; prepared?:number; instant?:number; reused?:number; resumed?:number; treeVisits?:number; ponderMs?:number;
     nearBest?:number; severe?:number; allowedMate?:number; lostWins?:number; missedCaptures?:number; medianLoss?:number;
     rootCoverage?:number; repliesCoverage?:number; reviewed?:number; reviewDepth?:number; simsPerSecond?:number;
     overrides?:number; overrideBest?:number; overrideLost?:number; threatCases?:number; tableCases?:number; earlyStops?:number;

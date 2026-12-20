@@ -62,3 +62,23 @@ def test_non_policy_reply_added_from_board():
     with patch('search.mcts_defense.Search.run', probe):
         review(bot, b, [m], time.monotonic()+1, {})
     assert not b.move_stack
+
+
+def test_timed_coverage_prioritizes_unseen_forcing_replies():
+    board = chess.Board()
+    m = MCTS(Mock(), 'cpu', {}, [], None)
+    board.push_san("e4")
+    move = board.parse_san("d5")
+    m._store(m._position_key(board), ({move: 1.}, 0.))
+    parent = m._acquire_root(board).children[0]
+    child = board.copy()
+    child.push(move)
+    capture = child.parse_san("exd5")
+    m._expand_from_cached(parent, {child.parse_san("a3"): .05, capture: .001})
+    coverage = ReplyCoverage(12000, board)
+    coverage.update([parent], 0)
+    forced = []
+    coverage.supplement(forced, 16)
+    assert forced == [parent]
+    assert coverage.select(parent).move == capture
+    assert board.ply() == 1

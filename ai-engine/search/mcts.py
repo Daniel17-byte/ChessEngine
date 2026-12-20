@@ -17,7 +17,7 @@ from search.policy_recovery import emergency_move
 from search.opponent import ReplyCoverage, worst_replies
 from search.root_exploration import RootExploration
 from search.mcts_defense import pressure, review, tactical_pool
-from search.repetition import tactical_choice, verify_finish
+from search.repetition import guard_checking_line, tactical_choice, verify_finish
 from search.endgames import root_solution, table_value
 from search.native_search import adaptive as kernels, search as native
 
@@ -155,6 +155,7 @@ class MCTS:
         self.cache_misses = 0
 
         self.reuse_tree = reuse_tree
+        self.retain_root = False
         self._root = None
         self._root_key = None
         self._expected = None
@@ -359,7 +360,7 @@ class MCTS:
         exploration = (RootExploration(root.children, simulations, board)
                        if competitive and len(root.children) >= 2 and simulations > 0 else None)
         cancel = getattr(self, "cancel_event", None)
-        coverage = ReplyCoverage(simulations) if competitive and simulations >= 256 else None
+        coverage = ReplyCoverage(simulations, board) if competitive and simulations >= 256 else None
         batch_cost = 0.
         previous_leader = None
         recent_q = deque(maxlen=16)
@@ -417,6 +418,7 @@ class MCTS:
             forced = exploration.batch(current_batch) if exploration else []
             if coverage:
                 coverage.update(root.children, completed)
+                coverage.supplement(forced, current_batch)
             pending = []
             positions = {}
             seen = set()
@@ -648,6 +650,10 @@ class MCTS:
                 best = tactical_choice(board, best, ranked_moves, deadline,
                                       rejected={c.move for c in root.children if c.visit_count and c.q_value < 0})
 
+                if deadline is not None and pressure(board, board.turn) >= 3:
+                    best = guard_checking_line(board, best, ranked_moves, deadline,
+                                               getattr(self, "cancel_event", None))
+
             if self.last_exploration:
                 self.last_review["exploration"] = self.last_exploration
             if self.last_review:
@@ -658,7 +664,7 @@ class MCTS:
                     self.last_review.setdefault("reason", "visits")
 
         # Pregătește automat sub-arborele pentru mutarea jucată
-        if self.reuse_tree:
+        if self.reuse_tree and not self.retain_root:
             self.advance(best)
             if self.draw_on_threefold and not add_noise:
                 self._expected = board.copy()

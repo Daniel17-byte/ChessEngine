@@ -98,3 +98,27 @@ def test_partial_line_only_warms_cache(monkeypatch):
     task.run()
     assert task.consume(task.board.copy(), 2, 5000) is None
     assert bot.mcts._cache
+
+
+def test_incomplete_ponder_resumes_exact_tree_without_playing(monkeypatch):
+    monkeypatch.setenv("CHESS_INFERENCE_DEVICE", "cpu")
+    bot = ChessAI(default_strategy="mcts", shared_inference=True)
+    bot.opening_config = ('off', 8)
+    task = Ponder(Runner(Mock(), bot, 'test'), chess.Board(), 4, 2, 12000)
+
+    def simulate(worker, board, strategy, simulations, **kwargs):
+        worker.last_book_move = None
+        move = worker.mcts.search(board, simulations=16, add_noise=False, mate_depth=1)
+        worker.mcts.last_locked = False
+        return move
+
+    with patch('integrations.lichess.lichess_bot.choose_move', simulate):
+        task.run()
+    root = task.result[2].mcts._root
+    assert root.visit_count == 16
+    assert task.consume(task.board.copy(), 2, 12000) is None
+    assert bot.mcts._root is root and task.result[2].mcts._root is None
+    assert not bot.mcts.retain_root
+    move = bot.mcts.search(task.board, simulations=8, add_noise=False, mate_depth=1)
+    assert bot.mcts.last_reused == 16 and move in task.board.legal_moves
+    assert bot.mcts._expected.peek() == move
