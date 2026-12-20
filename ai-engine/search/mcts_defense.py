@@ -3,9 +3,11 @@ import time
 
 import chess
 
-from fastgame.tactics import balance, quiet, see
+from fastgame.tactics import balance, gain, quiet, see
 from search.alpha_beta import Search
+from search.attack_patterns import patterns, prove_attack, snapshot
 from search.native_search import adaptive
+from search.mate_search import forced_mate
 from search.structure import positional
 from search.mobility import defenses, inactivity, pawn_attacks, trap_threats, trapped
 from search.endgames import table_value
@@ -45,6 +47,115 @@ def winning_captures(board, deadline):
     return result
 
 
+def battery(board, move):
+    """A heavy piece joins a supported invasion on the defender's back rank."""
+    side = board.turn
+    rank = chess.BB_RANK_1 if not side else chess.BB_RANK_8
+    heavy = board.rooks | board.queens
+    return bool(chess.BB_SQUARES[move.from_square] & heavy
+                and chess.BB_SQUARES[move.to_square] & rank
+                and board.attackers_mask(side, move.to_square) & heavy
+                & ~chess.BB_SQUARES[move.from_square])
+
+
+def counterplay(board, move, deadline):
+    """A profitable exchange is not a safe tie-breaker under forcing counterplay."""
+    side = board.turn
+    board.push(move)
+    try:
+        if board.is_game_over() or board.is_repetition(3):
+            return "terminal"
+        if pressure(board, side) >= 3:
+            return "king_pressure"
+        for reply in board.legal_moves:
+            if time.monotonic() >= deadline:
+                return "incomplete"
+            if battery(board, reply):
+                return reply.uci()
+            if board.gives_check(reply):
+                board.push(reply)
+                try:
+                    if board.legal_moves.count() <= 2 or pressure(board, side) >= 3:
+                        return reply.uci()
+                finally:
+                    board.pop()
+        return None
+    finally:
+        board.pop()
+
+
+def fork_gain(board, square, targets, deadline):
+    """After a fork, bound the gain over every legal defense, including checks."""
+    mask = chess.BB_SQUARES[square]
+    worst = float("inf")
+    for reply in list(board.legal_moves):
+        if time.monotonic() >= deadline:
+            raise TimeoutError
+        cost = gain(board, reply)
+        board.push(reply)
+        try:
+            if not (board.occupied_co[board.turn] & mask) or board.is_game_over():
+                return 0
+            remaining = targets & ~chess.BB_SQUARES[reply.from_square]
+            captures = list(board.generate_legal_captures(from_mask=mask, to_mask=remaining))
+            best = max((see(board, m, deadline) for m in captures), default=0)
+            worst = min(worst, best - cost)
+            if worst <= 0:
+                return 0
+        finally:
+            board.pop()
+    return 0 if worst == float("inf") else worst
+
+
+def attacking_moves(board, ranked, deadline, forks, motifs):
+    """Order forcing ideas, including quiet mate threats, independently of prior."""
+    enemy = not board.turn
+    ring = chess.BB_KING_ATTACKS[board.king(enemy)]
+    result = {}
+    before = snapshot(board)
+    for move in ranked:
+        if time.monotonic() >= deadline:
+            break
+        captured = board.piece_type_at(move.to_square)
+        board.push(move)
+        try:
+            labels = patterns(board, move, before, captured)
+            if labels:
+                motifs[move.uci()] = labels
+                result[move] = 4 if "king_sacrifice" in labels else 3
+            attacks = board.attacks_mask(move.to_square)
+            targets = attacks & board.occupied_co[enemy] & ~board.pawns
+            if targets.bit_count() >= 2:
+                try:
+                    net = fork_gain(board, move.to_square, targets, deadline)
+                except TimeoutError:
+                    break
+                if net > 0:
+                    forks[move.uci()] = net
+                    result[move] = 6
+                    continue
+            if board.is_check():
+                if (attacks & chess.BB_SQUARES[board.king(enemy)]
+                        and board.is_attacked_by(enemy, move.to_square)
+                        and board.piece_type_at(move.to_square) in (chess.QUEEN, chess.ROOK)
+                        and board.legal_moves.count() <= 2):
+                    motifs.setdefault(move.uci(), []).append("king_sacrifice")
+                    result[move] = 5
+                    continue
+                result[move] = 4 if board.legal_moves.count() <= 2 else max(2, result.get(move, 0))
+
+            elif attacks & ring:
+                board.push(chess.Move.null())
+                try:
+                    if forced_mate(board, 1, deadline):
+                        result[move] = 5
+                finally:
+                    board.pop()
+        finally:
+            board.pop()
+    return result
+
+
 def tactical_pool(board, ranked, deadline, stats):
     """Reserve places for profitable exchanges and escapes from material threats."""
     own = winning_captures(board, deadline)
@@ -55,9 +166,21 @@ def tactical_pool(board, ranked, deadline, stats):
         threats = winning_captures(other, deadline)
     stats['captures'] = {m.uci(): v for m, v in own.items()}
     stats['threats'] = {m.uci(): v for m, v in threats.items()}
+    forks = {}
+    motifs = {}
+    attacks = attacking_moves(board, ranked, deadline, forks, motifs)
+    stats["motifs"] = motifs
+    stats["forks"] = forks
+    stats["attacks"] = {m.uci(): v for m, v in attacks.items()}
     targets = {m.to_square for m in threats}
-    width = 12 if board.is_check() or len(targets) > 1 else (8 if own or targets else 5)
+    width = 12 if board.is_check() or len(targets) > 1 else (8 if own or targets or attacks else 5)
     extras = sorted(own, key=own.get, reverse=True)
+    extras.extend(m for m in attacks if m.uci() in forks)
+    extras.extend(m for m in attacks if attacks[m] == 5)
+    extras.extend(sorted(attacks, key=attacks.get, reverse=True)[:2])
+    if motifs:
+        extras.extend(sorted((m for m in attacks if m.uci() in motifs),
+                             key=attacks.get, reverse=True)[:2])
     for move in ranked:
         if len(set(ranked[:5] + extras)) >= width:
             break
@@ -83,7 +206,10 @@ def pawn_options(board, moves, deadline):
             if board.is_game_over() or board.is_repetition(3) or board.is_fifty_moves():
                 continue
             depth = 5 if capture else 3
-            delta = -quiet(board, depth=depth, deadline=deadline) - start
+            try:
+                delta = -quiet(board, depth=depth, deadline=deadline) - start
+            except TimeoutError:
+                break
             if abs(delta) < 2000:
                 changes[move] = delta
         finally:
@@ -102,6 +228,21 @@ def review(engine, board, moves, deadline, stats):
     extended = len(moves) > 3
     changes = {}
     now = time.monotonic()
+    motifs = stats.get("motifs", {})
+    forcing = [m for m in moves if ("king_sacrifice" in motifs.get(m.uci(), ())
+               or (board.gives_check(m) and (m.uci() in motifs or board.is_capture(m)
+                   or board.is_attacked_by(not side, m.to_square)))
+               or stats.get("attacks", {}).get(m.uci()) == 5)]
+    if forcing and deadline - now >= .05:
+        stop = now + min(.03, (deadline - now) * .08)
+        for plies in (5, 7, 9):
+            for move in forcing:
+                if time.monotonic() >= stop:
+                    break
+                if prove_attack(work, move, plies, stop, cancel):
+                    stats.update(reason="forced_mate", choice=move.uci(), mate_within=(plies+1)//2)
+                    return move
+    now = time.monotonic()
     if deadline - now >= .05:
         try:
             moves, changes = pawn_options(work, moves, min(deadline, now + .025))
@@ -109,6 +250,14 @@ def review(engine, board, moves, deadline, stats):
             pass
     stats["pawn_candidates"] = len(moves) - stats["top_n"]
     stats["material"] = {m.uci(): v for m, v in changes.items()}
+    risky = {}
+    guard_stop = min(deadline, time.monotonic() + .008)
+    for move in moves:
+        if changes.get(move, 0) > 0 and board.is_capture(move):
+            threat = counterplay(work, move, guard_stop)
+            if threat:
+                risky[move] = threat
+    stats["counterplay"] = {m.uci(): reason for m, reason in risky.items()}
     exposed = set()
     if deadline - time.monotonic() > .025:
         try:
@@ -136,6 +285,8 @@ def review(engine, board, moves, deadline, stats):
                     work.pop()
         except TimeoutError:
             return choice
+    prior_attack = None
+    attacks = stats.get("attacks", {})
     prior_safe = None
     votes = stats.get("root", {})
     prior_refutation = None
@@ -164,7 +315,7 @@ def review(engine, board, moves, deadline, stats):
         result = ranked[:width]
         for move in ranked[width:]:
             if (move in pushes or move.promotion or b.gives_check(move)
-                    or (ply == 1 and knight_fork(b, move))
+                    or (ply == 1 and (knight_fork(b, move) or battery(b, move)))
                     or (b.is_capture(move) and see(b, move, deadline) >= 100)):
                 result.append(move)
             elif ply == 1 and danger >= 3:
@@ -228,7 +379,7 @@ def review(engine, board, moves, deadline, stats):
         # A single horizon reversal is weak evidence against a clean piece win.
         # Require consecutive completed depths unless the search proves an outcome.
         refutation = best if gap >= margin else None
-        if (changes.get(moves[0], 0) >= 300 and changes.get(best, 0) < 100
+        if (moves[0] not in risky and changes.get(moves[0], 0) >= 300 and changes.get(best, 0) < 100
                 and max(abs(scores[best]), abs(scores[moves[0]])) < 2
                 and gap < .55):
             leader = votes.get(moves[0].uci(), (0,))[0]
@@ -248,7 +399,7 @@ def review(engine, board, moves, deadline, stats):
             supported = []
             for move in moves[1:]:
                 visits, value = votes.get(move.uci(), (0, 0.))
-                if (changes.get(move, 0) >= 500 and move not in exposed
+                if (changes.get(move, 0) >= 500 and move not in exposed and move not in risky
                         and visits >= max(64, count * .10) and value >= q - .05
                         and abs(scores[move]) < .9 and scores[move] >= scores[choice] - .25):
                     supported.append(move)
@@ -260,7 +411,7 @@ def review(engine, board, moves, deadline, stats):
         if (choice == moves[0] and moves[0] in changes and danger < 3
                 and not board.is_check() and not board.gives_check(moves[0])
                 and not moves[0].promotion and abs(scores[moves[0]]) < .9):
-            alternatives = [m for m in moves[1:] if m in changes and m not in exposed
+            alternatives = [m for m in moves[1:] if m in changes and m not in exposed and m not in risky
                             and changes[m] >= changes[moves[0]] + 100
                             and changes[m] >= 0 and abs(scores[m]) < .9
                             and scores[m] >= scores[moves[0]] - .025
@@ -270,15 +421,32 @@ def review(engine, board, moves, deadline, stats):
             if safe is not None and safe == prior_safe:
                 choice = safe
         prior_safe = safe
+        # Prefer sustained initiative in a close comparison. A check alone
+        # never overrides a material win, a forced result or a defensive move.
+        attack = None
+        if (attacks and choice == moves[0] and danger < 3 and not board.is_check()
+                and changes.get(choice, 0) <= 0 and abs(scores[choice]) < .90):
+            options = [m for m in moves[1:] if m not in risky and m not in exposed
+                       and attacks.get(m.uci(), 0) > max(1, attacks.get(choice.uci(), 0))
+                       and changes.get(m, -10000) >= 0 and abs(scores[m]) < .9
+                       and scores[m] >= scores[choice] - (
+                           .10 if stats.get("forks", {}).get(m.uci(), 0) >= 300 else .025)]
+            attack = max(options, key=lambda m: scores[m] + .01 * attacks[m.uci()], default=None)
+            if depth >= 3 and attack and attack == prior_attack:
+                choice = attack
+        prior_attack = attack
         stats["pawn_override"] = safe is not None and choice == safe
         stats["scores"] = {m.uci(): round(v, 3) for m, v in scores.items()}
         stats["reason"] = ("visits" if choice == moves[0] else
                            "material" if stats["pawn_override"] or choice != best else "search")
+        if choice == attack:
+            stats["reason"] = "initiative"
         stats.update(depth=depth, gap=round(gap, 3), choice=choice.uci())
         if depth == 3 and len(moves) > 3:
             # Keep the original vote and the two strongest verified alternatives.
             ranked = sorted(moves[1:], key=scores.get, reverse=True)
-            if safe is not None:
-                ranked = [safe] + [m for m in ranked if m != safe]
+            keep = safe or attack
+            if keep is not None:
+                ranked = [keep] + [m for m in ranked if m != keep]
             moves = [moves[0], *ranked[:2]]
     return choice

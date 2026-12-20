@@ -216,3 +216,29 @@ def test_supported_rook_capture_requires_close_tree_values(q, take):
         return (-.19 if search.board.peek() == moves[1] else 0.), None
     with patch('search.mcts_defense.Search.run', score):
         assert review(neutral(), b, moves, time.monotonic()+2, stats) == moves[int(take)]
+
+
+@pytest.mark.parametrize('fen,san,net', [
+    ('r3k3/5ppp/8/1N6/8/8/5PPP/6K1 w - - 0 1', 'Nc7+', 500),
+    ('r2qk3/5ppp/8/1N6/8/8/5PPP/6K1 w - - 0 1', 'Nc7+', 0),
+    ('6k1/5ppp/8/2n1n3/8/3P4/5PPP/7K w - - 0 1', 'd4', 220),
+    ('6k1/5ppp/8/2q1r3/8/3P4/5PPP/6K1 w - - 0 1', 'd4', 0),
+])
+def test_forks_verify_defenses_even_outside_top_five(fen, san, net):
+    from search.mcts_defense import tactical_pool
+    b = chess.Board(fen)
+    move = b.parse_san(san)
+    ranked = [m for m in b.legal_moves if m != move] + [move]
+    stats = {}
+    pool = tactical_pool(b, ranked, time.monotonic()+1, stats)
+    assert stats['forks'].get(move.uci(), 0) == net
+    if net:
+        assert move in pool
+    assert b.fen() == fen and not b.move_stack
+
+
+def test_rook_sacrifice_opens_attack_7thrmyxk():
+    from search.mcts_defense import counterplay
+    b = chess.Board('r4k2/pp1bpp2/3p2p1/5N1R/4P3/2b1BP2/P1P5/1K4R1 b - - 0 27')
+    assert counterplay(b, b.parse_san('gxh5'), time.monotonic()+1) == 'king_pressure'
+    assert not b.move_stack

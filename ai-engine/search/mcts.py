@@ -597,11 +597,13 @@ class MCTS:
                     review_stop = min(review_stop, time.monotonic() + (review_stop - search_deadline))
                 best = self.review_candidates(board, candidates, review_stop)
             reviewed = best
-            if static_value(board) >= .35:
-                best = verify_finish(board, best, ranked_moves, static_value, deadline, {},
-                                     getattr(self, "cancel_event", None))
-            best = tactical_choice(board, best, ranked_moves, deadline,
-                                  rejected={c.move for c in root.children if c.visit_count and c.q_value < 0})
+            # Material guards must not undo an exhaustively verified mating sacrifice.
+            if self.last_review.get("reason") != "forced_mate":
+                if static_value(board) >= .35:
+                    best = verify_finish(board, best, ranked_moves, static_value, deadline, {},
+                                         getattr(self, "cancel_event", None))
+                best = tactical_choice(board, best, ranked_moves, deadline,
+                                      rejected={c.move for c in root.children if c.visit_count and c.q_value < 0})
 
             if self.last_review:
                 self.last_review["final"] = best.uci()
