@@ -25,6 +25,7 @@ from models.inference import shared_model
 from models.chess_net import ChessNet, load_chessnet_auto
 from models.production_models import DEFAULT_MODEL, MODELS, model_path as production_model_path
 from search.mcts import MCTS
+from search.policy_recovery import PolicyExtension, emergency_move
 from search.repetition import tactical_choice, material
 from search.endgames import root_solution, table_value
 from search.mobility import defenses, inactivity, pawn_attacks, trap_threats, trapped
@@ -46,6 +47,7 @@ _INFER_BUF = torch.zeros(1, 18, 8, 8, dtype=torch.float32)
 import json
 with open(layout.MAPPING, 'r', encoding='utf-8') as fmap:
     move_list = json.load(fmap)
+inference_policy = PolicyExtension(move_list)
 w2i = {m: i for i, m in enumerate(move_list)}
 b2i = w2i
 
@@ -140,7 +142,7 @@ class ChessAI:
         # Reuse already-loaded mapping to avoid duplicate file IO during init.
         self.idx_to_move = move_list
         # Keep mapping fixed to trained output space for faster inference-time lookup.
-        self.move_to_idx = {uci: i for i, uci in enumerate(self.idx_to_move)}
+        self.move_to_idx = w2i.copy()
 
         self.model.eval()
         # Optional PyTorch compile for faster repeated inference on supported backends.
@@ -157,13 +159,14 @@ class ChessAI:
         self.mcts = MCTS(
             model=self.model,
             device=self.device,
-            move_to_idx=self.move_to_idx,
+            move_to_idx=inference_policy.mapping.copy(),
             idx_to_move=self.idx_to_move,
             encode_fn=_fast_encode,
             c_puct=MODELS[model_id][2],
             mate_depth=DEFAULT_DEPTH,
             cache_size=4096 if self.shared_inference else 300_000,
         )
+        self.mcts.extension = inference_policy
         self.mcts.draw_on_threefold = True
 
     def change_model(self, model_id):
@@ -202,7 +205,7 @@ class ChessAI:
                 return None
             policy = self._predict_policy(board, {})
             _, top = self._top_legal_model_moves(board, policy, 1)
-            return top[0] if top else next(iter(board.legal_moves), None)
+            return top[0] if top else emergency_move(board, "empty_policy")
 
         if strategy == 'epsilon':
             return random.choice(list(self.board.legal_moves))
@@ -230,7 +233,7 @@ class ChessAI:
 
     def get_best_move_from_stockfish(self, board: chess.Board, time_limit: float = 0.01) -> Optional[chess.Move]:
         if self.engine is None:
-            return random.choice(list(board.legal_moves))
+            return emergency_move(board, "stockfish_unavailable")
         if board.is_game_over():
             return None
         result = self.engine.play(board, chess.engine.Limit(time=time_limit))
@@ -300,7 +303,8 @@ class ChessAI:
     def _legal_indices(self, moves, size):
         if self.mcts.move_index is not None:
             return self.mcts.move_index.indices(moves, size)
-        return [(move, idx) for move in moves if 0 <= (idx := self.move_to_index(move.uci())) < size]
+        mapping = self.mcts.move_to_idx if size > len(move_list) else self.move_to_idx
+        return [(move, idx) for move in moves if 0 <= (idx := mapping.get(move.uci(), -1)) < size]
 
     def _get_legal_and_top_model_moves(self, board: chess.Board, prediction: torch.Tensor, top_n: int, cache: dict):
         cache_key = (self._board_cache_key(board), top_n)
@@ -314,6 +318,7 @@ class ChessAI:
             cache[cache_key] = result
             return result
 
+        prediction = inference_policy.extend(board, prediction)
         output_size = prediction.shape[0]
         move_idx_pairs = self._legal_indices(legal_moves, output_size)
 
@@ -375,7 +380,7 @@ class ChessAI:
         if shortlist:
             top_moves = list(dict.fromkeys([m for m in shortlist if m in legal_moves] + top_moves[:1]))
         if not top_moves:
-            return random.choice(legal_moves)
+            return emergency_move(board, "empty_policy", deadline)
         def ranked_moves():
             return self._get_legal_and_top_model_moves(
                 board, prediction, len(legal_moves), move_cache)[1]
@@ -639,6 +644,7 @@ class ChessAI:
             if not legal_moves:
                 return None
 
+            pred_np = inference_policy.extend(board, pred_np)
             output_size = pred_np.shape[0]
 
             # Build parallel arrays of (move, score) for legal moves
@@ -649,7 +655,7 @@ class ChessAI:
                 scores_arr.append(pred_np[idx])
 
             if not moves_arr:
-                return random.choice(legal_moves)
+                return emergency_move(board, "empty_fast_policy")
 
             # Numpy argpartition is O(n) vs O(n log n) for full sort
             scores = np.array(scores_arr, dtype=np.float32)
@@ -671,7 +677,7 @@ class ChessAI:
         if not legal_moves:
             return None
         if not top_moves:
-            return random.choice(legal_moves)
+            return emergency_move(board, "empty_fast_policy")
 
         k = min(max(sample_top_k, 1), len(top_moves))
         return random.choice(top_moves[:k])

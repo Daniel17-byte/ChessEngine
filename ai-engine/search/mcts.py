@@ -8,12 +8,12 @@ from collections import deque
 import copy
 import math
 import time
-import random
 import numpy as np
 import torch
 import chess
 import logging
 from search.mate_search import forced_mate
+from search.policy_recovery import emergency_move
 from search.mcts_defense import pressure, review, tactical_pool
 from search.repetition import tactical_choice, verify_finish
 from search.endgames import root_solution, table_value
@@ -124,6 +124,7 @@ class MCTS:
         self.review_model = None
         self.model = model
         self.device = device
+        self.extension = None
         self.move_to_idx = move_to_idx
         self.move_index = native.MoveIndex(move_to_idx) if native else None
         self.idx_to_move = idx_to_move
@@ -139,6 +140,8 @@ class MCTS:
         self.last_puct = c_puct
         self.draw_on_threefold = False
         self.full_search = False
+        self.clock_ms = None
+        self.post_book = False
         self.dynamic_batches = False
         self.q_search = True
 
@@ -234,7 +237,6 @@ class MCTS:
                 values = [0.0] * len(boards)
 
         logits_cpu = policy_logits.cpu()
-        n_classes = logits_cpu.shape[1]
         rows = logits_cpu.float().numpy() if self.move_index is not None else None
 
         for i, (board, key) in enumerate(items):
@@ -244,21 +246,25 @@ class MCTS:
                 self._store(key, ({}, val))
                 continue
 
+            row = rows[i] if rows is not None else logits_cpu[i]
+            if self.extension is not None:
+                row = self.extension.extend(board, row)
             if rows is not None and kernels is not None:
-                self._store(key, (self.move_index.probabilities(legal_moves, rows[i]), val))
+                self._store(key, (self.move_index.probabilities(legal_moves, row), val))
                 continue
             if rows is not None:
-                legal_logits = torch.from_numpy(self.move_index.gather(legal_moves, rows[i]))
+                legal_logits = torch.from_numpy(self.move_index.gather(legal_moves, row))
             else:
-                row_logits = logits_cpu[i]
+                row_logits = row
                 indices = [self.move_to_idx.get(m.uci(), -1) for m in legal_moves]
                 legal_logits = torch.tensor(
-                    [row_logits[idx].item() if 0 <= idx < n_classes else float("-inf") for idx in indices],
+                    [row_logits[idx].item() if 0 <= idx < len(row_logits) else float("-inf") for idx in indices],
                     dtype=torch.float32,
                 )
             if not torch.isfinite(legal_logits).any():
                 probs = [1.0 / len(legal_moves)] * len(legal_moves)
             else:
+                legal_logits[~torch.isfinite(legal_logits)] = -torch.inf
                 probs = torch.softmax(legal_logits, dim=0).tolist()
 
             self._store(key, (dict(zip(legal_moves, probs)), val))
@@ -544,23 +550,27 @@ class MCTS:
             if not add_noise and remaining >= 1.5 and len(root.children) > 1:
                 review_stop = search_deadline
                 critical = board.is_check() or pressure(board, board.turn) >= 3
+                # Give wider reviews room for the first four complete plies.
+                wide = (self.post_book or critical or pressure(board, not board.turn) >= 3
+                        or (board.fullmove_number >= 12 and board.occupied.bit_count() > 10))
                 if self.full_search:
-                    search_deadline -= min(3., remaining * (.15 if critical else .10))
+                    search_deadline -= min(3., remaining * (.16 if wide else .10))
                 else:
-                    search_deadline -= min(.65, remaining * (.14 if critical else .08))
+                    search_deadline -= min(.65, remaining * (.16 if wide else .08))
         self.last_simulations = self._run_simulations(
             root, board, simulations, search_deadline, competitive=self.draw_on_threefold and not add_noise)
         # When even one batch would be too late, use the highest legal policy prior.
         if self.last_simulations == 0 and not self.last_reused and root.children:
-            logging.getLogger(__name__).info("Policy fallback: no completed MCTS simulation")
-            best = max(root.children, key=lambda child: child.prior).move
+            best = emergency_move(board, "no_simulations", deadline,
+                                  policy={c.move: c.prior for c in root.children})
         else:
             best = root.best_move_by_visits()
-        if best is None:
-            legal = list(board.legal_moves)
-            if not legal:
+        if best is None or not board.is_legal(best):
+            policy, _ = self._cache.get(self._position_key(board), ({}, 0.))
+            best = emergency_move(board, "no_mcts_choice", deadline,
+                                  children=root.children, policy=policy)
+            if best is None:
                 return None
-            best = random.choice(legal)
 
         if self.draw_on_threefold and not add_noise:
             def ranked_moves():
@@ -577,9 +587,15 @@ class MCTS:
             if review_stop and self.last_simulations >= 32 and time.monotonic() < review_stop:
                 ranked = list(dict.fromkeys([best, *ranked_moves()]))
                 candidates = ranked[:5]
+                # Budget for complete comparisons, scaling down on slow hardware.
+                review_seconds = review_stop - time.monotonic()
+                if self.full_search and self.last_locked:
+                    review_seconds = min(review_seconds, review_stop - search_deadline)
+                self.last_review["review_cap"] = max(8, min(18, int(review_seconds * 14)))
                 try:
                     candidates = tactical_pool(board.copy(stack=False), ranked,
-                                               min(review_stop, time.monotonic() + .01), self.last_review)
+                                               min(review_stop, time.monotonic() + .01), self.last_review,
+                                               clock_ms=self.clock_ms, post_book=self.post_book)
                 except TimeoutError:
                     pass
                 if self.q_search and root.visit_count >= 64:

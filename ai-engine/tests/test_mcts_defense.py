@@ -53,7 +53,7 @@ def test_review_only_for_competitive_clock_with_reserve():
             engine.search(b, deadline=deadline)
             assert check.called == expected
             if expected:
-                assert len(check.call_args.args[2]) == 5
+                assert len(check.call_args.args[2]) == 8
                 assert engine._run_simulations.call_args.args[3] < check.call_args.args[3] < deadline
 
 
@@ -105,7 +105,7 @@ def test_q_candidate_outside_top_five_is_reviewed():
     m._run_simulations = Mock(return_value=210)
     with patch('search.mcts.review', side_effect=lambda e,b,m,d,s:m[0]) as check:
         m.search(b, deadline=time.monotonic()+3)
-    assert check.call_args.args[2] == [n.move for n in root.children[:6]]
+    assert check.call_args.args[2] == [n.move for n in root.children[:8]]
 
 
 def test_mixed_review_seven_plies_only_when_complete():
@@ -192,7 +192,7 @@ def test_tactical_pool_scans_both_sides_without_mutating_board():
     stats = {}
     before = b.fen()
     pool = tactical_pool(b, ranked, time.monotonic()+1, stats)
-    assert capture in pool and len(pool) == 12
+    assert capture in pool and len(pool) == stats["target_n"]
     assert stats['threats']['d4a4'] == 500
     assert stats["threats"]["d4c3"] == 100
     assert b.fen() == before and not b.move_stack
@@ -242,3 +242,44 @@ def test_rook_sacrifice_opens_attack_7thrmyxk():
     b = chess.Board('r4k2/pp1bpp2/3p2p1/5N1R/4P3/2b1BP2/P1P5/1K4R1 b - - 0 27')
     assert counterplay(b, b.parse_san('gxh5'), time.monotonic()+1) == 'king_pressure'
     assert not b.move_stack
+
+
+def test_adaptive_width_phase_and_clock_priority():
+    from search.mcts_defense import adaptive_width
+    b = chess.Board()
+    sac = {'a1a2': ['king_sacrifice']}
+    assert adaptive_width(b, {}) == (8, 'quiet')
+    b.fullmove_number = 15
+    assert adaptive_width(b, {}) == (12, 'middlegame')
+    assert adaptive_width(b, {}, post_book=True) == (16, 'post_book')
+    assert adaptive_width(b, sac) == (18, 'sacrifice')
+    assert adaptive_width(b, sac, clock_ms=14999) == (6, 'time_pressure')
+    assert adaptive_width(b, sac, clock_ms=4999) == (4, 'time_pressure')
+    end = chess.Board('6k1/5ppp/8/8/8/8/5PPP/6K1 w - - 0 1')
+    assert adaptive_width(end, {}) == (6, 'endgame')
+    check = chess.Board('4k3/8/8/8/8/8/4r3/4K3 w - - 0 1')
+    assert adaptive_width(check, {}) == (16, 'king_defense')
+
+
+def test_progressive_review_keeps_last_ranked_winner():
+    b = chess.Board()
+    moves = list(b.legal_moves)[:18]
+    stats = {'backend': 'coreml'}
+    def score(search, depth):
+        return (.6 if search.board.peek() == moves[-1] else 0.), None
+    with patch('search.mcts_defense.Search.run', score):
+        result = review(neutral(), b, moves, time.monotonic()+2, stats)
+    assert result == moves[-1]
+    assert stats['widths'] == [18, 10, 6, 3, 2, 2]
+
+
+def test_short_review_narrows_early_without_losing_supported_capture():
+    b = chess.Board()
+    moves = list(b.legal_moves)[:12]
+    capture = moves[8]
+    stats = {'root': {capture.uci(): (100, -.2)}}
+    with patch('search.mcts_defense.pawn_options', return_value=(moves, {capture: 500})), patch(
+            'search.mcts_defense.Search.run', return_value=(0., None)):
+        review(neutral(), b, moves, time.monotonic()+.45, stats)
+    assert stats['widths'] == [12, 10, 3, 3]
+    assert capture.uci() in stats['scores']

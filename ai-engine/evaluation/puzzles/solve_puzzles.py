@@ -18,7 +18,7 @@ import numpy as np
 import torch
 
 from training.common.encoding import HAS_CYTHON_BATCH, cy_encode_board_batch, encode_board_array
-from core.chess_ai import ChessAI
+from core.chess_ai import ChessAI, inference_policy, move_list
 from models.chess_net import load_chessnet_auto
 
 DEFAULT_PUZZLE_CSV = layout.PUZZLE_CSV
@@ -56,13 +56,16 @@ def predict_batch_moves(model, device, move2idx: dict[str, int], idx2move: list[
     logits_cpu = logits.cpu().numpy()
 
     chosen: list[chess.Move | None] = []
+    extend = idx2move is move_list or idx2move == move_list
+    if extend:
+        move2idx = inference_policy.mapping
     for i, board in enumerate(boards):
-        row_logits = logits_cpu[i]
+        row_logits = inference_policy.extend(board, logits_cpu[i]) if extend else logits_cpu[i]
         best_mv = None
         best_score = -1e30
         for mv in board.legal_moves:
             idx = move2idx.get(mv.uci())
-            if idx is not None:
+            if idx is not None and 0 <= idx < len(row_logits):
                 sc = row_logits[idx]
                 if sc > best_score:
                     best_score = sc

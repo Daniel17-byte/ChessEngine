@@ -450,6 +450,9 @@ class Runner:
                                 self.current_ponder.cancel.set()
                         previous_extra = depth - self.depth
                         deadline = None if budget is None else started + budget
+                        if self.strategy == 'mcts':
+                            bot.mcts.clock_ms = state.get('wtime' if color else 'btime')
+                            bot.mcts.post_book = opening_window
                         if ponder and budget is not None:
                             ponder.done.wait(min(.015, budget * .02))
                         search_start = time.monotonic()
@@ -531,6 +534,10 @@ class Runner:
                             with self.lock:
                                 if (len(self.active) <= 1 and not self.searching and not after.is_game_over()
                                         and not (self.ponder_worker and self.ponder_worker.is_alive())):
+                                    if self.strategy == 'mcts':
+                                        bot.mcts.post_book = opening_window and (first_search_ply is None or opening_index < 4)
+                                        if bot.mcts.clock_ms is not None:
+                                            bot.mcts.clock_ms = max(0, bot.mcts.clock_ms - int(elapsed * 1000))
                                     ponder = Ponder(self, after, self.ponder_seconds, depth, simulations, bot)
                                     self.current_ponder = ponder
                                     self.ponder_worker = threading.Thread(target=ponder.run, daemon=True, name='ponder')

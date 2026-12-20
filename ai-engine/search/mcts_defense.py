@@ -156,7 +156,26 @@ def attacking_moves(board, ranked, deadline, forks, motifs):
     return result
 
 
-def tactical_pool(board, ranked, deadline, stats):
+def adaptive_width(board, motifs, *, clock_ms=None, post_book=False):
+    """Target for the timed root review, independent of the simulation count."""
+    if clock_ms is not None and clock_ms < 15000:
+        return (4 if clock_ms < 5000 else 6), "time_pressure"
+    if any("king_sacrifice" in labels for labels in motifs.values()):
+        return 18, "sacrifice"
+    if board.is_check() or pressure(board, board.turn) >= 3:
+        return 16, "king_defense"
+    if pressure(board, not board.turn) >= 3:
+        return 16, "king_attack"
+    if board.occupied.bit_count() <= 10:
+        return 6, "endgame"
+    if post_book:
+        return 16, "post_book"
+    if board.fullmove_number >= 12 and (board.occupied & ~(board.pawns | board.kings)).bit_count() >= 5:
+        return 12, "middlegame"
+    return 8, "quiet"
+
+
+def tactical_pool(board, ranked, deadline, stats, *, clock_ms=None, post_book=False):
     """Reserve places for profitable exchanges and escapes from material threats."""
     own = winning_captures(board, deadline)
     threats = {}
@@ -173,21 +192,18 @@ def tactical_pool(board, ranked, deadline, stats):
     stats["forks"] = forks
     stats["attacks"] = {m.uci(): v for m, v in attacks.items()}
     targets = {m.to_square for m in threats}
-    width = 12 if board.is_check() or len(targets) > 1 else (8 if own or targets or attacks else 5)
-    extras = sorted(own, key=own.get, reverse=True)
-    extras.extend(m for m in attacks if m.uci() in forks)
-    extras.extend(m for m in attacks if attacks[m] == 5)
-    extras.extend(sorted(attacks, key=attacks.get, reverse=True)[:2])
-    if motifs:
-        extras.extend(sorted((m for m in attacks if m.uci() in motifs),
-                             key=attacks.get, reverse=True)[:2])
-    for move in ranked:
-        if len(set(ranked[:5] + extras)) >= width:
-            break
-        if move.from_square in targets or move.promotion or knight_fork(board, move):
-            extras.append(move)
-    mandatory = list(dict.fromkeys(ranked[:5] + extras))
-    return list(dict.fromkeys(mandatory + ranked[:width]))[:max(width, len(mandatory))]
+    width, phase = adaptive_width(board, motifs, clock_ms=clock_ms, post_book=post_book)
+    stats.update(target_n=width, width_reason=phase)
+    width = min(width, stats.get("review_cap", width))
+    # Never discard a profitable exchange, verified fork or direct mate threat.
+    mandatory = list(dict.fromkeys([ranked[0], *sorted(own, key=own.get, reverse=True),
+                    *(m for m in attacks if m.uci() in forks or attacks[m] == 5)]))
+    priority = sorted(attacks, key=attacks.get, reverse=True)[:2]
+    rescues = [m for m in ranked if m.from_square in targets or m.promotion][:2]
+    lead = min(5, max(2, width // 2))
+    pool = list(dict.fromkeys(ranked[:1] + mandatory + ranked[1:lead] + rescues + priority + ranked))
+    selected = set(pool[:max(width, len(mandatory))])
+    return [m for m in dict.fromkeys(ranked + mandatory) if m in selected]
 
 
 def pawn_options(board, moves, deadline):
@@ -442,11 +458,21 @@ def review(engine, board, moves, deadline, stats):
         if choice == attack:
             stats["reason"] = "initiative"
         stats.update(depth=depth, gap=round(gap, 3), choice=choice.uci())
-        if depth == 3 and len(moves) > 3:
-            # Keep the original vote and the two strongest verified alternatives.
+        stats.setdefault("widths", []).append(len(moves))
+        # Narrow only after a complete comparison. Preserve the original
+        # vote, a pending tactical confirmation and the strongest challenger.
+        limit = {2: 10, 3: 6, 4: 3}.get(depth, 2)
+        if depth == 3 and (len(moves) <= 5 or deadline - time.monotonic() < .55):
+            limit = 3
+        if len(moves) > limit:
             ranked = sorted(moves[1:], key=scores.get, reverse=True)
-            keep = safe or attack
-            if keep is not None:
-                ranked = [keep] + [m for m in ranked if m != keep]
-            moves = [moves[0], *ranked[:2]]
+            keep = [moves[0], choice, safe, attack, best]
+            if depth in (2, 3):
+                keep.extend(m for m in ranked if changes.get(m, 0) >= 500
+                            and m not in risky and votes.get(m.uci(), (0,))[0] >= 64)
+            if depth == 2:
+                keep.extend(m for m in ranked if m.uci() in stats.get("forks", {})
+                            or "king_sacrifice" in motifs.get(m.uci(), ()))
+            protected = list(dict.fromkeys(m for m in keep if m is not None))
+            moves = list(dict.fromkeys(protected + ranked))[:max(limit, len(protected))]
     return choice
