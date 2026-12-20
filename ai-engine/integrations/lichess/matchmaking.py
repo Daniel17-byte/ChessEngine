@@ -9,6 +9,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+from integrations.lichess.style import summarize
 
 MIN_RATING = 2000
 ELITE_RATING = 2500
@@ -71,6 +72,9 @@ class History:
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS opponent_ratings (id TEXT PRIMARY KEY, rating INTEGER);
+            CREATE TABLE IF NOT EXISTS observations (
+                id TEXT PRIMARY KEY, opponent TEXT, speed TEXT, stats TEXT);
+            CREATE INDEX IF NOT EXISTS observed_opponent ON observations(opponent, speed);
             CREATE TABLE IF NOT EXISTS bots (name TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS challenges (
                 seq INTEGER PRIMARY KEY, opponent TEXT, speed TEXT, rating INTEGER,
@@ -90,6 +94,15 @@ class History:
             if self.db.total_changes != before:
                 self._export()
 
+    def _profile(self, name, speed):
+        rows = self.db.execute("""SELECT stats FROM observations WHERE opponent=? AND speed=?
+                                  ORDER BY rowid DESC LIMIT 30""", (name.lower(), speed))
+        return summarize([json.loads(r[0]) for r in rows])
+
+    def profile(self, name, speed):
+        with self.lock:
+            return self._profile(name, speed)
+
     def _export(self):
         if self.output is None:
             return
@@ -102,6 +115,8 @@ class History:
         for name, status, count in self.db.execute("""SELECT opponent,status,count(*) FROM challenges
                 WHERE status IN ('accepted','declined','expired') GROUP BY opponent,status"""):
             bots[name][status] = count
+        for name, speed in self.db.execute('SELECT DISTINCT opponent,speed FROM observations'):
+            bots[name].setdefault('profiles', {})[speed] = self._profile(name, speed)
         for name, in self.db.execute(BLOCKED, (MAX_UNANSWERED,)):
             bots[name]['excluded'] = True
         try:
@@ -187,10 +202,13 @@ class History:
                 (status='pending' OR ?='accepted' OR (status='canceled' AND ?='expired'))""",
                 (status, identifier, status, status))
 
-    def finished(self, identifier, opponent, speed, score, rating=None):
+    def finished(self, identifier, opponent, speed, score, rating=None, *, observation=None, category=None):
         with self._write():
             self.db.execute('INSERT OR IGNORE INTO games VALUES(?,?,?,?,?)',
                             (identifier, opponent.lower(), speed, time.time(), score))
+            if observation and observation.get('moves'):
+                self.db.execute('INSERT OR IGNORE INTO observations VALUES(?,?,?,?)',
+                                (identifier, opponent.lower(), category or speed, json.dumps(observation)))
             if type(rating) is int:
                 self.db.execute('INSERT OR IGNORE INTO opponent_ratings VALUES(?,?)', (identifier, rating))
             else:

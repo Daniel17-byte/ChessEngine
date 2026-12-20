@@ -17,6 +17,7 @@ import subprocess
 import sys
 import re
 import time
+from integrations.lichess.style import observe, weights
 from integrations.lichess.matchmaking import History, MIN_RATING
 from urllib.parse import urlencode, quote
 from urllib.request import Request, urlopen
@@ -269,7 +270,7 @@ def isolated_bot(source):
 
 
 class Ponder:
-    """One speculative line. Only the game-stream thread may submit a move."""
+    """Sequential speculative lines share one deadline, never a mutable search tree."""
     def __init__(self, runner, board, seconds, depth, simulations, live=None):
         self.live = live if live is not None else runner.bot
         self.runner = runner
@@ -279,48 +280,84 @@ class Ponder:
         self.cancel = threading.Event()
         self.done = threading.Event()
         self.result = None
+        self.results = {}
+        self.lock = threading.Lock()
+        self.policy = ()
+        self.shares = weights(seconds, getattr(self.live.mcts, 'opponent_profile', {}) or {})
+        root = getattr(self.live.mcts, '_root', None)
+        expected = getattr(self.live.mcts, '_expected', None)
+        self.tree = []
+        if (root is not None and expected is not None and expected.fen() == board.fen()
+                and expected.move_stack == board.move_stack):
+            self.tree = [c.move for c in sorted(root.children, key=lambda n: -n.visit_count)
+                         if c.visit_count and c.move in board.legal_moves]
+
+    def forecast(self):
+        with self.lock:
+            return self.policy, tuple(self.results)
 
     def run(self):
         try:
-            # Share only read-only weights/mappings. Never advance the live tree.
-            bot = isolated_bot(self.live)
-            bot.cancel_event = bot.mcts.cancel_event = self.cancel
             if self.cancel.is_set() or self.runner.stop.is_set():
                 return
-            reply = bot.select_move(self.board, 'pure_model')
-            if not reply or self.cancel.is_set() or self.runner.stop.is_set():
-                return
-            self.board.push(reply)
-            if self.board.is_game_over() or time.monotonic() >= self.until:
-                return
-            move = choose_move(bot, self.board, self.runner.strategy, self.simulations,
-                               deadline=self.until, depth=self.depth,
-                               soft_deadline=self.until if self.depth > 1 else None)
-            if self.cancel.is_set() or move not in self.board.legal_moves:
-                return
-            if bot.last_book_move or (self.runner.strategy == 'mcts' and bot.mcts.last_mate) or (
-                    self.runner.strategy != 'mcts' and bot.last_mate):
-                complete = True
-            elif self.runner.strategy == 'mcts':
-                complete = bot.mcts.last_locked or bot.mcts.last_simulations >= self.simulations
-            else:
-                complete = bot.last_depth >= self.depth
-            self.result = (move, complete, bot)
-            LOG.info("Ponder: expected=%s response=%s complete=%s", reply, move, complete)
-        except TimeoutError:
-            pass
+            base = self.board.copy()
+            predictor = isolated_bot(self.live)
+            prediction = predictor._predict_policy(base, {})
+            _, top = predictor._top_legal_model_moves(base, prediction, 5)
+            with self.lock:
+                self.policy = tuple(top)
+            options = list(dict.fromkeys(self.tree[:1] + top[:1] + self.tree[1:2] + top[1:]))
+            options = options[:len(self.shares)]
+            shares = self.shares[:len(options)]
+            for index, reply in enumerate(options):
+                now = time.monotonic()
+                if self.cancel.is_set() or self.runner.stop.is_set() or now >= self.until:
+                    return
+                board = base.copy()
+                board.push(reply)
+                if board.is_game_over():
+                    continue
+                stop = now + (self.until - now) * shares[index] / sum(shares[index:])
+                bot = isolated_bot(predictor)
+                bot.cancel_event = bot.mcts.cancel_event = self.cancel
+                try:
+                    move = choose_move(bot, board, self.runner.strategy, self.simulations,
+                                       deadline=stop, depth=self.depth,
+                                       soft_deadline=stop if self.depth > 1 else None)
+                except TimeoutError:
+                    continue
+                if self.cancel.is_set() or move not in board.legal_moves:
+                    return
+                if bot.last_book_move or (self.runner.strategy == 'mcts' and bot.mcts.last_mate) or (
+                        self.runner.strategy != 'mcts' and bot.last_mate):
+                    complete = True
+                elif self.runner.strategy == 'mcts':
+                    complete = bot.mcts.last_locked or bot.mcts.last_simulations >= self.simulations
+                else:
+                    complete = bot.last_depth >= self.depth
+                result = (move, complete, bot)
+                with self.lock:
+                    self.results[reply] = (board, result)
+                    if self.result is None:
+                        self.board, self.result = board, result
+                LOG.info("Ponder line=%d expected=%s response=%s complete=%s",
+                         index + 1, reply, move, complete)
         except Exception:
             LOG.exception('Ponder failed; using regular search')
         finally:
             self.done.set()
 
-    def consume(self, board, depth, simulations):
+    def consume(self, board, depth, simulations, *, cache_only=False):
         self.cancel.set()
-        if not self.done.is_set() or not self.result:
+        if not board.move_stack:
             return None
-        if self.board.move_stack != board.move_stack or self.board.fen() != board.fen():
+        with self.lock:
+            entry = self.results.get(board.peek())
+        if not entry:
             return None
-        move, complete, bot = self.result
+        predicted, (move, complete, bot) = entry
+        if predicted.move_stack != board.move_stack or predicted.fen() != board.fen():
+            return None
         if move not in board.legal_moves:
             return None
         live = self.live
@@ -329,6 +366,8 @@ class Ponder:
             # Import only immutable inference results, never a speculative subtree.
             for key, value in bot.mcts._cache.items():
                 live.mcts._store(key, value)
+        if cache_only:
+            return None
         if self.runner.strategy == 'hybrid' and not (bot.last_book_move or bot.last_mate):
             complete = complete and bot.mcts.last_simulations >= min(simulations, HYBRID_CAP)
         reached = self.depth
@@ -374,6 +413,8 @@ class Runner:
         previous_extra = 0
         used_pushes = set()
         first_search_ply = None
+        forecasts = {}
+        previous_clock = None
         blitz = self.clock == "3+2"
         ponder = None
         try:
@@ -397,6 +438,13 @@ class Runner:
                             bot.book_opponent = opponent
                             speed = event.get('speed') or CLOCKS[self.clock or '3+2'][2]
                             rated = event.get('rated', False)
+                            previous_clock = None
+                            if self.strategy == 'mcts' and getattr(bot, 'mcts', None) is not None:
+                                bot.mcts.opponent_profile = {}
+                            if self.strategy == 'mcts' and opponent and getattr(bot, 'mcts', None) is not None:
+                                profile = self.history.profile(opponent, speed)
+                                bot.mcts.opponent_profile = dict(profile, rating=player.get('rating') or 0)
+                                LOG.info('%s opponent=%s profile=%s', game_id, opponent, profile)
                             if event.get('clock'):
                                 blitz = event['clock'].get('initial') == 180000
                             initial_fen = event.get('initialFen', 'startpos')
@@ -405,13 +453,25 @@ class Runner:
                             state = event
                         else:
                             continue
+                        if previous_clock and len(state.get('moves', '').split()) == previous_clock[0] + 1:
+                            index, fen, old = previous_clock
+                            other = 'b' if color else 'w'
+                            current = state.get(other + 'time')
+                            elapsed_ms = None
+                            if current is not None and old is not None and index >= 2:
+                                elapsed_ms = max(0, old + state.get(other + 'inc', 0) - current)
+                            policy, prepared = ponder.forecast() if ponder else ((), ())
+                            forecasts[index] = (fen, policy, prepared, elapsed_ms)
                         if state.get('status') not in ('created', 'started'):
                             LOG.info('Game %s finished: %s', game_id, state.get('status'))
                             if (color is not None and is_bot and opponent and
                                     (state.get('winner') or state.get('status') in ('draw', 'stalemate'))):
                                 winner = state.get('winner')
                                 score = float(winner == ('white' if color else 'black')) if winner else .5
-                                self.history.finished(game_id, opponent, speed if rated else 'casual', score, player.get('rating'))
+                                final = board_from_state(initial_fen, state)
+                                self.history.finished(game_id, opponent, speed if rated else 'casual', score,
+                                                      player.get('rating'), observation=observe(final, color, forecasts),
+                                                      category=speed)
                             if state.get('status') and getattr(self, 'review_games', False):
                                 from evaluation.benchmarks.postgame import enqueue
                                 enqueue(game_id, initial_fen, state, color)
@@ -459,9 +519,8 @@ class Runner:
                         try:
                             # Reuse shallow hits as cached evaluations when there is time to go deeper.
                             required = depth + 2 if normal is not None and normal > self.ponder_seconds else depth
-                            move = ponder.consume(board, required, simulations) if ponder and not full_search else None
-                            if ponder and full_search:
-                                ponder.cancel.set()
+                            move = (ponder.consume(board, required, simulations, cache_only=full_search)
+                                    if ponder else None)
                             ponder = None
                             ponder_hit = move is not None
                             if ponder_hit:
@@ -526,11 +585,12 @@ class Runner:
                                 LOG.info('%s post-book MCTS %d/5 sims=%d/%d budget=%.2fs',
                                          game_id, opening_index + 1, bot.mcts.last_simulations,
                                          simulations, budget)
+                        after = board.copy()
+                        after.push(move)
+                        previous_clock = (len(after.move_stack), after.fen(), state.get('btime' if color else 'wtime'))
                         if (self.ponder_seconds and not self.stop.is_set() and
                                 (budget is None or budget - elapsed > -0.1) and
                                 state.get('wtime' if color else 'btime', 60000) > 5000):
-                            after = board.copy()
-                            after.push(move)
                             with self.lock:
                                 if (len(self.active) <= 1 and not self.searching and not after.is_game_over()
                                         and not (self.ponder_worker and self.ponder_worker.is_alive())):

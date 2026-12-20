@@ -5,6 +5,7 @@ import chess
 
 from fastgame.tactics import balance, gain, quiet, see
 from search.alpha_beta import Search
+from search.opponent import reply_width
 from search.attack_patterns import patterns, prove_attack, snapshot
 from search.native_search import adaptive
 from search.mate_search import forced_mate
@@ -320,6 +321,8 @@ def review(engine, board, moves, deadline, stats):
             engine._evaluate_batch([(b, key)])
         return engine._cache[key]
 
+    profile = getattr(engine, "opponent_profile", {})
+    review_seconds = deadline - time.monotonic()
     worst = stats.get("worst", {})
     previous_replies = {}
     scanned = {}
@@ -349,7 +352,11 @@ def review(engine, board, moves, deadline, stats):
                     stats.setdefault("opponent_tactics", {})[root_move] = [
                         m.uci() for m in scanned[root_move]]
 
-        width = 5 if ply == 1 else 3
+        width = 3
+        if ply == 1:
+            width = reply_width(profile, max(danger, pressure(b, side)),
+                                root_move in worst or bool(scanned[root_move]),
+                                review_seconds, getattr(engine, "clock_ms", None))
         ring = chess.BB_KING_ATTACKS[b.king(side)]
         pushes = set(pawn_attacks(b)) if ply == 1 else set()
         result = ranked[:width]
@@ -367,6 +374,7 @@ def review(engine, board, moves, deadline, stats):
                     b.pop()
         if ply == 1:
             result.extend(m for m in scanned[root_move] if m not in result)
+            stats.setdefault("reply_widths", {})[root_move] = len(result)
         return result
 
     def evaluate(b):

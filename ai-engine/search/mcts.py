@@ -144,6 +144,7 @@ class MCTS:
         self.draw_on_threefold = False
         self.full_search = False
         self.clock_ms = None
+        self.opponent_profile = {}
         self.post_book = False
         self.dynamic_batches = False
         self.q_search = True

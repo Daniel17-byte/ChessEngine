@@ -56,3 +56,19 @@ def worst_replies(children, candidates):
         if reply is not None and reply.q_value + child.q_value >= .10:
             threats[child.move.uci()] = (reply.move.uci(), round(-reply.q_value, 4))
     return threats
+
+
+def reply_width(profile, danger, tactical, seconds, clock_ms=None):
+    """First-reply policy width. Mandatory tactical moves are added separately."""
+    if seconds < .08 or (clock_ms is not None and clock_ms < 5000):
+        return 3
+    if seconds < .18 or (clock_ms is not None and clock_ms < 15000):
+        return 5
+    width = 8 if danger >= 3 or tactical else 5
+    if profile.get('rating', 0) >= 2500:
+        width += 1
+    if profile.get('style') == 'unpredictable':
+        width += 3
+    elif profile.get('style') == 'tactical':
+        width += 2
+    return min(width, 12 if seconds >= .45 else 8)
