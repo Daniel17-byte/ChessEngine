@@ -263,13 +263,17 @@ export async function changeModel(action: "promote" | "rollback", run_id?: strin
 
 export type SuiteConfig = {suite: string; mode: string; model: string; depth: number; judge: number; milliseconds: number; simulations: number};
 export type SuiteMetrics = {
+    topOne?:number; prepared?:number; instant?:number; reused?:number; ponderMs?:number;
+    nearBest?:number; severe?:number; allowedMate?:number; lostWins?:number; missedCaptures?:number; medianLoss?:number;
+    rootCoverage?:number; repliesCoverage?:number; reviewed?:number; reviewDepth?:number; simsPerSecond?:number;
+    overrides?:number; overrideBest?:number; overrideLost?:number; threatCases?:number; tableCases?:number; earlyStops?:number;
     done: number; acpl: number; best: number; blunders: number; meanMs: number; p95: number; over: number;
     violations: number; solved: number; targets: number; repeated: number; missedMate: number; nodes: number; simulations: number;
 };
 export type SuiteRun = {
     id: string; started_at: string; status: string; strategy: "positions-v1"; message?: string; previous?: string;
     config: SuiteConfig & {total: number};
-    metrics: SuiteMetrics & {categories: Record<string, SuiteMetrics>; weights: string; judgeName: string; suiteHash: string};
+    metrics: SuiteMetrics & {paired?:{previous:string;verdict:string;deltaCp:number;interval:number[];improved:number;regressed:number;unchanged:number}; categories: Record<string, SuiteMetrics>; weights: string; judgeName: string; suiteHash: string};
 };
 export type BenchmarkData = {recentCount?:number; running: boolean; models: {id:string; name:string; available:boolean}[]; runs: (SuiteRun | BenchmarkRun)[]};
 export interface BenchmarkRun {
@@ -313,6 +317,8 @@ export async function adminSession(method: "GET" | "POST" | "DELETE", token?: st
 }
 
 export type PositionResult = {
+    initial?:string; decision?:string; widths?:number[]; rootSeen?:number; rootTotal?:number; repliesSeen?:number;
+    repliesTotal?:number; threats?:Record<string,string>; violation?:boolean; allowedMate?:boolean;
     category:string; iterations?:[number,string,number][]; game?:string; ply?:number; fen:string; move:string; best:string; loss:number; ms:number;
     budget:number; solution:string|null; score:string; bestScore:string;
 };

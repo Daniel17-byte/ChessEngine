@@ -11,7 +11,7 @@ import threading
 import time
 from integrations.lichess.style import summarize
 
-MIN_RATING = 2000
+MIN_OUTGOING_RATING = 2001
 ELITE_RATING = 2500
 MAX_UNANSWERED = 3
 BLOCKED = """
@@ -39,7 +39,7 @@ def select(users, account, rating, speed, history, results, now, rng=random, *, 
         if not name or name == account or name in seen or user.get('disabled') or user.get('playing'):
             continue
         strength = user.get('perfs', {}).get(speed, {}).get('rating')
-        if type(strength) is not int or strength < max(MIN_RATING, rating - 200):
+        if type(strength) is not int or strength < max(MIN_OUTGOING_RATING, rating - 200):
             continue
         last, games, attempts = history.get(name, (None, 0, 0))
         if last is not None and now - last < COOLDOWN:

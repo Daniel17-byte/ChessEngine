@@ -126,3 +126,14 @@ Dacă predicția eșuează, motorul revine la PyTorch în timpul disponibil.
 Pentru comparație rulează `./venv/bin/python -m evaluation.benchmarks.mixed_review`
 după export și generarea setului miguel_agreement. Rezultatele se scriu în
 `outputs/benchmarks/miguel_agreement_games/mixed_depth7.csv`.
+
+## Benchmark general în Admin
+
+- Regression verifică 20 de decizii, inclusiv capturi riscante din partide, furci și conversia avantajului. O verificare eșuează la o mutare interzisă sau dacă lipsește soluția cerută. Alte mutări pot fi echivalente.
+- Middlegame folosește 1.000 de FEN-uri fixe din setul local Miguel Agreement. Stockfish reevaluează la adâncimea aleasă.
+- Overall combină Regression, Full și Middlegame, în această ordine. Media pe 1.610 cazuri acordă aceeași pondere fiecărui caz, inclusiv celor din categorii mai mari.
+- Multi-Ponder reia 24 de replici din partide distincte cu istoricul mutărilor. Măsoară separat timpul de anticipare (maximum 7 s), prima predicție, acoperirea ramurilor pregătite, evaluările reutilizate și răspunsurile imediate. Pornește fără profil și fără arbore anterior. Nu măsoară adaptarea în timp sau efectul latenței rețelei.
+
+Pentru analiza tactică MCTS recomand 2.000 sau 4.000 ms și 12.000 de simulări maxime. Căutarea scurtă poate sări verificarea tactică. Rulările folosesc CPU, 2 fire pentru model și batch 32. Ceasurile salvate au prioritate față de bugetul fix. Acoperirea replicilor se referă la mutările legale ale primilor cinci candidați măsurați. Pozițiile rezolvate direct nu intră în numitor.
+
+Comparația pe perechi folosește diferența pierderii limitate în centipioni (nou minus vechi) cu un interval bootstrap de 95% pe poziții. Dacă intervalul include zero, rezultatul este neconcludent. Pozițiile din aceeași partidă pot fi corelate. Comparația include și schimbările de greutăți dacă apar între rulări. Rezultatul nu reprezintă o estimare de Elo.

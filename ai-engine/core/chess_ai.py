@@ -231,7 +231,7 @@ class ChessAI:
             return self.get_best_move_from_stockfish(board)
         return None
 
-    def get_best_move_from_stockfish(self, board: chess.Board, time_limit: float = 0.01) -> Optional[chess.Move]:
+    def get_best_move_from_stockfish(self, board: chess.Board, time_limit: float = 1.0) -> Optional[chess.Move]:
         if self.engine is None:
             return emergency_move(board, "stockfish_unavailable")
         if board.is_game_over():

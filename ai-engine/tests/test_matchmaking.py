@@ -9,7 +9,7 @@ def bot(name, rating):
 
 
 def test_distribution_and_results():
-    users = [bot(str(n), 2000+n*200) for n in range(5)]
+    users = [bot(str(n), 2001+n*200) for n in range(5)]
     rng = random.Random(18)
     counts = Counter(select(users, 'me', 2200, 'blitz', {}, [], 0, rng)[0] for _ in range(10000))
     print(counts)
@@ -29,12 +29,12 @@ def test_restart_cooldown_and_results(tmp_path, monkeypatch):
     history.db.close()
     history = History(path)
     assert history.db.execute('SELECT status FROM challenges').fetchone()[0] == 'declined'
-    users = [bot('RIVAL', 2000)]
-    assert history.reserve('rival', 'blitz', 2000) is None
+    users = [bot('RIVAL', 2001)]
+    assert history.reserve('rival', 'blitz', 2001) is None
     assert history.choose(users, 'me', 1800, 'blitz') is None
     stamp += COOLDOWN
-    assert history.choose(users, 'me', 1800, 'blitz') == ('rival', 2000)
-    history.sent(history.reserve('rival', 'blitz', 2000), 'game')
+    assert history.choose(users, 'me', 1800, 'blitz') == ('rival', 2001)
+    history.sent(history.reserve('rival', 'blitz', 2001), 'game')
     for _ in range(2):
         history.finished('game', 'rival', 'blitz', .5)
     assert history.db.execute('SELECT count(*) FROM games').fetchone()[0] == 1
@@ -85,14 +85,15 @@ def test_completed_game_mix(tmp_path):
     h = History(tmp_path/'mix.sqlite3')
     choose = lambda users: h.choose(users, 'me', 1800, 'blitz')
     assert choose([bot('low', 1999)]) is None
+    assert choose([bot('boundary', 2000)]) is None
     ratings = []
     for i in range(40):
-        pool = [bot('regular'+str(i), 2000), bot('elite'+str(i), 2500)]
+        pool = [bot('regular'+str(i), 2001), bot('elite'+str(i), 2500)]
         name, rating = choose(pool)
         if i == 3:
-            assert choose(pool[:1])[1] == 2000
+            assert choose(pool[:1])[1] == 2001
             assert choose(pool) == (name, 2500)
         h.finished(str(i), name, 'blitz', 0., rating)
         ratings.append(rating)
-    assert ratings == [2000, 2000, 2000, 2500] * 10
+    assert ratings == [2001, 2001, 2001, 2500] * 10
     h.db.close()

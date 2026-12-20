@@ -18,7 +18,7 @@ import sys
 import re
 import time
 from integrations.lichess.style import observe, weights
-from integrations.lichess.matchmaking import History, MIN_RATING
+from integrations.lichess.matchmaking import History
 from urllib.parse import urlencode, quote
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
@@ -94,7 +94,7 @@ def policy_move(bot, board, depth=DEFAULT_DEPTH, deadline=None, extend=False, so
 
 
 def choose_move(bot, board, strategy='mcts', simulations=4000, *, deadline=None, depth=DEFAULT_DEPTH, extend=False, soft_deadline=None):
-    if strategy not in ('model', 'mcts', 'hybrid') or (strategy != 'model' and simulations < 1):
+    if strategy not in ('model', 'mcts', 'hybrid', 'stockfish') or (strategy != 'model' and simulations < 1):
         raise ValueError('Expected model, hybrid or mcts with positive simulations')
     bot.is_white = board.turn
     bot.board = board
@@ -124,6 +124,9 @@ def choose_move(bot, board, strategy='mcts', simulations=4000, *, deadline=None,
         move = bot.get_best_move_from_model(board, top_n=3, depth=depth, deadline=deadline,
                                             extend_search=extend, shortlist=shortlist, soft_deadline=soft_deadline)
         mate = bot.last_mate
+    elif strategy == 'stockfish':
+        move = bot.get_best_move_from_stockfish(board, depth=depth, deadline=deadline)
+        mate = bot.last_mate
     elif strategy == 'model':
         move = policy_move(bot, board, depth, deadline, extend, soft_deadline)
         mate = bot.last_mate
@@ -143,7 +146,7 @@ def search_plan(state, color, depth, simulations, *, previous_extra=0):
     if remaining is None:
         return None, depth, simulations
     usable = max(0, remaining - 500) / 1000
-    inc = state.get(side + 'inc', 0) / 1000
+    inc = (state.get(side + 'inc') or 0) / 1000
     base = min(usable / 5, usable / 35 + 0.75 * inc)
     opponent = state.get(other + 'time')
     if opponent is None or usable < 30:
@@ -152,7 +155,7 @@ def search_plan(state, color, depth, simulations, *, previous_extra=0):
     # Credit both players with ten future increments. A short clock with a
     # large increment is less vulnerable than the same clock in sudden death.
     rival = opponent / 1000
-    rival_inc = state.get(other + 'inc', inc * 1000) / 1000
+    rival_inc = (state.get(other + 'inc', inc * 1000) or 0) / 1000
     lead = usable - rival
     ratio = (usable + 10 * inc) / max(1, rival + 10 * rival_inc)
     # Different entry and exit thresholds avoid switching tiers after each move.
@@ -245,10 +248,8 @@ def board_from_state(initial_fen, state):
 
 
 def challenge_allowed(challenge, allow_rated=False):
-    rating = (challenge.get('challenger') or {}).get('rating')
-    return (type(rating) is int and rating >= MIN_RATING
-            and challenge.get('variant', {}).get('key') == 'standard'
-            and challenge.get('speed') in ('bullet', 'blitz', 'rapid', 'classical')
+    """Incoming games have no rating or time-control filter."""
+    return ((challenge.get('variant') or {}).get('key') == 'standard'
             and (allow_rated or not challenge.get('rated', False)))
 
 
@@ -415,7 +416,7 @@ class Runner:
         first_search_ply = None
         forecasts = {}
         previous_clock = None
-        blitz = self.clock == "3+2"
+        blitz = False
         ponder = None
         try:
             while not self.stop.is_set():
@@ -436,7 +437,9 @@ class Runner:
                             opponent = player.get('id')
                             is_bot = player.get('title') == 'BOT'
                             bot.book_opponent = opponent
-                            speed = event.get('speed') or CLOCKS[self.clock or '3+2'][2]
+                            clock = event.get('clock') or {}
+                            speed = event.get('speed') or (event.get('perf') or {}).get('key') or (
+                                'correspondence' if event.get('daysPerTurn') else 'blitz')
                             rated = event.get('rated', False)
                             previous_clock = None
                             if self.strategy == 'mcts' and getattr(bot, 'mcts', None) is not None:
@@ -445,10 +448,14 @@ class Runner:
                                 profile = self.history.profile(opponent, speed)
                                 bot.mcts.opponent_profile = dict(profile, rating=player.get('rating') or 0)
                                 LOG.info('%s opponent=%s profile=%s', game_id, opponent, profile)
-                            if event.get('clock'):
-                                blitz = event['clock'].get('initial') == 180000
                             initial_fen = event.get('initialFen', 'startpos')
                             state = event['state']
+                            # A first gameFull can omit clock metadata. Never infer
+                            # incoming time controls from the outgoing --clock.
+                            initial = clock.get('initial')
+                            if initial is None and not state.get('moves'):
+                                initial = state.get('wtime')
+                            blitz = speed == 'blitz' and initial == 180000
                         elif event['type'] == 'gameState':
                             state = event
                         else:
@@ -459,7 +466,7 @@ class Runner:
                             current = state.get(other + 'time')
                             elapsed_ms = None
                             if current is not None and old is not None and index >= 2:
-                                elapsed_ms = max(0, old + state.get(other + 'inc', 0) - current)
+                                elapsed_ms = max(0, old + (state.get(other + 'inc') or 0) - current)
                             policy, prepared = ponder.forecast() if ponder else ((), ())
                             forecasts[index] = (fen, policy, prepared, elapsed_ms)
                         if state.get('status') not in ('created', 'started'):
@@ -590,7 +597,7 @@ class Runner:
                         previous_clock = (len(after.move_stack), after.fen(), state.get('btime' if color else 'wtime'))
                         if (self.ponder_seconds and not self.stop.is_set() and
                                 (budget is None or budget - elapsed > -0.1) and
-                                state.get('wtime' if color else 'btime', 60000) > 5000):
+                                (state.get('wtime' if color else 'btime') or 0) > 5000):
                             with self.lock:
                                 if (len(self.active) <= 1 and not self.searching and not after.is_game_over()
                                         and not (self.ponder_worker and self.ponder_worker.is_alive())):
@@ -675,9 +682,6 @@ class Runner:
                 busy = not ready or bool(self.active) or (self.pending is not None
                         and (self.auto_challenge or time.monotonic() < self.pending_until))
                 accept = not busy and challenge_allowed(challenge, self.allow_rated)
-                if self.clock:
-                    control = challenge.get("timeControl") or {}
-                    accept = accept and (control.get("limit"), control.get("increment")) == CLOCKS[self.clock][:2]
             if accept:
                 accept = not self.restore_games() and not self.outgoing()
                 if accept and not self.auto_challenge:
@@ -831,7 +835,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--token-file', type=Path, default=layout.SECRETS / 'token_lichess.txt')
     parser.add_argument('--model-path', type=Path, default=layout.PRODUCTION / DEFAULT_MODEL)
-    parser.add_argument('--strategy', choices=['model', 'mcts', 'hybrid'], default='mcts')
+    parser.add_argument('--strategy', choices=['model', 'mcts', 'hybrid', 'stockfish'], default='mcts')
     parser.add_argument('--ponder', action=argparse.BooleanOptionalAction, help='Predict one opponent reply and search while waiting')
     parser.add_argument('--ponder-seconds', type=float, default=5., help='Maximum background seconds per reply')
     parser.add_argument('--simulations', type=int, default=4000, help='Base MCTS simulations (default 4000, up to 2x with clock advantage)')
@@ -846,8 +850,8 @@ def main():
     parser.add_argument('--mcts-batch-size', type=int, default=32, help='Parallel MCTS leaves per inference')
     parser.add_argument('--threads', type=int, default=8, help='PyTorch CPU threads')
     parser.add_argument('--allow-rated', action='store_true', help='Also accept rated challenges')
-    parser.add_argument('--clock', choices=CLOCKS, help='Restrict incoming and outgoing challenges to this clock')
-    parser.add_argument('--auto-challenge', action='store_true', help='Automatically challenge online BOTs to rated games (default 3+2)')
+    parser.add_argument('--clock', choices=CLOCKS, help='Clock for outgoing challenges only (default 3+2)')
+    parser.add_argument('--auto-challenge', action='store_true', help='Automatically challenge online BOTs rated above 2000 to rated games (default 3+2)')
     parser.add_argument('--review-games', action=argparse.BooleanOptionalAction, default=True,
                         help='Queue offline Stockfish review after each finished game')
     parser.add_argument('--check', action='store_true', help='Check account/model without accepting or playing games')
@@ -930,7 +934,7 @@ def main():
     )
     runner.review_games = args.review_games
     LOG.info(
-        'Online. Accepting standard %s challenges (auto-challenge: %s).',
+        'Online. Accepting standard %s challenges at any rating and time control (auto-challenge >2000: %s).',
         'casual/rated' if runner.allow_rated else 'casual',
         'ON' if args.auto_challenge else 'OFF',
     )

@@ -10,25 +10,27 @@ from collections import defaultdict
 from statistics import mean
 
 from models.production_models import model_path
-from evaluation.benchmarks import postgame
+from evaluation.benchmarks import postgame, diagnostics
 from runtime.job_supervisor import atomic_json
 
 ROOT = Path(__file__).parent
 KIND = 'positions-v1'
-SIZES = {'conversion': 8, 'quick': 25, 'critical': 61, 'clocks': 29, 'standard': 500, 'full': 590}
+SIZES = {'ponder': 24, 'regression': 20, 'middle': 1000, 'overall': 1610, 'conversion': 8, 'quick': 25, 'critical': 61, 'clocks': 29, 'standard': 500, 'full': 590}
 
 
 def settings(data):
     config = {}
     for key, options in [('suite', (*SIZES, 'recent')), ('mode', ('policy', 'model', 'hybrid', 'mcts')),
-                         ('depth', (3, 5, 7)), ('milliseconds', (150, 500, 1000, 2000)),
-                         ('simulations', (32, 96, 256, 512)), ('judge', (10, 14, 18))]:
+                         ('depth', (3, 5, 7)), ('milliseconds', (150, 500, 1000, 2000, 4000)),
+                         ('simulations', (32, 96, 256, 512, 2048, 12000)), ('judge', (10, 14, 18))]:
         value = data.get(key)
         if type(value) not in (int, str) or value not in options:
             raise ValueError(f'Invalid {key}')
         config[key] = value
     model_path(data.get('model') if isinstance(data.get('model'), str) else '')
     config['model'] = data['model']
+    if config['suite'] == 'ponder' and config['mode'] != 'mcts':
+        raise ValueError('Ponder suite requires MCTS')
     if config['suite'] == 'recent':
         rows = postgame.snapshot()
         if not rows:
@@ -42,6 +44,22 @@ def settings(data):
 def positions(suite, recent=()):
     import chess
     from evaluation.benchmarks.replay_mistakes import cases
+    if suite == 'ponder':
+        for item in json.loads((ROOT/'ponder.json').read_text()):
+            board = chess.Board()
+            for uci in item['moves'].split():
+                board.push_uci(uci)
+            board.push_uci(item['reply'])
+            yield 'ponder', board, None, None, None
+    if suite == 'overall':
+        for part in ('regression', 'full', 'middle'):
+            yield from positions(part)
+    if suite == 'middle':
+        for fen in json.loads((ROOT/'middle1000.json').read_text()):
+            yield 'middlegame', chess.Board(fen), None, None, None
+    if suite == 'regression':
+        for item in json.loads((ROOT/'regression.json').read_text()):
+            yield item['category'], chess.Board(item['fen']), item.get('solution'), None, None
     if suite == 'recent':
         for row in recent:
             board = chess.Board(row['fen'])
@@ -72,7 +90,7 @@ def aggregate(rows):
     if not rows:
         return {'done': 0}
     times = sorted(r['ms'] for r in rows)
-    return dict(done=len(rows), acpl=round(mean(r['loss'] for r in rows), 2),
+    return dict(**diagnostics.metrics(rows), done=len(rows), acpl=round(mean(r['loss'] for r in rows), 2),
                 best=round(100*mean(r['best'] == r['move'] for r in rows), 2),
                 blunders=sum(r['loss'] >= 200 for r in rows),
                 meanMs=round(mean(times), 1), p95=times[math.ceil(.95*len(times))-1],
@@ -101,14 +119,37 @@ def evaluate(bot, engine, config, case):
     if clocks:
         state, extra = clocks
         normal, maximum, depth, sims = clock_limits(state, board.turn, config['depth'], sims, mode, extra)
+    bot.mcts.clock_ms = state.get('wtime' if board.turn else 'btime') if clocks else None
+    bot.mcts.last_review = {}
+    bot.mcts.last_exploration = {}
+    bot.mcts.last_table_hits = 0
+    bot.mcts.last_locked = False
     bot.mcts.reset_tree()
     bot.mcts._cache.clear()
     bot._recent_predictions.clear()
     bot.last_search = {}
     bot.last_iterations = []
     bot.last_depth = bot.mcts.last_simulations = 0
+    ponder_data = {}
+    ready = None
+    if category == 'ponder' and mode != 'policy':
+        from integrations.lichess.lichess_bot import Runner, Ponder
+        prior = board.copy()
+        reply = prior.pop()
+        task = Ponder(Runner(None, bot, 'offline', strategy=mode), prior, 7, depth, sims)
+        started = time.monotonic()
+        task.run()
+        policy, prepared = task.forecast()
+        ponder_data = dict(ponderMs=round((time.monotonic()-started)*1000),
+                           predicted=reply in policy[:1], prepared=reply in prepared,
+                           lines=len(prepared), actualReply=reply.uci())
     start = time.monotonic()
-    if mode == 'policy':
+    if ponder_data:
+        ready = task.consume(board, depth, sims)
+        ponder_data.update(reused=len(bot.mcts._cache), instant=ready is not None)
+    if ready is not None:
+        move = ready
+    elif mode == 'policy':
         move = bot.select_move(board, 'pure_model')
     else:
         move = choose_move(bot, board, mode, sims, deadline=start+maximum, depth=depth,
@@ -123,12 +164,18 @@ def evaluate(bot, engine, config, case):
     top, actual = [v['score'].pov(board.turn) for v in (info, chosen)]
     def cp(score):
         return max(-1000, min(1000, score.score(mate_score=10000)))
-    return dict(category=category, fen=board.fen(), move=move.uci(), best=best.uci(), original=original,
+    measured = task.results[reply][1][2] if ready is not None else bot
+    extra = diagnostics.telemetry(measured) if mode == 'mcts' else {}
+    extra.update(ponder_data)
+    return dict(**extra, allowedMate=(actual.mate() or 0)<0 and (top.mate() or 0)>=0,
+                lostWin=cp(top)>=200 and cp(actual)<=50,
+                missedCapture=board.is_capture(best) and cp(top)-cp(actual)>=100,
+                category=category, fen=board.fen(), move=move.uci(), best=best.uci(), original=original,
                 solution=target, loss=max(0, cp(top)-cp(actual)), score=str(actual), bestScore=str(top),
                 missedMate=(top.mate() or 0)>0 and (actual.mate() or 0)<=0,
                 ms=elapsed, budget=round(maximum*1000), depth=bot.last_depth,
                 iterations=getattr(bot, 'last_iterations', []),
-                nodes=bot.last_search.get('nodes', 0), simulations=bot.mcts.last_simulations,
+                nodes=bot.last_search.get('nodes', 0), simulations=0 if ready else bot.mcts.last_simulations,
                 clocks=clocks[0] if clocks else None)
 
 
@@ -150,16 +197,25 @@ def run(directory):
         config = settings(saved)
     bot = ChessAI(default_strategy='model', shared_inference=True, model_id=config['model'])
     bot.opening_config = ('off', 8)
+    if config['mode'] == 'mcts':
+        bot.mcts.batch_size = 32
+        digest_version = b'competitive-mcts-batch32'
+    else:
+        digest_version = b''
     rows = []
     items = list(positions(config['suite'], recent))
     if len(items) != config['total']:
         raise ValueError('Incomplete suite')
-    digest = hashlib.sha256()
+    digest = hashlib.sha256(digest_version)
     checks = {}
     if recent:
         digest.update(config["snapshot"].encode())
-    if config['suite'] == 'conversion':
-        content = (ROOT/'conversion.json').read_bytes()
+    if config['suite'] == 'ponder':
+        digest.update((ROOT/'ponder.json').read_bytes())
+    if config['suite'] in ('middle', 'overall'):
+        digest.update((ROOT/'middle1000.json').read_bytes())
+    if config['suite'] in ('conversion', 'regression', 'overall'):
+        content = (ROOT/('conversion.json' if config['suite']=='conversion' else 'regression.json')).read_bytes()
         digest.update(content)
         checks = {r['fen']: r for r in json.loads(content)}
     for name in ('search_500.json', 'critical.json', 'review_clocks.json', 'mistakes.json'):
@@ -173,11 +229,17 @@ def run(directory):
             if recent:
                 source = recent[len(rows)-1]
                 rows[-1].update(game=source['game'], ply=source['ply'])
-            if checks:
+            if checks and len(rows) <= len(checks):
                 row = rows[-1]
                 rule = checks[row['fen']]
+                if rule.get('game'):
+                    row.update(game=rule['game'], ply=item[1].ply()+1)
                 row['violation'] = (row['move'] in rule.get('avoid', [])
                                     or row['move'] != rule.get('solution', row['move']))
+            if len(rows) == len(items):
+                paired = diagnostics.previous_comparison(directory, config, meta, rows)
+                if paired:
+                    meta['paired'] = paired
             if len(rows) == 1 or len(rows) % 5 == 0 or len(rows) == len(items) or item[-1]:
                 atomic_json(directory/'report.json', dict(config=config, cases=rows, summary={**summary(rows), **meta}))
 

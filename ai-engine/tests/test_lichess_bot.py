@@ -18,15 +18,15 @@ def test_reconstruct_server_position():
     assert board.piece_at(chess.F3).piece_type==chess.KNIGHT
 
 
-def test_only_standard_live_casual_by_default():
+def test_standard_casual_any_rating_and_speed_by_default():
     challenge={'challenger':{'rating':2000},'variant':{'key':'standard'},'speed':'blitz','rated':False}
     assert challenge_allowed(challenge)
     for rating in (1999, None, "2000"):
-        assert not challenge_allowed({**challenge, "challenger": {"rating": rating}})
+        assert challenge_allowed({**challenge, "challenger": {"rating": rating}})
     assert not challenge_allowed({**challenge,'rated':True})
     assert challenge_allowed({**challenge,'rated':True},allow_rated=True)
     assert not challenge_allowed({**challenge,'variant':{'key':'chess960'}})
-    assert not challenge_allowed({**challenge,'speed':'ultraBullet'})
+    assert challenge_allowed({**challenge,'speed':'ultraBullet'})
 
 
 def auto_runner():
@@ -37,7 +37,7 @@ def auto_runner():
         {'out':[]} if path=='/api/challenge' else
         {'perfs':{'blitz':{'rating':1600}}} if path=='/api/account' else
         {'challenge':{'id':'outgoing1'}})
-    api.stream.return_value=iter([{'id':'otherbot','perfs':{'blitz':{'rating':2100},'bullet':{'rating':2000}}}])
+    api.stream.return_value=iter([{'id':'otherbot','perfs':{'blitz':{'rating':2100},'bullet':{'rating':2001}}}])
     runner=Runner(api,Mock(),'miguelv2_bot',auto_challenge=True)
     runner.connected=True
     return runner
@@ -294,3 +294,36 @@ def test_pending_outgoing_blocks_incoming():
     runner.event(dict(type='challenge',challenge=dict(id='inc', challenger={'id':'rival'},
                  variant={'key':'standard'},speed='blitz',rated=True)))
     runner.api.request.assert_called_with('/api/challenge/inc/decline', post=True)
+
+
+def test_outgoing_clock_does_not_limit_incoming_games(monkeypatch):
+    monkeypatch.setattr('integrations.lichess.lichess_bot.ready_for_game', lambda: True)
+    for speed, control in [
+        ('bullet', dict(type='clock', limit=60, increment=0)),
+        ('rapid', dict(type='clock', limit=600, increment=5)),
+        ('classical', dict(type='clock', limit=3600, increment=30)),
+        ('correspondence', dict(type='correspondence', daysPerTurn=3)),
+        ('correspondence', dict(type='unlimited')),
+    ]:
+        runner = auto_runner()
+        runner.clock = '3+2'
+        runner.event(dict(type='challenge', challenge=dict(
+            id='inc', challenger={'id': 'player', 'rating': 950},
+            variant={'key': 'standard'}, speed=speed, rated=True, timeControl=control)))
+        runner.api.request.assert_called_with('/api/challenge/inc/accept', post=True)
+        assert runner.pending == 'inc'
+
+
+def test_correspondence_move_without_increment():
+    runner = auto_runner()
+    runner.clock = '3+2'
+    runner.bot.mcts.last_mate = None
+    runner.bot.mcts.search.return_value = chess.Move.from_uci('e7e5')
+    runner.api.stream.return_value = iter([
+        dict(type='gameFull', white={'id': 'player'}, clock=None, daysPerTurn=3,
+             perf={'key': 'correspondence'}, state=dict(status='started', moves='e2e4',
+             wtime=259200000, btime=259200000, winc=None, binc=None)),
+        dict(type='gameState', status='resign', moves='e2e4 e7e5'),
+    ])
+    runner.game('corr')
+    runner.api.request.assert_called_once_with('/api/bot/game/corr/move/e7e5', post=True)
