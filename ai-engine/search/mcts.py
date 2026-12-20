@@ -14,6 +14,7 @@ import chess
 import logging
 from search.mate_search import forced_mate
 from search.policy_recovery import emergency_move
+from search.root_exploration import RootExploration
 from search.mcts_defense import pressure, review, tactical_pool
 from search.repetition import tactical_choice, verify_finish
 from search.endgames import root_solution, table_value
@@ -136,6 +137,7 @@ class MCTS:
         self.last_table_hits = 0
         self.last_q_batches = 0
         self.last_locked = False
+        self.last_exploration = {}
         self.last_reused = 0
         self.last_puct = c_puct
         self.draw_on_threefold = False
@@ -351,6 +353,9 @@ class MCTS:
         self.last_reused = root.visit_count
         self.last_puct = self.c_puct
         adaptive = competitive and deadline is not None
+        self.last_exploration = {}
+        exploration = (RootExploration(root.children, simulations, board)
+                       if competitive and len(root.children) >= 2 and simulations > 0 else None)
         cancel = getattr(self, "cancel_event", None)
         batch_cost = 0.
         previous_leader = None
@@ -401,18 +406,22 @@ class MCTS:
                              and max(recent_q) - min(recent_q) < .015
                              and first.visit_count >= 4 * second.visit_count
                              and not board.is_check() and pressure(board, board.turn) < 3)
-                if (ready and not contested and not disagreement
+                if (ready and (not exploration or exploration.phase >= 1) and not contested and not disagreement
                         and first.visit_count - second.visit_count > simulations - completed):
                     self.last_locked = True
                     break
 
+            forced = exploration.batch(current_batch) if exploration else []
             pending = []
             positions = {}
             seen = set()
             try:
-                for _ in range(current_batch):
+                for slot in range(current_batch):
                     node = root
                     sim_board = history.copy()
+                    if slot < len(forced):
+                        node = forced[slot]
+                        sim_board.push(node.move)
                     while node.is_expanded and node.children:
                         node = node.best_child(self.last_puct if node is root else self.c_puct)
                         sim_board.push(node.move)
@@ -470,6 +479,8 @@ class MCTS:
                 on_batch(root)
             if adaptive and positions:
                 batch_cost = max(batch_cost * .8, time.monotonic() - started)
+        if exploration:
+            self.last_exploration = exploration.report()
         return completed
 
     def shortlist(self, board, simulations, count, deadline=None):
@@ -515,6 +526,7 @@ class MCTS:
         self.last_table_hits = 0
         self.last_q_batches = 0
         self.last_locked = False
+        self.last_exploration = {}
         self.last_reused = 0
         self.last_puct = self.c_puct
         self.last_review = {}
@@ -565,6 +577,9 @@ class MCTS:
                                   policy={c.move: c.prior for c in root.children})
         else:
             best = root.best_move_by_visits()
+            if self.last_exploration and root.children:
+                # Quotas can produce tied visits when the clock interrupts a round.
+                best = max(root.children, key=lambda c: (c.visit_count, c.q_value, c.prior)).move
         if best is None or not board.is_legal(best):
             policy, _ = self._cache.get(self._position_key(board), ({}, 0.))
             best = emergency_move(board, "no_mcts_choice", deadline,
@@ -621,6 +636,8 @@ class MCTS:
                 best = tactical_choice(board, best, ranked_moves, deadline,
                                       rejected={c.move for c in root.children if c.visit_count and c.q_value < 0})
 
+            if self.last_exploration:
+                self.last_review["exploration"] = self.last_exploration
             if self.last_review:
                 self.last_review["final"] = best.uci()
                 if best != reviewed:

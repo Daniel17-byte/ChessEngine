@@ -124,3 +124,46 @@ def test_intensive_stable_vote_keeps_three_quarters():
         m._store(m._position_key(b), ({}, 0.))
     done = m._run_simulations(root, board, 2048, time.monotonic()+5, competitive=True)
     assert m.last_locked and done == 1536
+
+
+def test_root_quota_rescues_negative_first_evaluation():
+    m, b, _ = engine()
+    m.reset_tree()
+    moves = list(b.legal_moves)
+    late = moves[-1]
+    m._store(m._position_key(b), ({x: float(x == moves[0]) for x in moves}, 0.))
+    root = m._acquire_root(b)
+    def predict(items):
+        for pos, key in items:
+            first = pos.move_stack[0]
+            # One misleading evaluation, then a winning continuation.
+            score = (-.5 if len(pos.move_stack) == 1 else 1.) if first == late else 0.
+            value = score if pos.turn == b.turn else -score
+            m._store(key, ({x: 1/pos.legal_moves.count() for x in pos.legal_moves}, value))
+    m._evaluate_batch = predict
+    seen = []
+    m._run_simulations(root, b, 1024, time.monotonic()+5, competitive=True,
+                       on_batch=lambda r: seen.append(r.children[-1].q_value))
+    assert -.5 in seen and seen[-1] > .8
+    assert root.best_move_by_visits() == late
+    assert m.last_exploration['visited'] == len(moves)
+    assert all(c.virtual_loss == 0 for c in root.children)
+    assert not b.move_stack
+
+
+def test_reused_visits_and_progressive_quota():
+    from search.root_exploration import RootExploration
+    m, b, _ = engine()
+    m.reset_tree()
+    m._store(m._position_key(b), ({x: .05 for x in b.legal_moves}, 0.))
+    root = m._acquire_root(b)
+    root.children[0].visit_count = 50
+    plan = RootExploration(root.children, 12000, b)
+    for _ in range(1500):
+        batch = plan.batch(32)
+        if not batch and not plan.pending:
+            break
+        for c in batch:
+            c.visit_count += 1
+    counts = sorted((c.visit_count for c in root.children), reverse=True)
+    assert counts[4] >= 720 and counts[9] >= 220 and counts[17] >= 70 and min(counts) >= 20
