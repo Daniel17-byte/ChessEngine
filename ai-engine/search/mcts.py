@@ -16,7 +16,7 @@ import logging
 from search.batching import BatchPlan
 from search.transpositions import Predictions
 from search.mate_search import forced_mate, mate_plan, forcing_mate
-from search.policy_recovery import emergency_move
+from search.policy_recovery import PolicyExtension, emergency_move
 from search.opponent import ReplyCoverage, worst_replies
 from search.root_exploration import RootExploration
 from search.mcts_defense import pressure, review, tactical_pool
@@ -129,6 +129,7 @@ class MCTS:
         self.review_model = None
         self.rust = rust
         self.overlap_mps = os.getenv("CHESS_MPS_OVERLAP", "0") == "1"
+        self.rust_pipeline = os.getenv("CHESS_RUST_PIPELINE", "1") != "0"
         self.rust_board = os.getenv("CHESS_RUST_BOARD", "0") == "1"
         self.rust_tree = os.getenv("CHESS_RUST_TREE", "0") == "1"
         self.rust_rollouts = os.getenv("CHESS_RUST_ROLLOUTS", "0") == "1"
@@ -243,6 +244,15 @@ class MCTS:
         else:
             arr = np.stack([self.encode_fn(b) for b in boards], axis=0)
 
+        self._predict(items, arr, lambda: self._legal_batch(boards))
+
+    def _evaluate_native(self, items):
+        """Rust traversal already validated these positions and supplied raw keys."""
+        keys = [key for _, key in items]
+        arr = np.frombuffer(self.rust.encode_batch(keys), dtype=np.float32).reshape(-1, 18, 8, 8)
+        self._predict(items, arr, lambda: self.rust.legal_batch(keys, chess.Move))
+
+    def _predict(self, items, arr, legal_batch):
         overlap = self.overlap_mps and self.device.type == "mps"
         inp = torch.from_numpy(arr).to(self.device, non_blocking=overlap or self.device.type == "cuda")
 
@@ -257,30 +267,32 @@ class MCTS:
             else:
                 output = self.model(inp)
             # Generate moves while Metal runs, before either output forces a CPU sync.
-            legal = self._legal_batch(boards) if overlap else None
+            legal = legal_batch() if overlap else None
             if isinstance(output, tuple):
                 policy_logits, value_tensor = output
                 values = value_tensor.squeeze(-1).cpu().tolist()
             else:
                 policy_logits = output
-                values = [0.0] * len(boards)
+                values = [0.0] * len(items)
 
         logits_cpu = policy_logits.cpu()
         rows = logits_cpu.float().numpy() if self.move_index is not None else None
 
         if not overlap:
-            legal = self._legal_batch(boards)
+            legal = legal_batch()
         for i, (board, key) in enumerate(items):
             val = float(values[i])
             legal_moves = legal[i] if legal is not None else None
             if legal_moves is None:
+                if board is None:
+                    raise RuntimeError("Rust move generation rejected a native MCTS position")
                 legal_moves = list(board.legal_moves)
             if not legal_moves:
                 self._store(key, ({}, val))
                 continue
 
             row = rows[i] if rows is not None else logits_cpu[i]
-            if self.extension is not None:
+            if self.extension is not None and board is not None:
                 row = self.extension.extend(board, row)
             if rows is not None and kernels is not None:
                 self._store(key, (self.move_index.probabilities(legal_moves, row), val))
@@ -431,7 +443,7 @@ class MCTS:
         return self._resolve_nonterminal(node, sim_board, table_results, key)
 
     def _resolve_nonterminal(self, node, sim_board, table_results, key):
-        if self.draw_on_threefold and sim_board.occupied.bit_count() <= 7:
+        if self.draw_on_threefold and sim_board is not None and sim_board.occupied.bit_count() <= 7:
             # Keep clock-sensitive outcomes separate from neural predictions.
             tb_key = (key, sim_board.halfmove_clock)
             if tb_key not in table_results:
@@ -526,6 +538,12 @@ class MCTS:
         rollouts = (factory() if self.rust_rollouts and factory is not None
                     and type(board) is chess.Board and not board.chess960 else None)
         self.last_native_board = self._init_native_board(rollouts, history)
+        self.last_native_pipeline = (self.last_native_board and self.rust_pipeline
+                                     and hasattr(rollouts, 'enable_pipeline')
+                                     and (self.extension is None or type(self.extension) is PolicyExtension)
+                                     and getattr(self._resolve_nonterminal, '__func__', None) is MCTS._resolve_nonterminal)
+        if self.last_native_pipeline:
+            rollouts.enable_pipeline(self.extension.origins if self.extension else 0)
         run_batch = rollouts.batch if rollouts is not None else MCTS._python_batch
         while completed < simulations:
             if cancel is not None and cancel.is_set():

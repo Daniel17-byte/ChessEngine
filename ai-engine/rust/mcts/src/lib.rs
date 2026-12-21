@@ -1,4 +1,5 @@
 mod board;
+mod features;
 mod rollouts;
 mod table;
 mod tree;
@@ -125,6 +126,7 @@ fn has_moves(position: Position) -> Option<bool> {
 
 #[pymodule]
 fn mcts_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(features::encode_batch, m)?)?;
     m.add_class::<table::Predictions>()?;
     m.add_class::<tree::Node>()?;
     m.add_class::<rollouts::Rollouts>()?;

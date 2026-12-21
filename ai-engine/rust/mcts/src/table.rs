@@ -49,7 +49,7 @@ impl Predictions {
         self.entries.len()
     }
 
-    fn get(&self, py: Python<'_>, key: Position) -> Option<Py<PyAny>> {
+    pub(crate) fn get(&self, py: Python<'_>, key: Position) -> Option<Py<PyAny>> {
         self.entries.get(&key).map(|p| p.clone_ref(py))
     }
 

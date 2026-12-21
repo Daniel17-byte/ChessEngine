@@ -190,3 +190,21 @@ automate sunt cinci apariții și 150 de semimutări. Matul are prioritate.
 ```bash
 ./venv/bin/python -m evaluation.benchmarks.mcts_storage --board-only --device mps --positions 6 --simulations 12000
 ```
+
+### Codificarea nativă a pozițiilor MCTS
+
+Cu tabla și simulările Rust active, extensia actualizată codifică direct cele
+18 planuri float32 ale pozițiilor selectate. Cu arborele Rust activ folosește
+apeluri directe pentru selecție, vizite virtuale și actualizarea nodurilor.
+Cu tabela Rust activă verifică predicțiile în Rust. Syzygy și extensiile
+politicii pentru mutări lipsă păstrează accesul la poziția Python completă
+fără stivă. PyTorch execută în continuare rețeaua.
+
+După recompilare, comenzile existente cu `CHESS_RUST_ROLLOUTS=1` și
+`CHESS_RUST_BOARD=1` activează automat optimizarea. Pentru comparație poți
+seta `CHESS_RUST_PIPELINE=0`. Benchmarkul de mai jos păstrează aceleași
+setări ale arborelui, tablei, cache-ului și loturilor în ambele variante.
+
+```bash
+./venv/bin/python -m evaluation.benchmarks.mcts_storage --pipeline-only --device mps --positions 8 --simulations 12000
+```

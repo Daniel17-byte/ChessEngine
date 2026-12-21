@@ -1,5 +1,6 @@
 //! One search owns these snapshots. Nodes are identified by object identity,
 //! never by FEN: transpositions can have different repetition histories.
+use crate::{table::Predictions, tree::Node};
 use pyo3::{
     exceptions::PyTimeoutError,
     intern,
@@ -12,6 +13,8 @@ use std::collections::{HashMap, HashSet};
 #[derive(Default)]
 pub struct Rollouts {
     // Keep a strong reference to each node so its address cannot be recycled.
+    fast: bool,
+    extension_origins: u64,
     line: Option<crate::board::Line>,
     snapshots: HashMap<usize, (Py<PyAny>, Py<PyAny>)>,
 }
@@ -21,6 +24,11 @@ impl Rollouts {
     #[new]
     fn new() -> Self {
         Self::default()
+    }
+
+    fn enable_pipeline(&mut self, extension_origins: u64) {
+        self.extension_origins = extension_origins;
+        self.fast = self.line.is_some();
     }
 
     fn set_board(
@@ -60,6 +68,33 @@ impl Rollouts {
         } else {
             intern!(py, "children")
         };
+        let typed = self.fast && root.is_instance_of::<Node>();
+        let root_c: f64 = root_puct.extract()?;
+        let c: f64 = puct.extract()?;
+        let select = |node: &Bound<'py, PyAny>, at_root: bool| -> PyResult<Bound<'py, PyAny>> {
+            if typed {
+                return Ok(Node::best_child(
+                    node.downcast::<Node>()?,
+                    if at_root { root_c } else { c },
+                )?
+                .into_bound(py)
+                .into_any());
+            }
+            node.call_method1(
+                intern!(py, "best_child"),
+                (if at_root { &root_puct } else { &puct },),
+            )
+        };
+        let cache = engine.getattr(intern!(py, "_cache"))?;
+        let native_table = if typed && cache.hasattr(intern!(py, "table"))? {
+            cache
+                .getattr(intern!(py, "table"))?
+                .downcast_into::<Predictions>()
+                .ok()
+        } else {
+            None
+        };
+        let mut hits = 0usize;
         let forced_len = forced.len()?;
         let mut done = 0;
         let mut pending = Vec::new();
@@ -72,23 +107,27 @@ impl Rollouts {
                 let mut base = history;
                 path.clear();
                 let mut depth = 0;
-                while node.getattr(intern!(py, "is_expanded"))?.is_truthy()?
-                    && node.getattr(children)?.is_truthy()?
-                {
+                loop {
+                    let expanded = if typed {
+                        node.downcast::<Node>()?.try_borrow()?.has_children()
+                    } else {
+                        node.getattr(intern!(py, "is_expanded"))?.is_truthy()?
+                            && node.getattr(children)?.is_truthy()?
+                    };
+                    if !expanded {
+                        break;
+                    }
                     node = if depth == 0 && slot < forced_len {
                         forced.get_item(slot)?
                     } else if let (1, Some(c)) = (depth, coverage) {
                         let reply = c.call_method1(intern!(py, "select"), (&node,))?;
                         if reply.is_none() {
-                            node.call_method1(intern!(py, "best_child"), (&puct,))?
+                            select(&node, false)?
                         } else {
                             reply
                         }
                     } else {
-                        node.call_method1(
-                            intern!(py, "best_child"),
-                            (if depth == 0 { &root_puct } else { &puct },),
-                        )?
+                        select(&node, depth == 0)?
                     };
                     depth += 1;
                     if self.line.is_some() {
@@ -110,17 +149,47 @@ impl Rollouts {
                     .transpose()?;
                 let (board, key) = if let Some((key, half, full, promoted, terminal)) = native {
                     if let Some(value) = terminal {
-                        engine.call_method1(intern!(py, "_backpropagate"), (&node, value))?;
+                        if typed {
+                            Node::backup(node.downcast::<Node>()?, value);
+                        } else {
+                            engine.call_method1(intern!(py, "_backpropagate"), (&node, value))?;
+                        }
                         done += 1;
                         continue;
                     }
+                    // Preserve exact clocks and promoted bits for Syzygy and
+                    // policy extensions that evaluate moves on a Python board.
+                    let us = if key.8 { key.6 } else { key.7 };
+                    let needs_board = !self.fast
+                        || (key.6 | key.7).count_ones() <= 7
+                        || self.extension_origins & us != 0;
+                    // Preserve terminal and tablebase precedence over neural hits.
+                    if let Some(table) = native_table.as_ref().filter(|_| !needs_board) {
+                        let cached = table.try_borrow()?.get(py, key);
+                        if let Some(prediction) = cached {
+                            Node::apply_prediction(node.downcast::<Node>()?, prediction.bind(py))?;
+                            hits += 1;
+                            done += 1;
+                            continue;
+                        }
+                    }
                     let key = key.into_pyobject(py)?;
-                    let board = engine
-                        .call_method1(intern!(py, "_leaf_board"), (&key, half, full, promoted))?;
-                    let resolved = engine.call_method1(
-                        intern!(py, "_resolve_nonterminal"),
-                        (&node, &board, tables, &key),
-                    )?;
+                    let board = if needs_board {
+                        engine.call_method1(
+                            intern!(py, "_leaf_board"),
+                            (&key, half, full, promoted),
+                        )?
+                    } else {
+                        py.None().into_bound(py)
+                    };
+                    let resolved = if native_table.is_some() && !needs_board {
+                        key.into_any()
+                    } else {
+                        engine.call_method1(
+                            intern!(py, "_resolve_nonterminal"),
+                            (&node, &board, tables, &key),
+                        )?
+                    };
                     (board, resolved)
                 } else {
                     let board = if path.is_empty() {
@@ -151,7 +220,11 @@ impl Rollouts {
                     break;
                 }
                 positions.call_method1(intern!(py, "setdefault"), (&key, &board))?;
-                engine.call_method1(intern!(py, "_apply_virtual_loss"), (&node,))?;
+                if typed {
+                    Node::adjust_loss(node.downcast::<Node>()?, 1);
+                } else {
+                    engine.call_method1(intern!(py, "_apply_virtual_loss"), (&node,))?;
+                }
                 pending.push((node, key));
             }
             if !pending.is_empty() {
@@ -161,21 +234,49 @@ impl Rollouts {
                     }
                 }
                 let items = PyList::new(py, positions.iter().map(|(key, b)| (b, key)))?;
-                engine.call_method1(intern!(py, "_evaluate_batch"), (items,))?;
+                let evaluate = if self.fast {
+                    intern!(py, "_evaluate_native")
+                } else {
+                    intern!(py, "_evaluate_batch")
+                };
+                engine.call_method1(evaluate, (items,))?;
             }
             Ok(())
         })();
         for (node, _) in &pending {
-            engine.call_method1(intern!(py, "_revert_virtual_loss"), (node,))?;
+            if typed {
+                Node::adjust_loss(node.downcast::<Node>()?, -1);
+            } else {
+                engine.call_method1(intern!(py, "_revert_virtual_loss"), (node,))?;
+            }
+        }
+        if hits != 0 {
+            let previous = engine
+                .getattr(intern!(py, "cache_hits"))?
+                .extract::<usize>()?;
+            engine.setattr(intern!(py, "cache_hits"), previous + hits)?;
         }
         result?;
         let misses = engine
             .getattr(intern!(py, "cache_misses"))?
             .extract::<usize>()?;
         engine.setattr(intern!(py, "cache_misses"), misses + pending.len())?;
-        let cache = engine.getattr(intern!(py, "_cache"))?;
         for (node, key) in &pending {
-            let prediction = cache.get_item(key)?;
+            let prediction = if let Some(table) = &native_table {
+                table
+                    .try_borrow()?
+                    .get(py, key.extract()?)
+                    .ok_or_else(|| {
+                        pyo3::exceptions::PyKeyError::new_err("Missing MCTS prediction")
+                    })?
+                    .into_bound(py)
+            } else {
+                cache.get_item(key)?
+            };
+            if typed {
+                Node::apply_prediction(node.downcast::<Node>()?, &prediction)?;
+                continue;
+            }
             engine.call_method1(
                 intern!(py, "_expand_from_cached"),
                 (node, prediction.get_item(0)?),

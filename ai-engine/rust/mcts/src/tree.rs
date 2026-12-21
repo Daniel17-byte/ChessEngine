@@ -60,6 +60,17 @@ impl Node {
         self.q_value() + c * self.prior * scale / (1 + self.visit_count + self.virtual_loss) as f64
     }
 
+    pub(crate) fn apply_prediction(
+        node: &Bound<'_, Self>,
+        result: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        if !node.try_borrow()?.is_expanded {
+            Self::expand(node, result.get_item(0)?.downcast::<PyDict>()?)?;
+        }
+        Self::backup(node, result.get_item(1)?.extract()?);
+        Ok(())
+    }
+
     fn update_path(slf: &Bound<'_, Self>, mut update: impl FnMut(&mut Self)) {
         let py = slf.py();
         let mut current = Some(slf.clone());
@@ -117,7 +128,7 @@ impl Node {
     }
 
     #[pyo3(signature=(c_puct=1.5))]
-    fn best_child(slf: &Bound<'_, Self>, c_puct: f64) -> PyResult<Py<Node>> {
+    pub(crate) fn best_child(slf: &Bound<'_, Self>, c_puct: f64) -> PyResult<Py<Node>> {
         let mut n = slf.try_borrow_mut()?;
         let scale = ((n.visit_count + n.virtual_loss).max(1) as f64).sqrt();
         let mut best = 0;
@@ -139,7 +150,7 @@ impl Node {
     }
 
     #[getter]
-    fn has_children(&self) -> bool {
+    pub(crate) fn has_children(&self) -> bool {
         !self.children.is_empty()
     }
 
@@ -162,7 +173,7 @@ impl Node {
             .and_then(|n| n.borrow(py).r#move.as_ref().map(|m| m.clone_ref(py))))
     }
 
-    fn expand(slf: &Bound<'_, Self>, priors: &Bound<'_, PyDict>) -> PyResult<()> {
+    pub(crate) fn expand(slf: &Bound<'_, Self>, priors: &Bound<'_, PyDict>) -> PyResult<()> {
         let mut children = Vec::with_capacity(priors.len());
         for (mv, p) in priors.iter() {
             children.push(Edge::Pending(mv.unbind(), p.extract()?));
@@ -173,13 +184,13 @@ impl Node {
         Ok(())
     }
 
-    fn adjust_loss(slf: &Bound<'_, Self>, delta: i32) {
+    pub(crate) fn adjust_loss(slf: &Bound<'_, Self>, delta: i32) {
         Self::update_path(slf, |n| {
             n.virtual_loss = (n.virtual_loss + delta as i64).max(0)
         });
     }
 
-    fn backup(slf: &Bound<'_, Self>, mut value: f64) {
+    pub(crate) fn backup(slf: &Bound<'_, Self>, mut value: f64) {
         Self::update_path(slf, |n| {
             n.visit_count += 1;
             n.total_value -= value;

@@ -32,6 +32,9 @@ def test_ordered_move_batches_and_terminal_states():
             boards.append(b.copy(stack=False))
             b.push(rng.choice(list(b.legal_moves)))
     keys = [MCTS._position_key(b) for b in boards]
+    from training.common.encoding import _encode_board_numpy
+    encoded = np.frombuffer(rust.encode_batch(keys), dtype=np.float32).reshape(-1, 18, 8, 8)
+    np.testing.assert_array_equal(encoded, np.stack([_encode_board_numpy(b) for b in boards]))
     rows = rust.legal_batch(keys, chess.Move)
     for board, key, moves in zip(boards, keys, rows, strict=True):
         assert moves == list(board.legal_moves), board.fen()
@@ -66,7 +69,7 @@ def test_root_statistics_identical(competitive, rust_tree):
             return torch.zeros(len(x), 1), torch.full((len(x), 1), .2)
 
     engine = MCTS(Fixed(), torch.device('cpu'), {}, [], lambda b: np.zeros((18,8,8), np.float32))
-    engine.rust_rollouts = True
+    engine.rust_rollouts = engine.rust_board = engine.rust_pipeline = True
     engine.rust_tree = rust_tree
     engine.draw_on_threefold = competitive
     b = chess.Board()
@@ -290,3 +293,62 @@ def test_native_board_random_positions():
             moves.append(move.uci())
             b.push(move)
         check_native_path(root, moves)
+
+
+def test_native_policy_missing_promotions():
+    from core.chess_ai import inference_policy, move_list
+    b = chess.Board('4r2k/3P2pp/8/8/8/8/5PPP/6K1 w - - 0 1')
+    model = Mock(side_effect=lambda x: torch.zeros(len(x), len(move_list)))
+    engine = MCTS(model, torch.device('cpu'), inference_policy.mapping, move_list,
+                  lambda b: np.zeros((18, 8, 8), np.float32))
+    engine.rust = rust
+    engine.extension = inference_policy
+    key = engine._position_key(b)
+    engine._evaluate_batch([(b, key)])
+    reference = engine._cache[key]
+    engine.clear_cache()
+    engine._evaluate_native([(b, key)])
+    assert engine._cache[key] == reference
+    assert all(reference[0][m] > 0 for m in inference_policy.extra)
+
+
+def test_native_pipeline_releases_losses_on_failure():
+    pytest.importorskip('fastgame.board_encode')
+    b = chess.Board()
+    m = MCTS(Mock(side_effect=TimeoutError), torch.device('cpu'), {}, [], None)
+    m.rust = rust
+    m.rust_tree = m.rust_board = m.rust_pipeline = m.rust_rollouts = m.rust_tt = True
+    m._cache = m.new_cache()
+    m._store(m._position_key(b), (dict.fromkeys(b.legal_moves, .05), 0.))
+    root = m._acquire_root(b)
+    with pytest.raises(TimeoutError):
+        m._run_simulations(root, b, 8)
+    assert m.last_native_pipeline and not root.virtual_loss
+    assert all(not child.virtual_loss for child in root.children)
+    assert not root.visit_count and not b.move_stack
+
+
+def test_native_features_reject_invalid_en_passant():
+    key = MCTS._position_key(chess.Board())
+    with pytest.raises(ValueError):
+        rust.encode_batch([(*key[:-1], 64)])
+
+
+def test_pipeline_restores_board_for_promotion_extension():
+    pytest.importorskip('fastgame.board_encode')
+    from core.chess_ai import inference_policy, move_list
+
+    board = chess.Board('4r2k/3P2pp/8/8/8/8/5PPP/6K1 b - - 0 1')
+    move = board.parse_uci('h7h6')
+    model = Mock(side_effect=lambda x: torch.zeros(len(x), len(move_list)))
+    m = MCTS(model, torch.device('cpu'), inference_policy.mapping, move_list, None)
+    m.extension = inference_policy
+    m.rust = rust
+    m.rust_tree = m.rust_board = m.rust_pipeline = m.rust_rollouts = True
+    m._store(m._position_key(board), ({move: 1.}, 0.))
+    root = m._acquire_root(board)
+    m._run_simulations(root, board, 1)
+    assert m.last_native_pipeline
+    board.push(move)
+    priors, _ = m._cache[m._position_key(board)]
+    assert all(priors[extra] > 0 for extra in inference_policy.extra)
