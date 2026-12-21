@@ -83,13 +83,12 @@ The UCI adapter is `integrations/uci/miguel_uci.py`; its stdout is reserved for 
 
 Modulul din `rust/mcts` generează mutările legale în loturi și verifică dacă
 există mutări la frunzele arborelui. Bucla Rust selectează ramurile, grupează
-pozițiile pentru inferență și coordonează actualizarea arborelui. Reține până la
+pozițiile pentru inferență și coordonează actualizarea arborelui. Cu tabla Python, reține până la
 512 poziții per căutare, separat pe ramuri, până la adâncimea de 12 semimutări.
 Căutarea poate continua mai adânc. Modulul este comun partidelor locale, botului
 Lichess și generării de exemple prin self-play în Mirror Match. PyTorch face
 inferența și antrenarea. Arborele PUCT folosește în continuare extensia Cython
-când aceasta este disponibilă. Istoricul repetițiilor, regulile de remiză și
-pozițiile Chess960 sunt gestionate în Python.
+când aceasta este disponibilă. Chess960 păstrează traseul Python.
 
 Pe macOS sau Linux, cu Rust și Cargo instalate, rulează comenzile următoare din `ai-engine`.
 
@@ -173,4 +172,21 @@ Numărul de noduri complete este măsurat după colectarea obiectelor nefolosite
 sh scripts/build_mcts_rust.sh
 ./venv/bin/python -m evaluation.benchmarks.mcts_storage --device mps --positions 16 --simulations 2048
 ./venv/bin/python -m evaluation.benchmarks.mcts_storage --device mps --positions 6 --simulations 12000
+```
+
+### Tabla Rust în simulări
+
+Activează `CHESS_RUST_ROLLOUTS=1` și `CHESS_RUST_BOARD=1` după recompilare.
+Rust preia istoricul reversibil, păstrează calea curentă și revine la ultimul
+nod comun între două simulări. Pentru inferență și Syzygy construiește o
+poziție Python fără stiva de mutări. Evaluatorii personalizați, pozițiile
+incompatibile și instalările fără codificatorul Cython folosesc tabla Python.
+
+În simulările competitive cu `draw_on_threefold`, remiza se evaluează la
+a treia apariție sau după 100 de semimutări fără captură ori mutare de pion,
+conform pragului Lichess. În simulările fără revendicarea remizei pragurile
+automate sunt cinci apariții și 150 de semimutări. Matul are prioritate.
+
+```bash
+./venv/bin/python -m evaluation.benchmarks.mcts_storage --board-only --device mps --positions 6 --simulations 12000
 ```

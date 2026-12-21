@@ -1,3 +1,4 @@
+mod board;
 mod rollouts;
 mod table;
 mod tree;

@@ -129,6 +129,7 @@ class MCTS:
         self.review_model = None
         self.rust = rust
         self.overlap_mps = os.getenv("CHESS_MPS_OVERLAP", "0") == "1"
+        self.rust_board = os.getenv("CHESS_RUST_BOARD", "0") == "1"
         self.rust_tree = os.getenv("CHESS_RUST_TREE", "0") == "1"
         self.rust_rollouts = os.getenv("CHESS_RUST_ROLLOUTS", "0") == "1"
         self.model = model
@@ -380,8 +381,10 @@ class MCTS:
         return root
 
     def _terminal(self, board, key):
-        # Only standard boards use Rust. Python owns the reversible history
-        # and handles variants, the 75-move threshold and unusual positions.
+        # Lichess and competitive play use the 50-move threshold. Self-play
+        # without claims uses automatic FIDE draws. _terminal_value checks mate first.
+        if self.draw_on_threefold and board.halfmove_clock >= 100 and type(board) is chess.Board:
+            return True
         if (self.rust and type(board) is chess.Board and not board.chess960
                 and board.halfmove_clock < 150):
             has_moves = self.rust.has_moves(key)
@@ -390,6 +393,34 @@ class MCTS:
                         or board.is_repetition(3 if self.draw_on_threefold else 5))
         return board.is_game_over() or (self.draw_on_threefold and board.is_repetition(3))
 
+    @staticmethod
+    def _leaf_board(key, half, full, promoted):
+        """Stackless inference/Syzygy view. Rust has already checked history."""
+        board = chess.Board(None)
+        (board.pawns, board.knights, board.bishops, board.rooks, board.queens,
+         board.kings, white, black, board.turn, board.castling_rights, board.ep_square) = key
+        board.occupied_co[True], board.occupied_co[False] = white, black
+        board.occupied = white | black
+        board.promoted = promoted
+        board.halfmove_clock, board.fullmove_number = half, full
+        return board
+
+    def _init_native_board(self, rollouts, history):
+        # Custom evaluators can depend on the complete python-chess move stack.
+        if (not self.rust_board or not hasattr(rollouts, 'set_board')
+                or getattr(self._evaluate_batch, '__func__', None) is not MCTS._evaluate_batch
+                or not HAS_CYTHON_BATCH or cy_encode_board_batch is None
+                or not history.is_valid() or not 0 <= history.halfmove_clock < 150
+                or not 1 <= history.fullmove_number < 2**31):
+            return False
+        cursor = history.copy()
+        keys = [self._position_key(cursor)]
+        while cursor.move_stack:
+            cursor.pop()
+            keys.append(self._position_key(cursor))
+        return rollouts.set_board(keys[::-1], history.halfmove_clock, history.fullmove_number,
+                                  history.promoted, self.draw_on_threefold)
+
     def _resolve_leaf(self, node, sim_board, table_results):
         """Back up exact or cached values immediately, otherwise request inference."""
         key = self._position_key(sim_board)
@@ -397,6 +428,9 @@ class MCTS:
             self._backpropagate(node, _terminal_value(sim_board))
             return None
 
+        return self._resolve_nonterminal(node, sim_board, table_results, key)
+
+    def _resolve_nonterminal(self, node, sim_board, table_results, key):
         if self.draw_on_threefold and sim_board.occupied.bit_count() <= 7:
             # Keep clock-sensitive outcomes separate from neural predictions.
             tb_key = (key, sim_board.halfmove_clock)
@@ -491,6 +525,7 @@ class MCTS:
         factory = getattr(self.rust, "Rollouts", None)
         rollouts = (factory() if self.rust_rollouts and factory is not None
                     and type(board) is chess.Board and not board.chess960 else None)
+        self.last_native_board = self._init_native_board(rollouts, history)
         run_batch = rollouts.batch if rollouts is not None else MCTS._python_batch
         while completed < simulations:
             if cancel is not None and cancel.is_set():

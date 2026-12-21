@@ -205,3 +205,88 @@ def test_lazy_edges_keep_selected_node_and_order():
     selected.adjust_loss(-1)
     assert [c.move for c in root.children] == moves
     assert selected is root.children[0]
+
+
+def check_native_path(board, moves, threefold=True):
+    """Run one selected line, comparing its leaf with a full python-chess replay."""
+    cursor = board.copy(stack=board.halfmove_clock)
+    keys = [MCTS._position_key(cursor)]
+    while cursor.move_stack:
+        cursor.pop()
+        keys.append(MCTS._position_key(cursor))
+    runner = rust.Rollouts()
+    assert runner.set_board(keys[::-1], board.halfmove_clock, board.fullmove_number,
+                            board.promoted, threefold)
+    expected = board.copy()
+    node = root = rust.Node()
+    for uci in moves:
+        move = expected.parse_uci(uci)
+        expected.push(move)
+        node.expand({move: 1.})
+        node = node.children[0]
+    m = MCTS(Mock(), 'cpu', {}, [], None)
+    m.draw_on_threefold = threefold
+    key = m._position_key(expected)
+    seen = []
+
+    def resolve(leaf, position, tables, pos_key):
+        assert leaf is node
+        assert pos_key == key == m._position_key(position)
+        assert position.fen(en_passant='fen', promoted=True) == expected.fen(en_passant='fen', promoted=True)
+        seen.append(position)
+        leaf.backup(.25)
+
+    m._resolve_nonterminal = resolve
+    assert runner.batch(m, root, board, 1, [], None, {}, None) == (1, False)
+    terminal = expected.is_game_over() or (threefold and (expected.is_repetition(3) or expected.is_fifty_moves()))
+    assert m._terminal(expected, key) == terminal
+    assert bool(seen) == (not terminal)
+    assert node.total_value == (1. if expected.is_checkmate() else 0. if terminal else -.25)
+
+
+@pytest.mark.parametrize('fen,line', [
+    ('r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1', 'e1c1 e8g8'),
+    ('7k/8/8/3pP3/4K3/8/8/8 w - d6 0 1', 'e5d6'),
+    ('7k/P7/8/8/8/8/1p6/4K3 w - - 0 48', 'a7a8n b2b1q'),
+    ('7k/8/5KQ1/8/8/8/8/8 w - - 149 80', 'g6g7'),
+    ('7k/8/5KQ1/8/8/8/8/8 w - - 149 80', 'g6g5'),
+    ('7k/8/5KQ1/8/8/8/8/8 w - - 99 80', 'g6g5'),
+    ('7k/8/5KQ1/8/8/8/8/8 w - - 99 80', 'g6g7'),
+    ('7k/8/5KQ1/8/8/8/P7/8 w - - 99 80', 'a2a4'),
+    ('7k/8/5KQ1/6r1/8/8/8/8 w - - 99 80', 'g6g5'),
+    ('7k/8/5KQ1/8/8/8/8/8 w - - 0 1', 'g6f7'),
+    ('7k/8/8/8/8/8/3r4/2B1K3 w - - 0 1', 'c1d2'),
+])
+def test_native_board_special_moves(fen, line):
+    for competitive in (True, False):
+        check_native_path(chess.Board(fen), line.split(), competitive)
+
+
+@pytest.mark.parametrize('threefold', [True, False])
+def test_native_board_repetition_crosses_search_root(threefold):
+    b = chess.Board()
+    cycle = 'g1f3 g8f6 f3g1 f6g8'.split()
+    for uci in cycle + cycle[:2]:
+        b.push_uci(uci)
+    check_native_path(b, cycle[2:], threefold)
+    if not threefold:
+        check_native_path(b, cycle[2:] + cycle * 2, False)
+
+
+def test_native_board_random_positions():
+    rng = random.Random(37)
+    for _ in range(50):
+        b = chess.Board()
+        for _ in range(rng.randrange(50)):
+            if b.is_game_over():
+                break
+            b.push(rng.choice(list(b.legal_moves)))
+        root = b.copy()
+        moves = []
+        for _ in range(12):
+            if b.is_game_over():
+                break
+            move = rng.choice(list(b.legal_moves))
+            moves.append(move.uci())
+            b.push(move)
+        check_native_path(root, moves)

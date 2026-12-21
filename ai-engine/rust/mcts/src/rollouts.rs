@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Default)]
 pub struct Rollouts {
     // Keep a strong reference to each node so its address cannot be recycled.
+    line: Option<crate::board::Line>,
     snapshots: HashMap<usize, (Py<PyAny>, Py<PyAny>)>,
 }
 
@@ -20,6 +21,18 @@ impl Rollouts {
     #[new]
     fn new() -> Self {
         Self::default()
+    }
+
+    fn set_board(
+        &mut self,
+        keys: Vec<crate::Position>,
+        half: u32,
+        full: u32,
+        promoted: u64,
+        threefold: bool,
+    ) -> bool {
+        self.line = crate::board::Line::new(keys, half, full, promoted, threefold);
+        self.line.is_some()
     }
 
     fn __len__(&self) -> usize {
@@ -78,7 +91,11 @@ impl Rollouts {
                         )?
                     };
                     depth += 1;
-                    if let Some((_, snapshot)) = self.snapshots.get(&(node.as_ptr() as usize)) {
+                    if self.line.is_some() {
+                        path.push(node.clone());
+                    } else if let Some((_, snapshot)) =
+                        self.snapshots.get(&(node.as_ptr() as usize))
+                    {
                         base = snapshot.bind(py);
                         path.clear();
                     } else {
@@ -86,24 +103,46 @@ impl Rollouts {
                     }
                 }
                 let id = node.as_ptr() as usize;
-                let board = if path.is_empty() {
-                    base.clone()
+                let native = self
+                    .line
+                    .as_mut()
+                    .map(|line| line.follow(py, &path))
+                    .transpose()?;
+                let (board, key) = if let Some((key, half, full, promoted, terminal)) = native {
+                    if let Some(value) = terminal {
+                        engine.call_method1(intern!(py, "_backpropagate"), (&node, value))?;
+                        done += 1;
+                        continue;
+                    }
+                    let key = key.into_pyobject(py)?;
+                    let board = engine
+                        .call_method1(intern!(py, "_leaf_board"), (&key, half, full, promoted))?;
+                    let resolved = engine.call_method1(
+                        intern!(py, "_resolve_nonterminal"),
+                        (&node, &board, tables, &key),
+                    )?;
+                    (board, resolved)
                 } else {
-                    let b = base.call_method0(intern!(py, "copy"))?;
-                    for child in &path {
-                        b.call_method1(
-                            intern!(py, "push"),
-                            (child.getattr(intern!(py, "move"))?,),
-                        )?;
-                    }
-                    // Bound retained history even in long searches.
-                    if depth <= 12 && self.snapshots.len() < 512 {
-                        self.snapshots
-                            .insert(id, (node.clone().unbind(), b.clone().unbind()));
-                    }
-                    b
+                    let board = if path.is_empty() {
+                        base.clone()
+                    } else {
+                        let b = base.call_method0(intern!(py, "copy"))?;
+                        for child in &path {
+                            b.call_method1(
+                                intern!(py, "push"),
+                                (child.getattr(intern!(py, "move"))?,),
+                            )?;
+                        }
+                        // Bound retained history even in long searches.
+                        if depth <= 12 && self.snapshots.len() < 512 {
+                            self.snapshots
+                                .insert(id, (node.clone().unbind(), b.clone().unbind()));
+                        }
+                        b
+                    };
+                    let key = resolve.call1((&node, &board, tables))?;
+                    (board, key)
                 };
-                let key = resolve.call1((&node, &board, tables))?;
                 if key.is_none() {
                     done += 1;
                     continue;

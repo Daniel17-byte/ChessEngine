@@ -17,8 +17,11 @@ def main():
     parser.add_argument('--positions', type=int, default=12)
     parser.add_argument('--simulations', type=int, default=2048)
     parser.add_argument('--device', choices=['mps', 'cpu', 'cuda'], default='cpu')
+    parser.add_argument('--board-only', action='store_true', help='Compare Rust board traversal only')
     parser.add_argument('--tt-only', action='store_true', help='Use lazy Rust nodes in both arms')
     args = parser.parse_args()
+    if args.board_only and args.tt_only:
+        parser.error('Choose one comparison')
     if min(args.simulations, args.positions) < 1:
         parser.error('Use positive counts')
     os.environ['CHESS_INFERENCE_DEVICE'] = args.device
@@ -38,8 +41,9 @@ def main():
         results = []
         for enabled in (bool(i % 2), not bool(i % 2)):
             m.reset_tree()
-            m.rust_tree = m.rust_rollouts = enabled or args.tt_only
-            m.rust_tt = enabled
+            m.rust_tree = m.rust_rollouts = enabled or args.tt_only or args.board_only
+            m.rust_tt = enabled or args.board_only
+            m.rust_board = enabled and args.board_only
             m._cache = m.new_cache()
             m.clear_cache()
             gc.collect()
@@ -47,6 +51,8 @@ def main():
             root = m._acquire_root(board)
             visits = m._run_simulations(root, board, args.simulations, float('inf'), competitive=True)
             duration = time.monotonic() - start
+            if m.rust_board and not m.last_native_board:
+                raise RuntimeError('Rust board unavailable for this search')
             results.append((root.best_move_by_visits(),
                             [(c.move, c.visit_count, c.total_value) for c in root.children]))
             if i:
