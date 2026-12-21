@@ -6,7 +6,7 @@ import time
 import chess
 import torch
 
-from fastgame.tactics import gain, quiet, see
+from search.tactical_kernels import gain, quiet, see
 from search.mate_search import forced_mate
 
 LOG = logging.getLogger(__name__)

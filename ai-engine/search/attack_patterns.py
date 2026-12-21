@@ -5,6 +5,7 @@ import chess
 
 from fastgame.tactics import VALUES
 from search.mate_search import forcing_mate
+from search import tactical_kernels as kernels
 
 
 def king_attackers(board, enemy):
@@ -26,6 +27,11 @@ def snapshot(board):
 
 def patterns(board, move, before, captured):
     """Called after push. Keep only threats newly introduced by this move."""
+    if kernels.standard(board) and hasattr(kernels.backend, 'motifs'):
+        labels = kernels.backend.motifs(kernels.key(board), move.from_square, move.to_square,
+                                        *before, captured)
+        if labels is not None:
+            return labels
     enemy = board.turn
     side = not enemy
     old_ring, previous = before

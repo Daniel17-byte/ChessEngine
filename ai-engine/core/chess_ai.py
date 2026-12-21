@@ -30,7 +30,7 @@ from search.repetition import tactical_choice, material
 from search.endgames import root_solution, table_value
 from search.mobility import defenses, inactivity, pawn_attacks, trap_threats, trapped
 from search.opening_book import book_move, validate_book
-from fastgame.tactics import quiet, balance, see
+from search.tactical_kernels import quiet, balance, see
 from search.alpha_beta import Search
 from search.mate_search import DEFAULT_DEPTH, forced_mate, forcing_mate
 

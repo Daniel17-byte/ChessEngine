@@ -3,8 +3,9 @@ import time
 
 import chess
 
-from fastgame.tactics import balance, gain, quiet, see
+from search.tactical_kernels import balance, gain, quiet, see
 from search.alpha_beta import Search
+from search import tactical_kernels as kernels
 from search.opponent import reply_width
 from search.attack_patterns import patterns, prove_attack, snapshot
 from search.native_search import adaptive
@@ -87,6 +88,12 @@ def counterplay(board, move, deadline):
 
 def fork_gain(board, square, targets, deadline):
     """After a fork, bound the gain over every legal defense, including checks."""
+    # Keep python-chess for possible automatic 5-fold and 75-move draws.
+    if kernels.standard(board) and hasattr(kernels.backend, 'fork') and 0 <= board.halfmove_clock < 15:
+        result = kernels.backend.fork([kernels.key(board)], board.halfmove_clock,
+                                      square, targets, kernels.remaining(deadline))
+        if result is not None:
+            return result
     mask = chess.BB_SQUARES[square]
     worst = float("inf")
     for reply in list(board.legal_moves):

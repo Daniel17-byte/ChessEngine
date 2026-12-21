@@ -160,7 +160,7 @@ def prevent_stalemate(board, chosen):
 
 def queen_guard(board, chosen, alternatives, deadline):
     """Check all exposed queens, including those left hanging by a different piece."""
-    from fastgame.tactics import balance, quiet, see
+    from search.tactical_kernels import balance, quiet, see
     from search.mate_search import forced_mate, forcing_mate
     side = board.turn
     queens = board.queens & board.occupied_co[side]
@@ -291,7 +291,7 @@ def tactical_choice(board, chosen, alternatives, deadline=None, *, rejected=()):
 
 def _tactical_choice(board, chosen, alternatives, deadline=None, *, rejected=()):
     """Check forcing replies, keeping the neural preference on inconclusive lines."""
-    from fastgame.tactics import balance, quiet, see
+    from search.tactical_kernels import balance, quiet, see
     from search.mate_search import forced_mate
 
     chosen = protected_move(board, chosen, alternatives, deadline, rejected=rejected)
@@ -365,7 +365,7 @@ def _tactical_choice(board, chosen, alternatives, deadline=None, *, rejected=())
 
 def verify_finish(board, chosen, alternatives, static_value, deadline, stats, cancel=None):
     """Check claimable draws one reply ahead and costly exchanges outside the policy tree."""
-    from fastgame.tactics import balance, quiet
+    from search.tactical_kernels import balance, quiet
     from search.mate_search import forced_mate
 
     stop = time.monotonic() + .03

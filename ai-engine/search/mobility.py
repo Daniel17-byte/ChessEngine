@@ -1,6 +1,6 @@
 """Legal escapes and pawn advances that can trap a piece."""
 import chess
-from fastgame.tactics import see
+from search.tactical_kernels import see
 from search.native_search import adaptive
 
 

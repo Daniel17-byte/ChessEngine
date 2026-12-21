@@ -4,7 +4,7 @@ import math
 import os
 from collections import Counter
 import chess
-from fastgame.tactics import ordered
+from search.tactical_kernels import ordered
 
 
 class Search:

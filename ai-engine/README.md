@@ -208,3 +208,28 @@ setări ale arborelui, tablei, cache-ului și loturilor în ambele variante.
 ```bash
 ./venv/bin/python -m evaluation.benchmarks.mcts_storage --pipeline-only --device mps --positions 8 --simulations 12000
 ```
+
+### Verificări tactice Rust
+
+Extensia actualizată activează implicit pentru șah standard evaluarea schimburilor
+(SEE), ordonarea mutărilor pentru alpha-beta, căutarea de capturi și evadări din
+șah (quiescence), analiza furcilor și a motivelor tactice și căutarea iterativă
+de mat. Căutarea principală alpha-beta, selecția neuronală și verificarea
+liniilor de șah forțat rămân în Python. Pentru iterațiile de mat care pot
+ajunge la sondarea Syzygy se păstrează implementarea existentă. Chess960 și
+pozițiile neacceptate de extensie folosesc implementarea Python/Cython.
+
+La pornirea botului, `Tactical search=Rust` confirmă disponibilitatea extensiei.
+Setează `CHESS_RUST_TACTICS=0` pentru implementarea de referință.
+Dezactivarea extensiei prin `CHESS_RUST_MCTS=0` sau `CHESS_NATIVE_SEARCH=0`
+dezactivează și aceste verificări native.
+
+```bash
+sh scripts/build_mcts_rust.sh
+./venv/bin/python -m pytest -q tests/test_rust_tactics.py
+./venv/bin/python -m evaluation.benchmarks.rust_tactics --positions 1000 --rounds 3
+```
+
+Benchmarkul compară rezultatele operațiilor tactice pe aceleași poziții și
+afișează timpul median pe întregul eșantion. Testul de mat folosește trei
+semimutări. Nu include inferența rețelei sau conexiunea Lichess.

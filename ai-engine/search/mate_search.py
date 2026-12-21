@@ -3,6 +3,7 @@ import time
 from itertools import chain
 import chess
 from search.native_search import search
+from search import tactical_kernels as kernels
 
 DEFAULT_DEPTH = 3
 
@@ -32,6 +33,7 @@ def forced_mate(board, depth=DEFAULT_DEPTH, deadline=None, *, cancel=None, stats
     refutations = {}
     if stats is not None:
         stats.update(completed=0, hits=0)
+        stats.pop('rust_nodes', None)
 
     def expired():
         return (cancel is not None and cancel.is_set()) or (deadline is not None and time.monotonic() >= deadline)
@@ -115,7 +117,24 @@ def forced_mate(board, depth=DEFAULT_DEPTH, deadline=None, *, cancel=None, stats
     # only the private board is discarded, never the caller's game history.
     try:
         for plies in range(1, depth + 1, 2):
-            move = attack(plies)
+            # Keep mate in one available even after a timeout. At larger
+            # depths retain the existing Syzygy shortcut for sparse endings.
+            native = None
+            if (plies <= 31 and kernels.standard(board) and 0 <= board.halfmove_clock < 100
+                    and (plies < 5 or board.occupied.bit_count() > 6 + plies - 4)):
+                if plies > 1 and expired():
+                    raise TimeoutError
+                keys = kernels.history(board, plies)
+                seconds = kernels.remaining(deadline) if plies > 1 else None
+                native = kernels.backend.mate_iteration(keys, board.halfmove_clock, plies,
+                                                        seconds, cancel if plies > 1 else None)
+            if native is None:
+                move = attack(plies)
+            else:
+                found, nodes = native
+                move = chess.Move(*found) if found else None
+                if stats is not None:
+                    stats['rust_nodes'] = stats.get('rust_nodes', 0) + nodes
             if stats is not None:
                 stats['completed'] = plies
             if move:

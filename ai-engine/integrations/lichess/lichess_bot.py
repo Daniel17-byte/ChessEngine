@@ -932,6 +932,8 @@ def main():
         LOG.exception('Automatic backend unavailable, keeping PyTorch')
         runtime = 'torch'
     LOG.info('Inference backend=%s device=%s', runtime, bot.device)
+    from search.tactical_kernels import backend as tactics_backend
+    LOG.info('Tactical search=%s', 'Rust' if tactics_backend else 'Python/Cython')
     if args.strategy == 'mcts':
         bot.mcts.batch_size = args.mcts_batch_size
         bot.mcts.dynamic_batches = args.dynamic_batches

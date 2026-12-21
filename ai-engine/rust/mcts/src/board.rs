@@ -91,22 +91,20 @@ impl State {
             ep,
         )
     }
-
-    fn insufficient(&self) -> bool {
-        let b = &self.board;
-        if [Piece::Pawn, Piece::Rook, Piece::Queen]
-            .iter()
-            .any(|&p| !b.pieces(p).is_empty())
-        {
-            return false;
-        }
-        if !b.pieces(Piece::Knight).is_empty() {
-            return b.occupied().len() <= 3;
-        }
-        let bishops = b.pieces(Piece::Bishop).0;
-        const DARK: u64 = 0xaa55aa55aa55aa55;
-        bishops & DARK == 0 || bishops & !DARK == 0
+}
+pub(crate) fn insufficient(b: &Board) -> bool {
+    if [Piece::Pawn, Piece::Rook, Piece::Queen]
+        .iter()
+        .any(|&p| !b.pieces(p).is_empty())
+    {
+        return false;
     }
+    if !b.pieces(Piece::Knight).is_empty() {
+        return b.occupied().len() <= 3;
+    }
+    let bishops = b.pieces(Piece::Bishop).0;
+    const DARK: u64 = 0xaa55aa55aa55aa55;
+    bishops & DARK == 0 || bishops & !DARK == 0
 }
 
 pub struct Line {
@@ -151,7 +149,7 @@ impl Line {
         if !board.generate_moves(|_| true) {
             return Some(if board.checkers().is_empty() { 0. } else { -1. });
         }
-        if state.half >= self.draw_clock || state.insufficient() {
+        if state.half >= self.draw_clock || insufficient(board) {
             return Some(0.);
         }
         if state.half as usize >= 4 * (self.repetitions - 1) {
