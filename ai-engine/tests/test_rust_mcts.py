@@ -152,3 +152,56 @@ def test_native_tree_is_collectable():
     del root, move
     gc.collect()
     assert ref() is None
+
+
+def test_native_table_fifo_and_transpositions():
+    from search.transpositions import Predictions
+
+    table = Predictions(rust.Predictions, 2)
+    a, b = chess.Board(), chess.Board()
+    for board, line in ((a, 'g1f3 g8f6 b1c3 b8c6'), (b, 'b1c3 b8c6 g1f3 g8f6')):
+        for uci in line.split():
+            board.push_uci(uci)
+    key = MCTS._position_key
+    table[key(a)] = ({}, .5)
+    assert table[key(b)] == ({}, .5)
+    table[key(b)] = ({}, .25)
+    assert len(table) == 1
+    b.turn = not b.turn
+    table[key(b)] = ({}, -.5)
+    assert table[key(a)] == ({}, .25)
+    b.castling_rights = 0
+    table[key(b)] = ({}, .1)
+    assert key(a) not in table and len(table) == 2
+    assert table.copy()[key(b)] == ({}, .1)
+    table.clear()
+    assert not table
+
+
+def test_native_table_cannot_override_repetition(monkeypatch):
+    monkeypatch.setenv('CHESS_RUST_TT', '1')
+    engine = MCTS(Mock(), 'cpu', {}, [], None)
+    engine.rust = rust
+    engine._cache = engine.new_cache()
+    engine.draw_on_threefold = True
+    board = chess.Board()
+    key = engine._position_key(board)
+    engine._store(key, ({}, .95))
+    for uci in 'g1f3 g8f6 f3g1 f6g8'.split() * 2:
+        board.push_uci(uci)
+    leaf = rust.Node()
+    assert engine._resolve_leaf(leaf, board, {}) is None
+    assert leaf.visit_count == 1 and leaf.total_value == 0.
+    assert engine.cache_hits == 0 and engine._cache[key][1] == .95
+
+
+def test_lazy_edges_keep_selected_node_and_order():
+    root = rust.Node()
+    moves = list(chess.Board().legal_moves)
+    root.expand(dict.fromkeys(moves, .05))
+    selected = root.best_child()
+    selected.adjust_loss(1)
+    assert root.best_child().move == moves[1]
+    selected.adjust_loss(-1)
+    assert [c.move for c in root.children] == moves
+    assert selected is root.children[0]

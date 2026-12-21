@@ -273,7 +273,7 @@ def isolated_bot(source):
     bot.mcts = copy.copy(source.mcts)
     bot.mcts.reset_tree()
     bot.mcts.retain_root = False
-    bot.mcts._cache = {}
+    bot.mcts._cache = bot.mcts.new_cache() if hasattr(type(bot.mcts), "new_cache") else {}
     bot._recent_predictions = {}
     bot.last_search = {}
     bot.last_iterations = []
@@ -589,6 +589,9 @@ class Runner:
                                 elif self.strategy == 'mcts':
                                     mode = f'mcts {bot.mcts.last_simulations}/{simulations}, mate target={bot.mcts.last_mate_target} completed={bot.mcts.last_mate_completed} syzygy={bot.mcts.last_table_hits}'
                                     mode += f' reused={bot.mcts.last_reused} puct={bot.mcts.last_puct} q_batches={bot.mcts.last_q_batches} locked={bot.mcts.last_locked}'
+                                    sizes = getattr(bot.mcts, 'last_batch_sizes', None)
+                                    if isinstance(sizes, dict) and sizes and bot.mcts.last_simulations:
+                                        mode += f' batches={sum(sizes.values())} avg_visits={bot.mcts.last_simulations / sum(sizes.values()):.1f} max_visits={max(sizes)}'
                                     if isinstance(bot.mcts.last_review, dict) and bot.mcts.last_review:
                                         mode += f' review={bot.mcts.last_review}'
                                 elif bot.last_mate:
@@ -879,11 +882,11 @@ def main():
                         help='Base depth in plies for model and mate search (up to two extra model plies beyond the clock target, depth 1 stays fixed)')
     parser.add_argument('--opening', choices=OPTIONS, default='auto', help='Default auto plays 1.e4 as White and 1...c5 against e4, then uses the book')
     parser.add_argument('--book-moves', type=int, choices=range(1,21), default=8, help='Full moves in book')
-    parser.add_argument('--dynamic-batches', action='store_true', help='Experimental MCTS batch ramp 8/16/32')
+    parser.add_argument('--dynamic-batches', action='store_true', help='Adapt MCTS batches to search stability, occupancy and remaining time')
     from models.accelerated import BACKENDS, configure_bot
     parser.add_argument('--inference-backend', choices=BACKENDS, default='auto',
                         help='Use a local benchmark recommendation or select an inference runtime')
-    parser.add_argument('--mcts-batch-size', type=int, default=32, help='Parallel MCTS leaves per inference')
+    parser.add_argument('--mcts-batch-size', type=int, help='Batch cap (default 32 fixed or 128 with --dynamic-batches)')
     parser.add_argument('--threads', type=int, default=8, help='PyTorch CPU threads')
     parser.add_argument('--allow-rated', action='store_true', help='Also accept rated challenges')
     parser.add_argument('--clock', choices=CLOCKS, help='Clock for outgoing challenges only (default 3+2)')
@@ -900,6 +903,10 @@ def main():
         parser.error('--depth must be positive')
     if args.simulations < 1:
         parser.error('--simulations must be positive')
+    if args.mcts_batch_size is None:
+        args.mcts_batch_size = 128 if args.dynamic_batches else 32
+    if args.dynamic_batches and args.mcts_batch_size > 128:
+        parser.error('--dynamic-batches supports a maximum batch size of 128')
     if not 1 <= args.mcts_batch_size <= 256:
         parser.error('--mcts-batch-size must be between 1 and 256')
     if args.threads < 1:
@@ -928,12 +935,17 @@ def main():
     if args.strategy == 'mcts':
         bot.mcts.batch_size = args.mcts_batch_size
         bot.mcts.dynamic_batches = args.dynamic_batches
-        LOG.info('MCTS legal moves: %s', 'Rust' if bot.mcts.rust else 'python-chess')
+        m = bot.mcts
+        LOG.info('MCTS legal moves=%s tree=%s rollouts=%s cache=%s',
+                 'Rust' if m.rust else 'python-chess',
+                 'Rust' if m.rust_tree and hasattr(m.rust, 'Node') else 'standard',
+                 'Rust' if m.rust_rollouts and hasattr(m.rust, 'Rollouts') else 'Python',
+                 'Python' if isinstance(m._cache, dict) else 'Rust')
     bot.model_id = args.model_path.name
     bot.opening_config = (args.opening, args.book_moves)
     LOG.info('Opening: %s, limit: %d full moves', *bot.opening_config)
     bot.mcts.c_puct = MODELS[bot.model_id][2] if bot.model_id in MODELS else 0.75
-    mode_desc = f'mcts (base {args.simulations} sim, batch={bot.mcts.batch_size}, c_puct={bot.mcts.c_puct})' if args.strategy == 'mcts' else 'model adaptive top_n=3..7'
+    mode_desc = f'mcts (base {args.simulations} sim, batch={"adaptive up to " if args.dynamic_batches else ""}{bot.mcts.batch_size}, c_puct={bot.mcts.c_puct})' if args.strategy == 'mcts' else 'model adaptive top_n=3..7'
     if args.strategy == 'hybrid':
         mode_desc = f'hybrid MCTS (cap {min(args.simulations, HYBRID_CAP)}) + alpha-beta'
     if args.ponder:

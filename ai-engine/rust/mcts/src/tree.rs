@@ -6,6 +6,35 @@ use pyo3::{
     types::{PyDict, PyList},
 };
 
+// Unvisited edges store only a move and a prior. A Python-visible node is
+// allocated on first selection or when a caller inspects the full child list.
+enum Edge {
+    Pending(Py<PyAny>, f64),
+    Active(Py<Node>),
+}
+
+impl Edge {
+    fn activate(&mut self, parent: &Bound<'_, Node>) -> PyResult<Py<Node>> {
+        let py = parent.py();
+        match self {
+            Self::Active(n) => Ok(n.clone_ref(py)),
+            Self::Pending(mv, prior) => {
+                let node = Py::new(
+                    py,
+                    Node {
+                        parent: Some(parent.clone().unbind()),
+                        r#move: Some(mv.clone_ref(py)),
+                        prior: *prior,
+                        ..Node::default()
+                    },
+                )?;
+                *self = Self::Active(node.clone_ref(py));
+                Ok(node)
+            }
+        }
+    }
+}
+
 #[pyclass]
 #[derive(Default)]
 pub struct Node {
@@ -13,7 +42,7 @@ pub struct Node {
     parent: Option<Py<Node>>,
     #[pyo3(get)]
     r#move: Option<Py<PyAny>>,
-    children: Vec<Py<Node>>,
+    children: Vec<Edge>,
     #[pyo3(get, set)]
     visit_count: i64,
     #[pyo3(get, set)]
@@ -53,7 +82,10 @@ impl Node {
         visit.call(&self.parent)?;
         visit.call(&self.r#move)?;
         for child in &self.children {
-            visit.call(child)?;
+            match child {
+                Edge::Pending(mv, _) => visit.call(mv)?,
+                Edge::Active(node) => visit.call(node)?,
+            }
         }
         Ok(())
     }
@@ -65,8 +97,13 @@ impl Node {
     }
 
     #[getter]
-    fn children<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
-        PyList::new(py, self.children.iter().map(|c| c.bind(py)))
+    fn children<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyList>> {
+        let mut node = slf.try_borrow_mut()?;
+        let result = PyList::empty(slf.py());
+        for edge in &mut node.children {
+            result.append(edge.activate(slf)?)?;
+        }
+        Ok(result)
     }
 
     #[getter]
@@ -80,21 +117,25 @@ impl Node {
     }
 
     #[pyo3(signature=(c_puct=1.5))]
-    fn best_child(&self, py: Python<'_>, c_puct: f64) -> PyResult<Py<Node>> {
-        let scale = ((self.visit_count + self.virtual_loss).max(1) as f64).sqrt();
-        let mut best = self
-            .children
-            .first()
-            .ok_or_else(|| PyValueError::new_err("No children"))?;
-        let mut high = best.borrow(py).score(c_puct, scale);
-        for child in self.children.iter().skip(1) {
-            let score = child.borrow(py).score(c_puct, scale);
-            if score > high {
-                best = child;
+    fn best_child(slf: &Bound<'_, Self>, c_puct: f64) -> PyResult<Py<Node>> {
+        let mut n = slf.try_borrow_mut()?;
+        let scale = ((n.visit_count + n.virtual_loss).max(1) as f64).sqrt();
+        let mut best = 0;
+        let mut high = 0.;
+        for (i, edge) in n.children.iter().enumerate() {
+            let score = match edge {
+                Edge::Pending(_, prior) => c_puct * prior * scale,
+                Edge::Active(node) => node.borrow(slf.py()).score(c_puct, scale),
+            };
+            if i == 0 || score > high {
+                best = i;
                 high = score;
             }
         }
-        Ok(best.clone_ref(py))
+        n.children
+            .get_mut(best)
+            .ok_or_else(|| PyValueError::new_err("No children"))?
+            .activate(slf)
     }
 
     #[getter]
@@ -114,28 +155,17 @@ impl Node {
         )
     }
 
-    fn best_move_by_visits(&self, py: Python<'_>) -> Option<Py<PyAny>> {
-        self.leaders(py, false)[0]
-            .as_ref()?
-            .borrow(py)
-            .r#move
+    fn best_move_by_visits(slf: &Bound<'_, Self>) -> PyResult<Option<Py<PyAny>>> {
+        let py = slf.py();
+        Ok(Self::leaders(slf, false)?[0]
             .as_ref()
-            .map(|m| m.clone_ref(py))
+            .and_then(|n| n.borrow(py).r#move.as_ref().map(|m| m.clone_ref(py))))
     }
 
     fn expand(slf: &Bound<'_, Self>, priors: &Bound<'_, PyDict>) -> PyResult<()> {
-        let py = slf.py();
         let mut children = Vec::with_capacity(priors.len());
         for (mv, p) in priors.iter() {
-            children.push(Py::new(
-                py,
-                Self {
-                    parent: Some(slf.clone().unbind()),
-                    r#move: Some(mv.unbind()),
-                    prior: p.extract()?,
-                    ..Self::default()
-                },
-            )?);
+            children.push(Edge::Pending(mv.unbind(), p.extract()?));
         }
         let mut n = slf.try_borrow_mut()?;
         n.children = children;
@@ -158,10 +188,13 @@ impl Node {
     }
 
     #[pyo3(signature=(check_q=true))]
-    fn leaders(&self, py: Python<'_>, check_q: bool) -> [Option<Py<Node>>; 3] {
+    fn leaders(slf: &Bound<'_, Self>, check_q: bool) -> PyResult<[Option<Py<Node>>; 3]> {
+        let py = slf.py();
+        let mut root = slf.try_borrow_mut()?;
         let mut leaders = [None, None, None];
         let (mut first, mut second) = (-1, -1);
-        for c in &self.children {
+        for edge in &mut root.children {
+            let c = edge.activate(slf)?;
             let visits = c.borrow(py).visit_count;
             if visits > first {
                 leaders[1] = leaders[0].take();
@@ -176,8 +209,9 @@ impl Node {
         if check_q {
             if let Some(top) = &leaders[0] {
                 let mut high = top.borrow(py).q_value() + 0.01;
-                let minimum = ((self.visit_count as f64 * 0.025).ceil() as i64).max(8);
-                for c in &self.children {
+                let minimum = ((root.visit_count as f64 * 0.025).ceil() as i64).max(8);
+                for edge in &mut root.children {
+                    let c = edge.activate(slf)?;
                     let child = c.borrow(py);
                     if child.visit_count >= minimum && child.q_value() > high {
                         high = child.q_value();
@@ -186,6 +220,6 @@ impl Node {
                 }
             }
         }
-        leaders
+        Ok(leaders)
     }
 }

@@ -13,6 +13,8 @@ import numpy as np
 import torch
 import chess
 import logging
+from search.batching import BatchPlan
+from search.transpositions import Predictions
 from search.mate_search import forced_mate, mate_plan, forcing_mate
 from search.policy_recovery import emergency_move
 from search.opponent import ReplyCoverage, worst_replies
@@ -152,10 +154,12 @@ class MCTS:
         self.opponent_profile = {}
         self.post_book = False
         self.dynamic_batches = False
+        self.last_batch_sizes = {}
         self.q_search = True
 
-        self._cache = {}
         self._cache_size = cache_size
+        self.rust_tt = os.getenv("CHESS_RUST_TT", "0") == "1"
+        self._cache = self.new_cache()
         self.cache_hits = 0
         self.cache_misses = 0
 
@@ -175,6 +179,12 @@ class MCTS:
             board.occupied_co[True], board.occupied_co[False],
             board.turn, board.castling_rights, board.ep_square,
         )
+
+    def new_cache(self):
+        backend = getattr(self.rust, "Predictions", None)
+        if self.rust_tt and backend is not None and self._cache_size > 0:
+            return Predictions(backend, self._cache_size)
+        return {}
 
     def clear_cache(self):
         self._cache.clear()
@@ -303,7 +313,7 @@ class MCTS:
         node.is_expanded = True
 
     def _store(self, key, result):
-        if len(self._cache) >= self._cache_size:
+        if isinstance(self._cache, dict) and len(self._cache) >= self._cache_size:
             # Ștergem primele 25% intrări vechi în loc să golim tot cache-ul
             keys_to_drop = list(self._cache.keys())[: self._cache_size // 4]
             for k in keys_to_drop:
@@ -424,7 +434,7 @@ class MCTS:
                     if reply is not None:
                         node = reply
                         sim_board.push(node.move)
-                while node.is_expanded and node.children:
+                while node.is_expanded and (node.has_children if hasattr(node, "has_children") else node.children):
                     node = node.best_child(self.last_puct if node is root else self.c_puct)
                     sim_board.push(node.move)
 
@@ -467,6 +477,8 @@ class MCTS:
                        if competitive and len(root.children) >= 2 and simulations > 0 else None)
         cancel = getattr(self, "cancel_event", None)
         coverage = ReplyCoverage(simulations, board) if competitive and simulations >= 256 else None
+        plan = BatchPlan(self.batch_size) if self.dynamic_batches else None
+        self.last_batch_sizes = plan.sizes if plan else {}
         batch_cost = 0.
         previous_leader = None
         recent_q = deque(maxlen=16)
@@ -484,14 +496,13 @@ class MCTS:
             if cancel is not None and cancel.is_set():
                 raise TimeoutError
             current_batch = min(self.batch_size, simulations - completed)
-            if adaptive and self.dynamic_batches and root.visit_count < 64:
-                current_batch = min(current_batch, 8 if root.visit_count < 16 else 16)
+            uncertain = False
             if deadline is not None:
                 started = time.monotonic()
                 left = deadline - started
                 if left <= 0:
                     break
-                if adaptive and batch_cost and left < batch_cost * 1.25:
+                if adaptive and not plan and batch_cost and left < batch_cost * 1.25:
                     if left < max(.005, batch_cost * .35):
                         break
                     current_batch = max(1, int(current_batch * left / (batch_cost * 1.25)))
@@ -506,6 +517,7 @@ class MCTS:
                 stable_batches = stable_batches + 1 if first.move == previous_leader else 1
                 previous_leader = first.move
                 disagreement = rival is not None
+                uncertain = contested or disagreement or stable_batches < 2
                 self.last_q_batches += int(disagreement)
                 self.last_puct = self.c_puct * (1.25 if disagreement else 1.15 if contested else 1.)
                 if stable_batches == 1 or disagreement or contested:
@@ -525,6 +537,13 @@ class MCTS:
                     self.last_locked = True
                     break
 
+            if plan:
+                seconds = deadline - time.monotonic() if deadline is not None else None
+                if seconds is not None and seconds < .005:
+                    break
+                current_batch = plan.choose(root.visit_count, simulations - completed, uncertain, seconds)
+                if not current_batch:
+                    break
             forced = exploration.batch(current_batch) if exploration else []
             if coverage:
                 coverage.update(root.children, completed)
@@ -534,7 +553,10 @@ class MCTS:
             completed += visits
             if on_batch is not None:
                 on_batch(root)
-            if adaptive and evaluated:
+            if plan:
+                elapsed = time.monotonic() - started if deadline is not None and evaluated else None
+                plan.observe(current_batch, visits, elapsed)
+            elif adaptive and evaluated:
                 batch_cost = max(batch_cost * .8, time.monotonic() - started)
         if exploration:
             self.last_exploration = exploration.report()

@@ -127,3 +127,50 @@ comparație, ambele variante generează mutările legale în Rust.
 ./venv/bin/python -m evaluation.benchmarks.rust_mcts --device mps --threads 8 --overlap-only --simulations 512 --rounds 6
 ./venv/bin/python -m evaluation.benchmarks.rust_mcts --device mps --threads 8 --rollouts-only --tree --simulations 512 --rounds 6
 ```
+
+### Loturi adaptive pentru MCTS
+
+Pentru botul Lichess folosește `--strategy mcts --dynamic-batches`. Limita
+implicită în acest mod este 128. Dacă ai deja `--mcts-batch-size 32` în
+comandă, elimină opțiunea sau schimbă valoarea la 128. Fără modul adaptiv,
+dimensiunea implicită rămâne 32.
+
+Căutarea pornește cu loturi mici și crește până la 128 când ramurile permit
+evaluări distincte. La schimbarea liderului sau când scorurile sunt apropiate,
+limita scade la 64. Ultimele loturi țin cont de timpul măsurat. În loguri,
+`avg_visits` și `max_visits` includ vizitele rezolvate din cache.
+
+Pentru comparația locală folosește un CSV cu coloanele `fen` și `stockfish`
+(mutarea în UCI). Implicit se citește `outputs/benchmarks/miguel_agreement_games/stockfish.csv`.
+Poți indica alt fișier prin `--reference`. Testul compară liderii după vizite,
+înainte de verificarea tactică finală. Durata include inițializarea rădăcinii.
+
+```bash
+./venv/bin/python -m evaluation.benchmarks.mcts_batches --device mps --positions 32 --simulations 2048
+./venv/bin/python -m evaluation.benchmarks.mcts_batches --device mps --positions 40 --simulations 12000 --seconds 0.35 --seed 907
+```
+
+### Tabela de transpoziții și alocarea nodurilor
+
+Setează `CHESS_RUST_TT=1` pentru tabela Rust de predicții. Fiecare motor
+are o tabelă proprie, inclusiv în timpul ponderării. Cheia conține piesele,
+culorile, partea la mutare, drepturile de rocadă și câmpul en passant. Istoricul
+repetițiilor și rezultatele Syzygy se verifică separat. La capacitate se elimină
+câte o poziție veche, în ordinea inserării. După umplere, conținutul poate
+diferi de varianta Python care elimină un sfert dintre poziții simultan.
+
+Cu `CHESS_RUST_TREE=1`, ramurile neexplorate păstrează doar mutarea și
+probabilitatea. Nodul complet apare la selecție sau la citirea listei de copii.
+Combină cu `CHESS_RUST_ROLLOUTS=1` pentru a evita materializarea listei
+în timpul coborârii prin arbore.
+
+După recompilare, compară cele două variante cu loturi adaptive identice.
+Adaugă `--tt-only` pentru a folosi arborele Rust în ambele variante.
+Numărul de noduri complete este măsurat după colectarea obiectelor nefolosite
+și nu reprezintă memoria totală a procesului.
+
+```bash
+sh scripts/build_mcts_rust.sh
+./venv/bin/python -m evaluation.benchmarks.mcts_storage --device mps --positions 16 --simulations 2048
+./venv/bin/python -m evaluation.benchmarks.mcts_storage --device mps --positions 6 --simulations 12000
+```

@@ -1,0 +1,68 @@
+"""Measure live tree nodes and MCTS throughput with identical adaptive settings."""
+import argparse
+import gc
+import json
+import os
+from pathlib import Path
+import random
+from statistics import median
+import time
+
+import chess
+import torch
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--positions', type=int, default=12)
+    parser.add_argument('--simulations', type=int, default=2048)
+    parser.add_argument('--device', choices=['mps', 'cpu', 'cuda'], default='cpu')
+    parser.add_argument('--tt-only', action='store_true', help='Use lazy Rust nodes in both arms')
+    args = parser.parse_args()
+    if min(args.simulations, args.positions) < 1:
+        parser.error('Use positive counts')
+    os.environ['CHESS_INFERENCE_DEVICE'] = args.device
+    from core.chess_ai import ChessAI
+    torch.set_num_threads(8)
+    m = ChessAI(default_strategy='mcts', shared_inference=True).mcts
+    if not hasattr(m.rust, 'Predictions'):
+        parser.error('Build the Rust module first')
+    m.full_search = m.draw_on_threefold = m.dynamic_batches = True
+    m.batch_size = 128
+    fens = json.loads(Path(__file__).with_name('middle1000.json').read_text())
+    sample = random.Random(1703).sample(fens, args.positions)
+    stats = {False: [], True: []}
+    same = identical = 0
+    for i, fen in enumerate([sample[0], *sample]):
+        board = chess.Board(fen)
+        results = []
+        for enabled in (bool(i % 2), not bool(i % 2)):
+            m.reset_tree()
+            m.rust_tree = m.rust_rollouts = enabled or args.tt_only
+            m.rust_tt = enabled
+            m._cache = m.new_cache()
+            m.clear_cache()
+            gc.collect()
+            start = time.monotonic()
+            root = m._acquire_root(board)
+            visits = m._run_simulations(root, board, args.simulations, float('inf'), competitive=True)
+            duration = time.monotonic() - start
+            results.append((root.best_move_by_visits(),
+                            [(c.move, c.visit_count, c.total_value) for c in root.children]))
+            if i:
+                gc.collect()
+                nodes = sum(type(obj) is type(root) for obj in gc.get_objects())
+                stats[enabled].append((visits, duration, nodes, m.cache_hits))
+            del root
+        if i:
+            same += results[0][0] == results[1][0]
+            identical += results[0] == results[1]
+    for enabled, rows in stats.items():
+        visits, times, nodes, hits = zip(*rows)
+        print('candidate' if enabled else 'baseline', 'sims/s', round(sum(visits)/sum(times)),
+              'median live nodes', median(nodes), 'hits', sum(hits), 'visits', sum(visits))
+    print('same move', same, 'identical root stats', identical, 'positions', args.positions)
+
+
+if __name__ == '__main__':
+    main()

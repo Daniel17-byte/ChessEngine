@@ -167,3 +167,37 @@ def test_reused_visits_and_progressive_quota():
             c.visit_count += 1
     counts = sorted((c.visit_count for c in root.children), reverse=True)
     assert counts[4] >= 720 and counts[9] >= 220 and counts[17] >= 70 and min(counts) >= 20
+
+
+def test_batch_plan_reacts_to_occupancy_uncertainty_and_deadline():
+    from search.batching import BatchPlan
+
+    plan = BatchPlan(128)
+    assert [plan.choose(n, 2000) for n in (0, 16, 64)] == [8, 16, 32]
+    for width in (32, 32, 64, 64):
+        plan.observe(width, width, .01)
+    assert plan.choose(256, 2000) == 128
+    assert plan.choose(256, 2000, uncertain=True) == 64
+    assert plan.choose(256, 40) == 32
+    assert plan.choose(256, 7) == 7
+    assert plan.choose(256, 2000, seconds=.02) == 16
+    assert plan.choose(256, 2000, seconds=.01) == 0
+    plan.observe(128, 40)
+    assert plan.choose(256, 2000) == 64
+
+
+def test_dynamic_batches_without_deadline_and_odd_cap():
+    m, board, root = engine()
+    m.batch_size = 45
+    m.dynamic_batches = True
+    child = root.children[0]
+    child.is_expanded = True
+    board_copy = board.copy()
+    board_copy.push(child.move)
+    m._store(m._position_key(board_copy), ({}, 0.))
+    assert m._run_simulations(root, board, 513) == 513
+    assert max(m.last_batch_sizes) == 45
+    assert sum(k * v for k, v in m.last_batch_sizes.items()) == 513
+    m.dynamic_batches = False
+    m._run_simulations(root, board, 1)
+    assert m.last_batch_sizes == {}

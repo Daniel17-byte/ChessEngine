@@ -1,4 +1,5 @@
 mod rollouts;
+mod table;
 mod tree;
 // Standard chess move generation for MCTS leaves. Keep python-chess ordering
 // because PUCT tie breaks and seeded self-play noise depend on it.
@@ -123,6 +124,7 @@ fn has_moves(position: Position) -> Option<bool> {
 
 #[pymodule]
 fn mcts_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<table::Predictions>()?;
     m.add_class::<tree::Node>()?;
     m.add_class::<rollouts::Rollouts>()?;
     m.add_function(wrap_pyfunction!(legal_batch, m)?)?;
