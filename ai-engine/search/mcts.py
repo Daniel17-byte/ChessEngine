@@ -126,6 +126,8 @@ class MCTS:
     ):
         self.review_model = None
         self.rust = rust
+        self.overlap_mps = os.getenv("CHESS_MPS_OVERLAP", "0") == "1"
+        self.rust_tree = os.getenv("CHESS_RUST_TREE", "0") == "1"
         self.rust_rollouts = os.getenv("CHESS_RUST_ROLLOUTS", "0") == "1"
         self.model = model
         self.device = device
@@ -196,7 +198,7 @@ class MCTS:
         self.reset_tree()
 
     def _apply_virtual_loss(self, node: _Node):
-        if native:
+        if not isinstance(node, _PythonNode):
             return node.adjust_loss(1)
         curr = node
         while curr is not None:
@@ -204,12 +206,17 @@ class MCTS:
             curr = curr.parent
 
     def _revert_virtual_loss(self, node: _Node):
-        if native:
+        if not isinstance(node, _PythonNode):
             return node.adjust_loss(-1)
         curr = node
         while curr is not None:
             curr.virtual_loss = max(0, curr.virtual_loss - 1)
             curr = curr.parent
+
+    def _legal_batch(self, boards):
+        if self.rust and all(type(b) is chess.Board and not b.chess960 for b in boards):
+            return self.rust.legal_batch([self._position_key(b) for b in boards], chess.Move)
+        return None
 
     def _evaluate_batch(self, items: list[tuple[chess.Board, tuple]]):
         """
@@ -225,7 +232,8 @@ class MCTS:
         else:
             arr = np.stack([self.encode_fn(b) for b in boards], axis=0)
 
-        inp = torch.from_numpy(arr).to(self.device, non_blocking=(self.device.type == "cuda"))
+        overlap = self.overlap_mps and self.device.type == "mps"
+        inp = torch.from_numpy(arr).to(self.device, non_blocking=overlap or self.device.type == "cuda")
 
         with torch.inference_mode():
             if self.model is self.review_model:
@@ -237,6 +245,8 @@ class MCTS:
                     raise ReviewInferenceError(str(exc)) from exc
             else:
                 output = self.model(inp)
+            # Generate moves while Metal runs, before either output forces a CPU sync.
+            legal = self._legal_batch(boards) if overlap else None
             if isinstance(output, tuple):
                 policy_logits, value_tensor = output
                 values = value_tensor.squeeze(-1).cpu().tolist()
@@ -247,9 +257,8 @@ class MCTS:
         logits_cpu = policy_logits.cpu()
         rows = logits_cpu.float().numpy() if self.move_index is not None else None
 
-        legal = None
-        if self.rust and all(type(b) is chess.Board and not b.chess960 for b in boards):
-            legal = self.rust.legal_batch([self._position_key(b) for b in boards], chess.Move)
+        if not overlap:
+            legal = self._legal_batch(boards)
         for i, (board, key) in enumerate(items):
             val = float(values[i])
             legal_moves = legal[i] if legal is not None else None
@@ -287,7 +296,7 @@ class MCTS:
             return
         if add_noise:
             move_probs = _add_dirichlet_noise(move_probs)
-        if native:
+        if not isinstance(node, _PythonNode):
             return node.expand(move_probs)
         for move, prior in move_probs.items():
             node.children.append(_Node(parent=node, move=move, prior=prior))
@@ -302,7 +311,7 @@ class MCTS:
         self._cache[key] = result
 
     def _backpropagate(self, node: _Node, value: float):
-        if native:
+        if not isinstance(node, _PythonNode):
             return node.backup(value)
         current = node
         sign = -1.0
@@ -342,7 +351,8 @@ class MCTS:
                 return root
             self.reset_tree()
 
-        root = _Node()
+        node_type = getattr(self.rust, "Node", _Node) if self.rust_tree else _Node
+        root = node_type()
         cached = self._cache.get(key)
         if cached is None:
             self.cache_misses += 1

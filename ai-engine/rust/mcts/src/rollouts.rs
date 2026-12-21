@@ -42,6 +42,11 @@ impl Rollouts {
         let root_puct = engine.getattr(intern!(py, "last_puct"))?;
         let puct = engine.getattr(intern!(py, "c_puct"))?;
         let resolve = engine.getattr(intern!(py, "_resolve_leaf"))?;
+        let children = if root.is_instance_of::<crate::tree::Node>() {
+            intern!(py, "has_children")
+        } else {
+            intern!(py, "children")
+        };
         let forced_len = forced.len()?;
         let mut done = 0;
         let mut pending = Vec::new();
@@ -55,7 +60,7 @@ impl Rollouts {
                 path.clear();
                 let mut depth = 0;
                 while node.getattr(intern!(py, "is_expanded"))?.is_truthy()?
-                    && node.getattr(intern!(py, "children"))?.is_truthy()?
+                    && node.getattr(children)?.is_truthy()?
                 {
                     node = if depth == 0 && slot < forced_len {
                         forced.get_item(slot)?

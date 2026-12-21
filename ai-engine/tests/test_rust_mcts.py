@@ -59,13 +59,15 @@ def test_draws_and_fallback():
 
 
 @pytest.mark.parametrize('competitive', [False, True])
-def test_root_statistics_identical(competitive):
+@pytest.mark.parametrize('rust_tree', [False, True])
+def test_root_statistics_identical(competitive, rust_tree):
     class Fixed(torch.nn.Module):
         def forward(self, x):
             return torch.zeros(len(x), 1), torch.full((len(x), 1), .2)
 
     engine = MCTS(Fixed(), torch.device('cpu'), {}, [], lambda b: np.zeros((18,8,8), np.float32))
     engine.rust_rollouts = True
+    engine.rust_tree = rust_tree
     engine.draw_on_threefold = competitive
     b = chess.Board()
     results = []
@@ -117,3 +119,36 @@ def test_rollout_snapshots_preserve_history(fen, line):
         results.append((trace, root.total_value, m.cache_hits, m.cache_misses))
         assert not board.move_stack
     assert results[0] == results[1]
+
+
+def test_native_tree_backup_ranking_and_detach():
+    root = rust.Node()
+    moves = list(chess.Board().legal_moves)[:3]
+    root.expand(dict.fromkeys(moves, 1 / 3))
+    first, second, third = root.children
+    assert root.best_child() is first
+    first.adjust_loss(1)
+    assert root.best_child() is second
+    first.adjust_loss(-1)
+    for child, count, value in [(first, 12, 0.), (second, 8, -.5), (third, 7, -1.)]:
+        for _ in range(count):
+            child.backup(value)
+    assert root.visit_count == 27 and root.total_value == -11.
+    assert tuple(root.leaders()) == (first, second, second)
+    assert root.best_move_by_visits() == moves[0]
+    first.parent = None
+    first.backup(.5)
+    assert root.visit_count == 27 and first.total_value == -.5
+
+
+def test_native_tree_is_collectable():
+    import gc
+    import weakref
+
+    root = rust.Node()
+    move = Mock()
+    ref = weakref.ref(move)
+    root.expand({move: 1.})
+    del root, move
+    gc.collect()
+    assert ref() is None

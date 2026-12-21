@@ -104,8 +104,26 @@ folosește python-chess. Pentru o rulare fără Rust setează `CHESS_RUST_MCTS=0
 Bucla Python rămâne implicită. Activează bucla experimentală Rust cu
 `CHESS_RUST_ROLLOUTS=1` înainte de pornire. Adaugă `--rollouts-only` la benchmark pentru a izola efectul buclei.
 Cu `--warm-cache` măsori separat căutarea cu predicțiile deja disponibile.
-Comanda de benchmark necesită extensia, modelul local implicit și CPU. Alternează
+Benchmarkul necesită extensia și modelul local implicit. Rulează implicit pe CPU. Alternează
 cele două variante, golește cache-ul între poziții și compară vizitele și
 valorile de la rădăcină cu același număr de simulări și aceeași inițializare
 aleatoare. Măsoară bucla MCTS cu inferență, fără antrenare, carte de
 deschideri, verificarea tactică finală sau trafic Lichess.
+
+### Experimente MCTS pe Apple Silicon
+
+Cu `CHESS_RUST_TREE=1` nodurile, selecția PUCT, vizitele virtuale și propagarea
+valorilor folosesc Rust. Variabila se poate combina cu `CHESS_RUST_ROLLOUTS=1`.
+Cu `CHESS_MPS_OVERLAP=1` motorul generează mutările legale în timp ce așteaptă
+predicțiile GPU. Toate trei sunt opționale. Recompilează extensia și repornește
+procesul înainte de prima utilizare.
+
+În ordine, comenzile măsoară etapele inferenței, compară programarea lucrului pe
+GPU, apoi compară arborele și bucla Rust cu implementarea curentă. Pentru ultima
+comparație, ambele variante generează mutările legale în Rust.
+
+```bash
+./venv/bin/python -m evaluation.benchmarks.rust_mcts --device mps --threads 8 --profile --rounds 30
+./venv/bin/python -m evaluation.benchmarks.rust_mcts --device mps --threads 8 --overlap-only --simulations 512 --rounds 6
+./venv/bin/python -m evaluation.benchmarks.rust_mcts --device mps --threads 8 --rollouts-only --tree --simulations 512 --rounds 6
+```
