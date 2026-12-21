@@ -37,7 +37,7 @@ def play(source, white, opening, number, simulations):
         bot = bots[c]
         start = time.monotonic()
         state = dict(wtime=round(clocks[True]*1000), btime=round(clocks[False]*1000), winc=2000, binc=2000)
-        soft, budget, depth, cap = clock_limits(state, c, 5, simulations, strategy, extra[c])
+        soft, budget, depth, cap = clock_limits(state, c, 5, simulations, strategy, extra[c], board=board)
         extra[c] = depth - 5
         move = choose_move(bot, board, strategy, cap, deadline=start+budget, depth=depth,
                            extend=depth > 5, soft_deadline=None if soft is None else start+soft)

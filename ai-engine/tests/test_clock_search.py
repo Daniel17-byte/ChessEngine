@@ -263,3 +263,47 @@ def test_opening_budget_reserve():
     assert opening_budget(state | dict(btime=140000), False, 5) == 12
     assert opening_budget(state | dict(btime=90000), False, 5) is None
     assert opening_budget(state | dict(binc=0), False, 5) is None
+
+
+@pytest.mark.parametrize('color', [True, False])
+def test_conversion_clock_bonus_is_conditional_and_bounded(color):
+    from integrations.lichess.lichess_bot import clock_limits
+    board = chess.Board('8/8/5k1p/6pP/1R4P1/1p2KP2/8/1r6 b - - 0 43')
+    if color:
+        board = board.mirror()
+    def limits(own, opponent, board=board):
+        white, black = (own, opponent) if color else (opponent, own)
+        state = dict(wtime=white*1000, btime=black*1000, winc=2000, binc=2000)
+        return clock_limits(state, color, 6, 12000, 'mcts', board=board)
+    assert limits(120, 90) == (None, 10., 9, 22000)
+    assert limits(120, 90, chess.Board())[1] == 8.
+    assert limits(120, 120) == (None, 5., 6, 12000)
+    assert limits(45, 15) == limits(45, 15, None)
+    assert limits(120, 10)[1] <= 15.
+    assert limits(2, 1) == limits(2, 1, None) == (None, .3, 6, 12000)
+
+
+@pytest.mark.parametrize('count,target', [(5,17),(6,15),(7,15),(8,11),(10,11),
+                                           (11,9),(14,9),(15,7),(20,7),(21,6)])
+def test_endgame_mate_targets(count, target):
+    from search.mate_search import mate_plan
+    board = chess.Board()
+    for sq in chess.scan_forward(board.occupied & ~board.kings):
+        if board.occupied.bit_count() == count:
+            break
+        board.remove_piece_at(sq)
+    assert mate_plan(board, 6, 5)[0] == target
+    assert mate_plan(board, 6, .2) == (6, .25)
+    assert mate_plan(board, 1, 10) == (1, .25)
+
+
+def test_timed_mate_proof_records_completed_iterations():
+    from search.mate_search import forced_mate, mate_plan
+    board = chess.Board('7k/8/8/4K3/8/8/Q7/8 w - - 0 1')
+    stats = {}
+    assert mate_plan(board, 6, 5) == (17, .50)
+    assert forced_mate(board, 9, stats=stats)[1] == 3
+    assert stats['completed'] == 5
+    assert forced_mate(board, 9, deadline=0, stats=stats) is None
+    assert stats['completed'] == 1
+    assert not board.move_stack

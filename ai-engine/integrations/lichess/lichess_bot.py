@@ -173,7 +173,7 @@ def search_plan(state, color, depth, simulations, *, previous_extra=0):
     return budget, depth + extra, int(simulations * factor)
 
 
-def clock_limits(state, color, depth, simulations, strategy, previous_extra=0):
+def clock_limits(state, color, depth, simulations, strategy, previous_extra=0, *, board=None):
     """Normal and maximum seconds, with a network reserve even on unstable roots."""
     base, target, cap = search_plan(state, color, depth, simulations, previous_extra=previous_extra)
     side = 'w' if color else 'b'
@@ -189,6 +189,16 @@ def clock_limits(state, color, depth, simulations, strategy, previous_extra=0):
         if remaining <= 30:
             maximum = min(maximum, remaining / 10)
         if strategy == 'mcts' or depth <= 1:
+            # Spend a fraction of a real lead on conversion or a threatened king.
+            # Taper to zero before the clocks meet and keep 45s in reserve.
+            if (strategy == 'mcts' and board is not None and rival and lead > 20
+                    and remaining >= 60 and depth > 1 and board.legal_moves.count() > 1
+                    and (board.occupied.bit_count() <= 14 or board.is_check()
+                         or max(pressure(board, True), pressure(board, False)) >= 3)):
+                extra = min(3., (lead - 20) * .2)
+                maximum = max(maximum, min(maximum + extra, remaining - 45, (remaining - .5) / 5, 15.))
+                target = max(target, depth + (3 if lead >= 30 else 2))
+                cap = max(cap, int(simulations * (1.5 + extra / 6)))
             return None, maximum, depth if strategy != 'mcts' else target, cap
         extra = sum(lead >= threshold for threshold in (20, 30, 40, 50, 60, 90))
         target = depth + min(extra, max(0, 11 - depth)) if remaining > 30 else depth
@@ -514,7 +524,7 @@ class Runner:
                         if board.turn != color or board.is_game_over() or submitted == moves:
                             continue
                         normal, budget, depth, simulations = clock_limits(
-                            state, color, self.depth, self.simulations, self.strategy, previous_extra)
+                            state, color, self.depth, self.simulations, self.strategy, previous_extra, board=board)
                         push = opening_limit = None
                         config = getattr(bot, 'opening_config', None)
                         # Arm before choose_move: only it knows whether the book has an entry.
@@ -577,7 +587,7 @@ class Runner:
                                     name, count = bot.opening_config
                                     mode = f'book {name} move={board.fullmove_number}/{count}'
                                 elif self.strategy == 'mcts':
-                                    mode = f'mcts {bot.mcts.last_simulations}/{simulations}, mate target={depth} syzygy={bot.mcts.last_table_hits}'
+                                    mode = f'mcts {bot.mcts.last_simulations}/{simulations}, mate target={bot.mcts.last_mate_target} completed={bot.mcts.last_mate_completed} syzygy={bot.mcts.last_table_hits}'
                                     mode += f' reused={bot.mcts.last_reused} puct={bot.mcts.last_puct} q_batches={bot.mcts.last_q_batches} locked={bot.mcts.last_locked}'
                                     if isinstance(bot.mcts.last_review, dict) and bot.mcts.last_review:
                                         mode += f' review={bot.mcts.last_review}'

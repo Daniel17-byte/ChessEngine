@@ -1,16 +1,37 @@
 """Exact, iterative mate search for play. Depth counts individual plies."""
 import time
+from itertools import chain
 import chess
 from search.native_search import search
 
 DEFAULT_DEPTH = 3
 
 
-def forced_mate(board, depth=DEFAULT_DEPTH, deadline=None, *, cancel=None):
+def mate_plan(board, depth, seconds):
+    """Bounded targets for timed play only. Do not extend explicit depth one."""
+    pieces = board.occupied.bit_count()
+    if depth <= 1 or seconds < .5 or pieces > 20:
+        return depth, .25
+    target = (17 if pieces <= 5 else 15 if pieces <= 7 else 11 if pieces <= 10
+              else 9 if pieces <= 14 else 7)
+    from fastgame.tactics import balance
+    heavy = (board.queens | board.rooks) & board.occupied_co[board.turn]
+    converting = pieces <= 14 and heavy and balance(board) >= 200
+    share = .50 if converting and seconds >= 3 else .25
+    return max(depth, target), share
+
+
+def forced_mate(board, depth=DEFAULT_DEPTH, deadline=None, *, cancel=None, stats=None):
     """Return (move, mate in N) only when every legal defense was refuted."""
     if depth < 1:
         raise ValueError("depth must be positive")
     work = board.copy()
+    # Horizon checks are independent of prior history (mate ends the game).
+    # At deeper nodes reuse only move ordering, never a path-dependent win.
+    horizon = {}
+    refutations = {}
+    if stats is not None:
+        stats.update(completed=0, hits=0)
 
     def expired():
         return (cancel is not None and cancel.is_set()) or (deadline is not None and time.monotonic() >= deadline)
@@ -18,26 +39,52 @@ def forced_mate(board, depth=DEFAULT_DEPTH, deadline=None, *, cancel=None):
     def drawn():
         return work.is_repetition(3) or work.is_fifty_moves() or work.is_insufficient_material()
 
+    def mate_one():
+        if search is not None and type(work) is chess.Board:
+            king = work.king(not work.turn)
+            if king is not None:
+                return search.mate_in_one(work, king)
+        for move in work.legal_moves:
+            if work.gives_check(move):
+                work.push(move)
+                mate = work.is_checkmate()
+                work.pop()
+                if mate:
+                    return move
+        return None
+
     def attack(plies):
         # Even at the horizon, test every legal check, regardless of policy rank.
         if plies == 1:
-            if search is not None and type(work) is chess.Board:
-                king = work.king(not work.turn)
-                if king is not None:
-                    return search.mate_in_one(work, king)
-            for move in work.legal_moves:
-                if work.gives_check(move):
-                    work.push(move)
-                    mate = work.is_checkmate()
-                    work.pop()
-                    if mate:
-                        return move
-            return None
+            if depth < 5:
+                return mate_one()
+            key = work._transposition_key()
+            if key in horizon:
+                if stats is not None:
+                    stats['hits'] += 1
+                return horizon[key]
+            move = mate_one()
+            if len(horizon) < 32768:
+                horizon[key] = move
+            return move
 
-        for move in work.legal_moves:
+        if expired():
+            raise TimeoutError
+        moves = work.legal_moves
+        if plies >= 5:
+            moves = sorted(moves, key=lambda m: (work.gives_check(m), bool(m.promotion),
+                                                  work.is_capture(m)), reverse=True)
+        for move in moves:
             if expired():
                 raise TimeoutError
             work.push(move)
+            # A proven draw/loss for the attacker cannot be a forced mate.
+            if (plies >= 5 and not work.halfmove_clock and work.occupied.bit_count() <= 6):
+                from search.endgames import table_value
+                outcome = table_value(work)
+                if outcome is not None and outcome >= 0 and not work.is_checkmate():
+                    work.pop()
+                    continue
             wins = not drawn() and defend(plies - 1)
             work.pop()
             if wins:
@@ -46,7 +93,12 @@ def forced_mate(board, depth=DEFAULT_DEPTH, deadline=None, *, cancel=None):
 
     def defend(plies):
         has_reply = False
-        for reply in work.legal_moves:
+        key = work._transposition_key() if depth >= 5 else None
+        first = refutations.get(key)
+        replies = work.legal_moves
+        if first is not None:
+            replies = chain((first,), (m for m in work.legal_moves if m != first))
+        for reply in replies:
             if expired():
                 raise TimeoutError
             has_reply = True
@@ -54,6 +106,8 @@ def forced_mate(board, depth=DEFAULT_DEPTH, deadline=None, *, cancel=None):
             wins = not drawn() and attack(plies - 1)
             work.pop()
             if not wins:
+                if key is not None and len(refutations) < 16384:
+                    refutations[key] = reply
                 return False
         return has_reply or work.is_checkmate()
 
@@ -62,6 +116,8 @@ def forced_mate(board, depth=DEFAULT_DEPTH, deadline=None, *, cancel=None):
     try:
         for plies in range(1, depth + 1, 2):
             move = attack(plies)
+            if stats is not None:
+                stats['completed'] = plies
             if move:
                 return move, (plies + 1) // 2
     except TimeoutError:

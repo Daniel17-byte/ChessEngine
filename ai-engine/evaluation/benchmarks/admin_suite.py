@@ -118,7 +118,7 @@ def evaluate(bot, engine, config, case):
     normal, maximum = None, config['milliseconds']/1000
     if clocks:
         state, extra = clocks
-        normal, maximum, depth, sims = clock_limits(state, board.turn, config['depth'], sims, mode, extra)
+        normal, maximum, depth, sims = clock_limits(state, board.turn, config['depth'], sims, mode, extra, board=board)
     bot.mcts.clock_ms = state.get('wtime' if board.turn else 'btime') if clocks else None
     bot.mcts.last_review = {}
     bot.mcts.last_exploration = {}

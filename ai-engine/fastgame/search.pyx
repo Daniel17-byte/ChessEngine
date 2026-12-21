@@ -191,19 +191,29 @@ def mate_in_one(board, int king):
     # A discovered check requires an aligned friendly slider behind the blocker.
     cdef uint64_t us = board.occupied_co[board.turn]
     cdef uint64_t rays = 0
-    if straight & us & rook:
-        rays |= rook
-    if diagonal & us & bishop:
-        rays |= bishop
+    cdef uint64_t occupied = board.occupied
+    cdef uint64_t sliders = ((straight & rook) | (diagonal & bishop)) & us
+    cdef uint64_t blockers
+    cdef int square
+    for square in chess.scan_forward(sliders):
+        blockers = occupied & <uint64_t>chess.between(king, square)
+        if blockers and not (blockers & (blockers - 1)):
+            rays |= blockers & us
+    # A normal king move cannot give direct check. Castling can.
+    if board.castling_rights & us:
+        rays |= kings
     cdef uint64_t src, dst
     cdef int origin, target
     cdef bint mate
-    for move in board.legal_moves:
+    cdef uint64_t sources = us & (rays | pawns | knights | straight | diagonal)
+    if not sources:
+        return None
+    for move in board.generate_legal_moves(sources):
         origin = move.from_square
         target = move.to_square
         src = (<uint64_t>1) << origin
         dst = (<uint64_t>1) << target
-        if not (src & (rays | kings) or move.promotion or target == board.ep_square
+        if not (src & rays or move.promotion or target == board.ep_square
                 or (src & pawns and dst & pawn) or (src & knights and dst & knight)
                 or (src & diagonal and dst & bishop) or (src & straight and dst & rook)):
             continue

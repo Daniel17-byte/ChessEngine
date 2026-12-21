@@ -12,7 +12,7 @@ import numpy as np
 import torch
 import chess
 import logging
-from search.mate_search import forced_mate
+from search.mate_search import forced_mate, mate_plan, forcing_mate
 from search.policy_recovery import emergency_move
 from search.opponent import ReplyCoverage, worst_replies
 from search.root_exploration import RootExploration
@@ -544,8 +544,15 @@ class MCTS:
         self.last_puct = self.c_puct
         self.last_review = {}
         self.last_mate = None
-        if self.draw_on_threefold and not add_noise:
-            exact, self.last_mate = root_solution(board, depth, deadline, getattr(self, 'cancel_event', None))
+        self.last_mate_target = depth or 0
+        self.last_mate_completed = 0
+        proof = {}
+        competitive = self.draw_on_threefold and not add_noise
+        if competitive:
+            exact, self.last_mate = root_solution(board, depth, deadline, getattr(self, 'cancel_event', None),
+                                                  stats=proof)
+            self.last_mate_target = proof.get('target', self.last_mate_target)
+            self.last_mate_completed = proof.get('completed', 0)
             if exact is not None:
                 self.last_table_hits = 1
                 self.last_simulations = 0
@@ -554,11 +561,21 @@ class MCTS:
         if depth is not None:
             # Leave most of the clock budget for simulations.
             now = time.monotonic()
-            cutoff = None if deadline is None else now + (deadline - now) * 0.25
+            share = .25
+            if competitive and deadline is not None:
+                depth, share = mate_plan(board, depth, deadline - now)
+                self.last_mate_target = depth
+            cutoff = None if deadline is None else now + (deadline - now) * share
             if self.full_search and cutoff is not None:
                 cutoff = min(cutoff, now + 1.)
             cancel = getattr(self, "cancel_event", None)
-            self.last_mate = forced_mate(board, depth, cutoff, **({"cancel": cancel} if cancel else {}))
+            # Reserve part of the proof budget for long checking combinations.
+            split = competitive and cutoff is not None and depth >= 9 and board.occupied.bit_count() <= 14
+            exact_stop = now + (cutoff - now) * .75 if split else cutoff
+            self.last_mate = forced_mate(board, depth, exact_stop, cancel=cancel, stats=proof)
+            self.last_mate_completed = proof['completed']
+            if split and not self.last_mate and self.last_mate_completed < depth - 1 and time.monotonic() < cutoff:
+                self.last_mate = forcing_mate(board, depth if depth % 2 else depth - 1, cutoff, cancel)
             if cancel is not None and cancel.is_set():
                 raise TimeoutError
             if self.last_mate:

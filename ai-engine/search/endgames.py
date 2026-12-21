@@ -79,16 +79,25 @@ def table_move(board, deadline=None):
     return move
 
 
-def root_solution(board, depth, deadline=None, cancel=None):
+def root_solution(board, depth, deadline=None, cancel=None, *, stats=None):
     """Probe first, then improve a known win with a bounded shortest-mate proof."""
     from search.mate_search import forced_mate
     exact = table_move(board, deadline)
     if exact is None:
         return None, None
-    stop = time.monotonic() + .04
+    now = time.monotonic()
+    stop = now + .04
+    target = min(depth or 1, 5)
     if deadline is not None:
+        remaining = deadline - now
+        if remaining >= .5 and depth and depth > 1 and table_value(board) == 1:
+            from search.mate_search import mate_plan
+            target, _ = mate_plan(board, depth, remaining)
+            stop = now + min(.25, remaining * .10)
         stop = min(deadline, stop)
-    mate = forced_mate(board, min(depth or 1, 5), stop, cancel=cancel)
+    if stats is not None:
+        stats['target'] = target
+    mate = forced_mate(board, target, stop, cancel=cancel, stats=stats)
     return (mate[0], mate) if mate else (exact, None)
 
 
