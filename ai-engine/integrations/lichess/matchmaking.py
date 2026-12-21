@@ -31,20 +31,33 @@ def weights(results):
     return (10, 30, 35, 20, 5)
 
 
-def select(users, account, rating, speed, history, results, now, rng=random, *, prefer_elite=None):
+def select(users, account, rating, speed, history, results, now, rng=random, *, prefer_elite=None, blocked=()):
     groups = [[] for _ in range(5)]
     seen = set()
+    unavailable = low = excluded = cooling = 0
+    earliest = None
+    floor = max(MIN_OUTGOING_RATING, rating - 200)
     for user in users:
         name = (user.get('id') or user.get('username') or '').lower()
-        if not name or name == account or name in seen or user.get('disabled') or user.get('playing'):
+        if not name or name == account or name in seen:
+            continue
+        seen.add(name)
+        if user.get('disabled') or user.get('playing'):
+            unavailable += 1
             continue
         strength = user.get('perfs', {}).get(speed, {}).get('rating')
-        if type(strength) is not int or strength < max(MIN_OUTGOING_RATING, rating - 200):
+        if type(strength) is not int or strength < floor:
+            low += 1
+            continue
+        if name in blocked:
+            excluded += 1
             continue
         last, games, attempts = history.get(name, (None, 0, 0))
         if last is not None and now - last < COOLDOWN:
+            cooling += 1
+            if earliest is None or last + COOLDOWN < earliest:
+                earliest = last + COOLDOWN
             continue
-        seen.add(name)
         band = min(4, (strength - rating + 200) // 200)
         groups[band].append((name, strength, 1 / (1 + games + .25 * attempts)))
     if prefer_elite is not None:
@@ -55,6 +68,11 @@ def select(users, account, rating, speed, history, results, now, rng=random, *, 
     # Preserve the 90% target when a stronger band is empty.
     upper = [i for i in range(1, 5) if groups[i]]
     if not upper and not groups[0]:
+        logging.getLogger(__name__).info(
+            'No eligible online BOTs (%s): total=%d busy/disabled=%d below %d or unrated=%d '
+            'excluded=%d cooldown=%d next expiry=%s', speed, len(seen), unavailable,
+            floor, low, excluded, cooling,
+            time.strftime('%H:%M:%S', time.localtime(earliest)) if earliest is not None else '-')
         return None
     distribution = weights(results)
     if upper and (not groups[0] or rng.random() >= .10):
@@ -174,8 +192,8 @@ class History:
                 SELECT r.rating FROM games g JOIN opponent_ratings r ON g.id=r.id
                 WHERE g.speed=? ORDER BY g.finished DESC, g.rowid DESC LIMIT 19""", (speed,))]
             prefer_elite = sum(r >= ELITE_RATING for r in recent) < (len(recent) + 1) // 4
-        eligible = (u for u in users if (u.get('id') or u.get('username') or '').lower() not in blocked)
-        return select(eligible, account, rating, speed, history, results, now, prefer_elite=prefer_elite)
+        return select(users, account, rating, speed, history, results, now,
+                      prefer_elite=prefer_elite, blocked=blocked)
 
     def reserve(self, name, speed, rating):
         with self._write():

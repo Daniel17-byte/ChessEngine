@@ -11,6 +11,7 @@ from pathlib import Path
 
 import chess
 from config import paths
+from integrations.lichess.positions import initial_board
 from runtime.job_supervisor import atomic_json
 
 ROOT = paths.OUTPUTS / 'lichess_reviews'
@@ -21,7 +22,9 @@ _worker = None
 
 def review(engine, game):
     import chess.engine
-    board = chess.Board(game['fen'])
+    board = initial_board(game['fen'], game.get('variant'))
+    if board.chess960:
+        game = dict(game, variant='chess960')
     mistakes = []
     count = 0
     for uci in game['moves'].split():
@@ -61,6 +64,9 @@ def snapshot():
     for file in sorted(ROOT.glob('*.json'), key=lambda p: p.stat().st_mtime_ns, reverse=True):
         try:
             game = json.loads(file.read_text())
+            # The recent benchmark uses standard chess move encoding.
+            if game.get('variant') == 'chess960':
+                continue
             for item in game['mistakes']:
                 prefix = game['moves'].split()[:item['ply'] - chess.Board(game['fen']).ply() - 1]
                 key = (game['fen'], ' '.join(prefix))
@@ -78,7 +84,7 @@ def fingerprint(rows):
     return hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
 
 
-def enqueue(game_id, initial, state, white):
+def enqueue(game_id, initial, state, white, variant=None):
     global _worker
     if (white is None or not state.get('moves') or state.get('status') in ('aborted', 'noStart')
             or not re.fullmatch('[a-zA-Z0-9]{8}', game_id)):
@@ -88,7 +94,7 @@ def enqueue(game_id, initial, state, white):
         job.parent.mkdir(parents=True, exist_ok=True)
         if not (ROOT/job.name).exists():
             atomic_json(job, dict(id=game_id, fen=chess.STARTING_FEN if initial == 'startpos' else initial,
-                                  moves=state['moves'], white=white))
+                                  moves=state['moves'], white=white, variant=variant))
         with _lock:
             if _worker is None or not _worker.is_alive():
                 _worker = threading.Thread(target=_drain, daemon=True, name='postgame')
@@ -121,9 +127,25 @@ def process(job):
         os.nice(10)
     except (AttributeError, OSError):
         pass
+    # Reject malformed histories before launching a potentially expensive
+    # analysis. Keep the original file for inspection outside the retry queue.
+    try:
+        game = json.loads(job.read_text())
+        board = initial_board(game['fen'], game.get('variant'))
+        if not board.is_valid() or not isinstance(game['moves'], str) or type(game['white']) is not bool:
+            raise ValueError('Invalid initial position, moves or color')
+        for uci in game['moves'].split():
+            if not board.push_uci(uci):
+                raise ValueError('Unexpected null move')
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        rejected = ROOT / 'invalid'
+        rejected.mkdir(parents=True, exist_ok=True)
+        job.replace(rejected / job.name)
+        LOG.warning('Invalid postgame history %s saved for inspection: %s', job.stem, exc)
+        return
     with chess.engine.SimpleEngine.popen_uci(stockfish_path()) as engine:
         engine.configure({'Threads': 1, 'Hash': 32})
-        result = review(engine, json.loads(job.read_text()))
+        result = review(engine, game)
         result['judge'] = engine.id['name']
     atomic_json(ROOT/job.name, result)
     job.unlink()

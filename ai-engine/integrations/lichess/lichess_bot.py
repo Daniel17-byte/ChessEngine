@@ -19,6 +19,7 @@ import re
 import time
 from integrations.lichess.style import observe, weights
 from integrations.lichess.matchmaking import History
+from integrations.lichess.positions import initial_board
 from urllib.parse import urlencode, quote
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
@@ -240,8 +241,8 @@ def search_budget(state, color):
     return search_plan(state, color, DEFAULT_DEPTH, 4000)[0]
 
 
-def board_from_state(initial_fen, state):
-    board = chess.Board() if initial_fen == 'startpos' else chess.Board(initial_fen)
+def board_from_state(initial_fen, state, variant=None):
+    board = initial_board(initial_fen, variant)
     for uci in state.get('moves', '').split():
         board.push_uci(uci)
     return board
@@ -445,7 +446,7 @@ class Runner:
                     if ponder:
                         ponder.cancel.set()
                         ponder = None
-                    color, initial_fen = None, 'startpos'
+                    color, initial_fen, variant = None, 'startpos', None
                     submitted = None
                     if hasattr(bot, 'mcts') and bot.mcts is not None:
                         bot.mcts.reset_tree()
@@ -469,6 +470,7 @@ class Runner:
                                 profile = self.history.profile(opponent, speed)
                                 bot.mcts.opponent_profile = dict(profile, rating=player.get('rating') or 0)
                                 LOG.info('%s opponent=%s profile=%s', game_id, opponent, profile)
+                            variant = (event.get('variant') or {}).get('key')
                             initial_fen = event.get('initialFen', 'startpos')
                             state = event['state']
                             # A first gameFull can omit clock metadata. Never infer
@@ -496,18 +498,18 @@ class Runner:
                                     (state.get('winner') or state.get('status') in ('draw', 'stalemate'))):
                                 winner = state.get('winner')
                                 score = float(winner == ('white' if color else 'black')) if winner else .5
-                                final = board_from_state(initial_fen, state)
+                                final = board_from_state(initial_fen, state, variant)
                                 self.history.finished(game_id, opponent, speed if rated else 'casual', score,
                                                       player.get('rating'), observation=observe(final, color, forecasts),
                                                       category=speed)
                             if state.get('status') and getattr(self, 'review_games', False):
                                 from evaluation.benchmarks.postgame import enqueue
-                                enqueue(game_id, initial_fen, state, color)
+                                enqueue(game_id, initial_fen, state, color, variant)
                             return
                         if color is None:
                             continue
                         started = time.monotonic()
-                        board = board_from_state(initial_fen, state)
+                        board = board_from_state(initial_fen, state, variant)
                         moves = state.get('moves', '')
                         if board.turn != color or board.is_game_over() or submitted == moves:
                             continue
@@ -764,9 +766,12 @@ class Runner:
         account = self.api.request('/api/account')
         limit, increment, speed = CLOCKS[self.clock or "3+2"]
         rating = account.get('perfs', {}).get(speed, {}).get('rating', 1500)
-        choice = self.history.choose(self.api.stream('/api/bot/online'), self.account_id, rating, speed)
+        # The default 100 results can exhaust the local cooldown pool.
+        choice = self.history.choose(self.api.stream('/api/bot/online?nb=512'), self.account_id, rating, speed)
         if not choice:
-            LOG.info('No eligible online BOTs after rating, cooldown and acceptance filters')
+            # Poll less often when the entire online pool is unavailable.
+            with self.lock:
+                self.next_challenge = time.monotonic() + 60
             return
         opponent, strength = choice
         # The online stream can be slow. Refresh both states before committing.

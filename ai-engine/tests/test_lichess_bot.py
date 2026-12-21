@@ -48,6 +48,7 @@ def test_automatically_sends_rated_challenge_and_does_not_duplicate():
     runner.auto_step()
     runner.api.request.assert_any_call('/api/challenge/otherbot',post=True,
         data={'rated':'true','clock.limit':180,'clock.increment':2,'color':'random','variant':'standard'})
+    runner.api.stream.assert_called_once_with('/api/bot/online?nb=512')
     assert runner.pending=='outgoing1'
     count=runner.api.request.call_count
     runner.auto_step()

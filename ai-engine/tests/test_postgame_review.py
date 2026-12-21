@@ -51,3 +51,32 @@ def test_quiet_knight_fork_outside_policy():
     bad = board.parse_san('a3')
     safe = board.parse_san('Qd1')
     assert tactical_choice(board, bad, lambda: [safe]) == safe
+
+
+def test_legacy_chess960_castle_and_review(tmp_path, monkeypatch):
+    from integrations.lichess.lichess_bot import board_from_state
+    game = dict(id='muBToO69', fen='rnnkrbbq/pppppppp/8/8/8/8/PPPPPPPP/RNNKRBBQ w KQkq - 0 1',
+                moves='g2g3 b8c6 e2e4 e7e5 b1c3 f7f6 f2f4 g7g6 g1f2 a7a5 c1d3 h8g7 a2a3 c8d6 d1a1', white=False)
+    for variant in (None, 'chess960'):
+        board = board_from_state(game['fen'], game, variant)
+        assert board.chess960 and board.king(chess.WHITE) == chess.C1
+        assert board.piece_at(chess.D1) == chess.Piece(chess.ROOK, chess.WHITE)
+    engine = Mock()
+    engine.analyse.side_effect = [dict(pv=[chess.Move.from_uci(m)]) for m in game['moves'].split()[1::2]]
+    report = postgame.review(engine, game)
+    assert report['variant'] == 'chess960' and report['decisions'] == 7
+    monkeypatch.setattr(postgame, 'ROOT', tmp_path)
+    report['mistakes'] = [dict(ply=2)]
+    (tmp_path/'muBToO69.json').write_text(json.dumps(report))
+    assert not postgame.snapshot()
+
+
+def test_invalid_history_leaves_retry_queue(tmp_path, monkeypatch):
+    monkeypatch.setattr(postgame, 'ROOT', tmp_path)
+    job = tmp_path/'pending'/'badgame1.json'
+    job.parent.mkdir()
+    raw = json.dumps(dict(fen=chess.STARTING_FEN, moves='d1a1', white=True))
+    job.write_text(raw)
+    postgame.process(job)
+    assert not job.exists()
+    assert (tmp_path/'invalid'/job.name).read_text() == raw

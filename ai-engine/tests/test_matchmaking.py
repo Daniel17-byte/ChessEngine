@@ -97,3 +97,12 @@ def test_completed_game_mix(tmp_path):
         ratings.append(rating)
     assert ratings == [2001, 2001, 2001, 2500] * 10
     h.db.close()
+
+
+def test_empty_pool_explains_filters(caplog):
+    users = [bot('low', 2000), bot('silent', 2200), bot('recent', 2400),
+             dict(bot('busy', 2600), playing=True)]
+    with caplog.at_level('INFO'):
+        assert select(users, 'me', 1800, 'blitz', {'recent': (99, 1, 0)}, [], 100,
+                      blocked={'silent'}) is None
+    assert 'total=4 busy/disabled=1 below 2001 or unrated=1 excluded=1 cooldown=1' in caplog.text
