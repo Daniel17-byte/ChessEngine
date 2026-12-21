@@ -1,5 +1,6 @@
-//! Standard chess move generation for MCTS leaves. Keep python-chess ordering
-//! because PUCT tie breaks and seeded self-play noise depend on it.
+mod rollouts;
+// Standard chess move generation for MCTS leaves. Keep python-chess ordering
+// because PUCT tie breaks and seeded self-play noise depend on it.
 use cozy_chess::{BitBoard, Board, BoardBuilder, Color, File, Piece, Square};
 use pyo3::prelude::*;
 use pyo3::types::PyList;
@@ -121,6 +122,7 @@ fn has_moves(position: Position) -> Option<bool> {
 
 #[pymodule]
 fn mcts_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<rollouts::Rollouts>()?;
     m.add_function(wrap_pyfunction!(legal_batch, m)?)?;
     m.add_function(wrap_pyfunction!(has_moves, m)?)?;
     Ok(())

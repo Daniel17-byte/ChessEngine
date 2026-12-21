@@ -82,7 +82,10 @@ The UCI adapter is `integrations/uci/miguel_uci.py`; its stdout is reserved for 
 ## Rust pentru MCTS
 
 Modulul din `rust/mcts` generează mutările legale în loturi și verifică dacă
-există mutări la frunzele arborelui. Este comun partidelor locale, botului
+există mutări la frunzele arborelui. Bucla Rust selectează ramurile, grupează
+pozițiile pentru inferență și coordonează actualizarea arborelui. Reține până la
+512 poziții per căutare, separat pe ramuri, până la adâncimea de 12 semimutări.
+Căutarea poate continua mai adânc. Modulul este comun partidelor locale, botului
 Lichess și generării de exemple prin self-play în Mirror Match. PyTorch face
 inferența și antrenarea. Arborele PUCT folosește în continuare extensia Cython
 când aceasta este disponibilă. Istoricul repetițiilor, regulile de remiză și
@@ -98,6 +101,9 @@ sh scripts/build_mcts_rust.sh
 
 Extensia se încarcă automat la pornirea procesului. Dacă lipsește, motorul
 folosește python-chess. Pentru o rulare fără Rust setează `CHESS_RUST_MCTS=0`.
+Bucla Python rămâne implicită. Activează bucla experimentală Rust cu
+`CHESS_RUST_ROLLOUTS=1` înainte de pornire. Adaugă `--rollouts-only` la benchmark pentru a izola efectul buclei.
+Cu `--warm-cache` măsori separat căutarea cu predicțiile deja disponibile.
 Comanda de benchmark necesită extensia, modelul local implicit și CPU. Alternează
 cele două variante, golește cache-ul între poziții și compară vizitele și
 valorile de la rădăcină cu același număr de simulări și aceeași inițializare

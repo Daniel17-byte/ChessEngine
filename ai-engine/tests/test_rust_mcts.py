@@ -65,6 +65,7 @@ def test_root_statistics_identical(competitive):
             return torch.zeros(len(x), 1), torch.full((len(x), 1), .2)
 
     engine = MCTS(Fixed(), torch.device('cpu'), {}, [], lambda b: np.zeros((18,8,8), np.float32))
+    engine.rust_rollouts = True
     engine.draw_on_threefold = competitive
     b = chess.Board()
     results = []
@@ -80,4 +81,39 @@ def test_root_statistics_identical(competitive):
             results.append([(c.move, c.visit_count, c.total_value) for c in root.children])
     finally:
         np.random.set_state(state)
+    assert results[0] == results[1]
+
+
+@pytest.mark.parametrize('fen,line', [
+    (chess.STARTING_FEN, 'g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1 f6g8'),
+    ('r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1', 'e1g1 e8c8 f1f7'),
+    ('7k/8/8/3pP3/4K3/8/8/8 w - d6 0 1', 'e5d6 h8g7 d6d7 g7f6 d7d8q'),
+])
+def test_rollout_snapshots_preserve_history(fen, line):
+    moves = line.split()
+    board = chess.Board(fen)
+    results = []
+    for enabled in (False, True):
+        m = MCTS(Mock(), 'cpu', {}, [], None)
+        m.rust = rust
+        m.rust_rollouts = enabled
+        m.draw_on_threefold = True
+        trace = []
+
+        def predict(items):
+            for pos, key in items:
+                trace.append((pos.fen(), tuple(pos.move_stack)))
+                depth = len(pos.move_stack)
+                move = pos.parse_uci(moves[depth]) if depth < len(moves) else next(iter(pos.legal_moves))
+                m._store(key, ({move: 1.}, .25))
+
+        m._evaluate_batch = predict
+        root = m._acquire_root(board)
+        for _ in range(len(moves)):
+            assert m._run_simulations(root, board, 1) == 1
+        m.reset_tree()
+        root = m._acquire_root(board)
+        assert m._run_simulations(root, board, len(moves)) == len(moves)
+        results.append((trace, root.total_value, m.cache_hits, m.cache_misses))
+        assert not board.move_stack
     assert results[0] == results[1]

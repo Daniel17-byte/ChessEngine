@@ -7,6 +7,7 @@
 from collections import deque
 import copy
 import math
+import os
 import time
 import numpy as np
 import torch
@@ -125,6 +126,7 @@ class MCTS:
     ):
         self.review_model = None
         self.rust = rust
+        self.rust_rollouts = os.getenv("CHESS_RUST_ROLLOUTS", "0") == "1"
         self.model = model
         self.device = device
         self.extension = None
@@ -368,6 +370,83 @@ class MCTS:
                         or board.is_repetition(3 if self.draw_on_threefold else 5))
         return board.is_game_over() or (self.draw_on_threefold and board.is_repetition(3))
 
+    def _resolve_leaf(self, node, sim_board, table_results):
+        """Back up exact or cached values immediately, otherwise request inference."""
+        key = self._position_key(sim_board)
+        if self._terminal(sim_board, key):
+            self._backpropagate(node, _terminal_value(sim_board))
+            return None
+
+        if self.draw_on_threefold and sim_board.occupied.bit_count() <= 7:
+            # Keep clock-sensitive outcomes separate from neural predictions.
+            tb_key = (key, sim_board.halfmove_clock)
+            if tb_key not in table_results:
+                table_results[tb_key] = table_value(sim_board)
+            exact = table_results[tb_key]
+            if exact is not None:
+                self.last_table_hits += 1
+                self._backpropagate(node, exact)
+                return None
+
+        cached = self._cache.get(key)
+        if cached is not None:
+            self.cache_hits += 1
+            probs, val = cached
+            self._expand_from_cached(node, probs)
+            self._backpropagate(node, val)
+            return None
+
+        return key
+
+    def _python_batch(self, root, history, current_batch, forced, coverage, table_results, cancel):
+        completed = 0
+        pending = []
+        positions = {}
+        seen = set()
+        try:
+            for slot in range(current_batch):
+                node = root
+                sim_board = history.copy()
+                if root.is_expanded and root.children:
+                    node = forced[slot] if slot < len(forced) else root.best_child(self.last_puct)
+                    sim_board.push(node.move)
+                    reply = coverage.select(node) if coverage else None
+                    if reply is not None:
+                        node = reply
+                        sim_board.push(node.move)
+                while node.is_expanded and node.children:
+                    node = node.best_child(self.last_puct if node is root else self.c_puct)
+                    sim_board.push(node.move)
+
+                key = self._resolve_leaf(node, sim_board, table_results)
+                if key is None:
+                    completed += 1
+                    continue
+
+                # A second visit to the same unexpanded node adds no information.
+                # Flush now, then descend through its children on the next pass.
+                if id(node) in seen:
+                    break
+                seen.add(id(node))
+                self.cache_misses += 1
+                self._apply_virtual_loss(node)
+                pending.append((node, key))
+                positions.setdefault(key, sim_board)
+
+            if positions:
+                if cancel is not None and cancel.is_set():
+                    raise TimeoutError
+                self._evaluate_batch([(b, k) for k, b in positions.items()])
+        finally:
+            for node, _ in pending:
+                self._revert_virtual_loss(node)
+        for node, key in pending:
+            probs, val = self._cache[key]
+            self._expand_from_cached(node, probs)
+            self._backpropagate(node, val)
+            completed += 1
+        return completed, bool(positions)
+
     def _run_simulations(self, root: _Node, board: chess.Board, simulations: int, deadline=None, *, competitive=False, on_batch=None):
         completed = 0
         self.last_reused = root.visit_count
@@ -387,6 +466,10 @@ class MCTS:
         # Only reversible history can participate in a future repetition.
         history = board.copy(stack=board.halfmove_clock)
         table_results = {}
+        factory = getattr(self.rust, "Rollouts", None)
+        rollouts = (factory() if self.rust_rollouts and factory is not None
+                    and type(board) is chess.Board and not board.chess960 else None)
+        run_batch = rollouts.batch if rollouts is not None else MCTS._python_batch
         while completed < simulations:
             if cancel is not None and cancel.is_set():
                 raise TimeoutError
@@ -436,76 +519,12 @@ class MCTS:
             if coverage:
                 coverage.update(root.children, completed)
                 coverage.supplement(forced, current_batch)
-            pending = []
-            positions = {}
-            seen = set()
-            try:
-                for slot in range(current_batch):
-                    node = root
-                    sim_board = history.copy()
-                    if root.is_expanded and root.children:
-                        node = forced[slot] if slot < len(forced) else root.best_child(self.last_puct)
-                        sim_board.push(node.move)
-                        reply = coverage.select(node) if coverage else None
-                        if reply is not None:
-                            node = reply
-                            sim_board.push(node.move)
-                    while node.is_expanded and node.children:
-                        node = node.best_child(self.last_puct if node is root else self.c_puct)
-                        sim_board.push(node.move)
-
-                    key = self._position_key(sim_board)
-                    if self._terminal(sim_board, key):
-                        self._backpropagate(node, _terminal_value(sim_board))
-                        completed += 1
-                        continue
-
-                    if self.draw_on_threefold and sim_board.occupied.bit_count() <= 7:
-                        # Keep clock-sensitive outcomes separate from neural predictions.
-                        tb_key = (key, sim_board.halfmove_clock)
-                        if tb_key not in table_results:
-                            table_results[tb_key] = table_value(sim_board)
-                        exact = table_results[tb_key]
-                        if exact is not None:
-                            self.last_table_hits += 1
-                            self._backpropagate(node, exact)
-                            completed += 1
-                            continue
-
-                    cached = self._cache.get(key)
-                    if cached is not None:
-                        self.cache_hits += 1
-                        probs, val = cached
-                        self._expand_from_cached(node, probs)
-                        self._backpropagate(node, val)
-                        completed += 1
-                        continue
-
-                    # A second visit to the same unexpanded node adds no information.
-                    # Flush now, then descend through its children on the next pass.
-                    if id(node) in seen:
-                        break
-                    seen.add(id(node))
-                    self.cache_misses += 1
-                    self._apply_virtual_loss(node)
-                    pending.append((node, key))
-                    positions.setdefault(key, sim_board)
-
-                if positions:
-                    if cancel is not None and cancel.is_set():
-                        raise TimeoutError
-                    self._evaluate_batch([(b, k) for k, b in positions.items()])
-            finally:
-                for node, _ in pending:
-                    self._revert_virtual_loss(node)
-            for node, key in pending:
-                probs, val = self._cache[key]
-                self._expand_from_cached(node, probs)
-                self._backpropagate(node, val)
-                completed += 1
+            visits, evaluated = run_batch(self, root, history, current_batch, forced, coverage,
+                                          table_results, cancel)
+            completed += visits
             if on_batch is not None:
                 on_batch(root)
-            if adaptive and positions:
+            if adaptive and evaluated:
                 batch_cost = max(batch_cost * .8, time.monotonic() - started)
         if exploration:
             self.last_exploration = exploration.report()
