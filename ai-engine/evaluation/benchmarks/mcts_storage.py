@@ -17,12 +17,13 @@ def main():
     parser.add_argument('--positions', type=int, default=12)
     parser.add_argument('--simulations', type=int, default=2048)
     parser.add_argument('--device', choices=['mps', 'cpu', 'cuda'], default='cpu')
+    parser.add_argument('--compare', choices=['policy','parallel','buffer','tuning','all'])
     parser.add_argument('--workers', type=int, choices=range(2, 17), help='Compare serial with parallel leaves')
     parser.add_argument('--pipeline-only', action='store_true', help='Compare Rust feature encoding and direct tree calls')
     parser.add_argument('--board-only', action='store_true', help='Compare Rust board traversal only')
     parser.add_argument('--tt-only', action='store_true', help='Use lazy Rust nodes in both arms')
     args = parser.parse_args()
-    if sum((args.board_only, args.tt_only, args.pipeline_only, bool(args.workers))) > 1:
+    if sum((args.board_only, args.tt_only, args.pipeline_only, bool(args.workers), bool(args.compare))) > 1:
         parser.error('Choose one comparison')
     if min(args.simulations, args.positions) < 1:
         parser.error('Use positive counts')
@@ -35,11 +36,17 @@ def main():
     m.full_search = m.draw_on_threefold = m.dynamic_batches = True
     m.batch_size = 128
     fens = json.loads(Path(__file__).with_name('middle1000.json').read_text())
+    if args.positions > len(fens):
+        parser.error(f'At most {len(fens)} positions available')
+    if args.compare and not hasattr(m.rust.Rollouts, 'parallel'):
+        parser.error('Rebuild Rust before comparing pipeline options')
+    if args.compare in ('buffer', 'tuning', 'all') and m.device.type not in ('mps', 'cuda'):
+        parser.error('GPU comparisons require --device mps or --device cuda')
     sample = random.Random(1703).sample(fens, args.positions)
     m.set_leaf_workers(args.workers or 1)
     pool = m.leaf_pool
     stats = {False: [], True: []}
-    same = identical = 0
+    same = identical = buffered = measured = 0
     for i, fen in enumerate([sample[0], *sample]):
         board = chess.Board(fen)
         results = []
@@ -49,6 +56,12 @@ def main():
             m.rust_tt = enabled or args.board_only or args.pipeline_only
             m.rust_board = args.pipeline_only or (enabled and args.board_only)
             m.rust_pipeline = args.pipeline_only and enabled
+            if args.compare:
+                m.rust_tree = m.rust_rollouts = m.rust_tt = m.rust_board = m.rust_pipeline = True
+                m.compact_policy = enabled or args.compare not in ('policy', 'all')
+                m.tree_workers = 2 if enabled and args.compare in ('parallel', 'all') else 1
+                m.double_buffer = enabled and args.compare in ('buffer', 'all')
+                m.tune_batches = enabled and args.compare in ('tuning', 'all')
             if args.workers:
                 m.rust_tree = m.rust_rollouts = m.rust_tt = m.rust_board = m.rust_pipeline = True
                 m.leaf_pool = pool if enabled else None
@@ -65,6 +78,9 @@ def main():
                 raise RuntimeError('Rust inference pipeline unavailable')
             results.append((root.best_move_by_visits(),
                             [(c.move, c.visit_count, c.total_value) for c in root.children]))
+            if i and enabled:
+                buffered += m.last_buffered
+                measured += sum(m._tuner.samples.values()) if m._tuner else 0
             if i:
                 gc.collect()
                 nodes = sum(type(obj) is type(root) for obj in gc.get_objects())
@@ -77,6 +93,7 @@ def main():
         visits, times, nodes, hits = zip(*rows)
         print('candidate' if enabled else 'baseline', 'sims/s', round(sum(visits)/sum(times)),
               'median live nodes', median(nodes), 'hits', sum(hits), 'visits', sum(visits))
+    print('double buffered', buffered, 'throughput samples', measured)
     print('same move', same, 'identical root stats', identical, 'positions', args.positions)
 
 

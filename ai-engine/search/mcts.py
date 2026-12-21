@@ -13,7 +13,7 @@ import numpy as np
 import torch
 import chess
 import logging
-from search.batching import BatchPlan
+from search.batching import BatchPlan, InferenceTuner
 from search.transpositions import Predictions
 from search.mate_search import forced_mate, mate_plan, forcing_mate
 from search.policy_recovery import PolicyExtension, emergency_move
@@ -131,6 +131,13 @@ class MCTS:
         self.rng = None
         self.shared_queue = None
         self.leaf_pool = None
+        self.compact_policy = os.getenv("CHESS_RUST_POLICY", "1") != "0"
+        self._policy_index = None
+        self.tree_workers = 1
+        self.double_buffer = False
+        self.tune_batches = False
+        self._tuner = None
+        self.last_buffered = 0
         self.overlap_mps = os.getenv("CHESS_MPS_OVERLAP", "0") == "1"
         self.rust_pipeline = os.getenv("CHESS_RUST_PIPELINE", "1") != "0"
         self.rust_board = os.getenv("CHESS_RUST_BOARD", "0") == "1"
@@ -264,14 +271,65 @@ class MCTS:
     def _evaluate_native(self, items):
         """Rust traversal already validated these positions and supplied raw keys."""
         keys = [key for _, key in items]
+        compact = (self.compact_policy and isinstance(self._cache, Predictions)
+                   and hasattr(self.rust, "Policy") and all(b is None for b, _ in items))
+        if compact and self._policy_index is None:
+            entries = []
+            for name, idx in self.move_to_idx.items():
+                try:
+                    move = chess.Move.from_uci(name)
+                except ValueError:
+                    continue
+                if move and not move.drop and idx >= 0:
+                    entries.append(((move.from_square, move.to_square, move.promotion), idx))
+            self._policy_index = self.rust.Policy(entries)
+        if (compact and self.double_buffer and len(keys) >= 64 and self.shared_queue is None
+                and self.device.type in ("mps", "cuda") and self.model is not self.review_model):
+            self._buffered_native(keys)
+            return
         task = self.leaf_pool.submit(keys) if self.leaf_pool is not None and len(keys) >= 16 else None
         arr = np.frombuffer(self.rust.encode_batch(keys), dtype=np.float32).reshape(-1, 18, 8, 8)
-        self._predict(items, arr, lambda: task.collect(chess.Move) if task else self.rust.legal_batch(keys, chess.Move))
+        self._predict(items, arr, lambda: task.collect(chess.Move) if task else self.rust.legal_batch(keys, chess.Move),
+                      packed=(keys, task) if compact else None)
 
-    def _predict(self, items, arr, legal_batch):
+    def _store_packed(self, keys, task, logits, values):
+        if logits.ndim != 2 or len(logits) != len(keys):
+            raise ValueError("Invalid MCTS policy shape")
+        self._policy_index.store(self._cache.table, keys, logits.float().numpy().tobytes(), values, task)
+
+    @torch.inference_mode()
+    def _buffered_native(self, keys):
+        # Two disjoint staging buffers. Keep inputs alive until the output copy fences
+        # their device work. Preserve PUCT feedback at the original batch boundary.
+        split = len(keys) // 2
+        buffers = []
+        start = time.monotonic()
+        for part in (keys[:split], keys[split:]):
+            cancel = getattr(self, 'cancel_event', None)
+            if cancel is not None and cancel.is_set():
+                raise TimeoutError
+            task = self.leaf_pool.submit(part) if self.leaf_pool is not None else None
+            array = np.frombuffer(self.rust.encode_batch(part), dtype=np.float32).reshape(-1, 18, 8, 8)
+            inp = torch.from_numpy(array).to(self.device, non_blocking=True)
+            buffers.append((part, task, array, inp, self.model(inp)))
+        for part, task, _, _, output in buffers:
+            if isinstance(output, tuple):
+                policy, value = output
+                values = value.reshape(-1).cpu().tolist()
+            else:
+                policy, values = output, [0.] * len(part)
+            self._store_packed(part, task, policy.cpu(), values)
+        self.last_buffered += 1
+        if self._tuner is not None:
+            self._tuner.observe(len(keys), time.monotonic() - start)
+
+    def _predict(self, items, arr, legal_batch, packed=None):
         overlap = self.overlap_mps and self.device.type == "mps"
         queue = self.shared_queue
         shared = queue is not None and self.model is queue.model and self.model is not self.review_model
+        timed = self._tuner is not None and not shared and len(items) >= 24
+        if timed:
+            start = time.monotonic()
         if not shared:
             inp = torch.from_numpy(arr).to(self.device, non_blocking=overlap or self.device.type == "cuda")
 
@@ -288,7 +346,7 @@ class MCTS:
             else:
                 output = self.model(inp)
             # Generate moves while Metal runs, before either output forces a CPU sync.
-            legal = legal_batch() if overlap else None
+            legal = legal_batch() if overlap and packed is None else None
             if isinstance(output, tuple):
                 policy_logits, value_tensor = output
                 values = value_tensor.squeeze(-1).cpu().tolist()
@@ -297,6 +355,11 @@ class MCTS:
                 values = [0.0] * len(items)
 
         logits_cpu = policy_logits.cpu()
+        if timed:
+            self._tuner.observe(len(items), time.monotonic() - start)
+        if packed is not None:
+            self._store_packed(*packed, logits_cpu, values)
+            return
         rows = logits_cpu.float().numpy() if self.move_index is not None else None
 
         if not overlap:
@@ -546,6 +609,9 @@ class MCTS:
         coverage = ReplyCoverage(simulations, board) if competitive and simulations >= 256 else None
         plan = BatchPlan(self.batch_size) if self.dynamic_batches else None
         self.last_batch_sizes = plan.sizes if plan else {}
+        self.last_buffered = 0
+        self._tuner = (InferenceTuner() if plan and self.tune_batches and self.shared_queue is None
+                       and self.device.type in ("mps", "cuda") else None)
         batch_cost = 0.
         previous_leader = None
         recent_q = deque(maxlen=16)
@@ -565,6 +631,10 @@ class MCTS:
                                      and getattr(self._resolve_nonterminal, '__func__', None) is MCTS._resolve_nonterminal)
         if self.last_native_pipeline:
             rollouts.enable_pipeline(self.extension.origins if self.extension else 0)
+            if self.compact_policy and self.extension and hasattr(rollouts, "promotion_extension"):
+                rollouts.promotion_extension(self.extension.promotions_only)
+            if self.tree_workers > 1 and isinstance(root, self.rust.Node):
+                rollouts.parallel(self.tree_workers)
         run_batch = rollouts.batch if rollouts is not None else MCTS._python_batch
         while completed < simulations:
             if cancel is not None and cancel.is_set():
@@ -618,6 +688,8 @@ class MCTS:
                 current_batch = plan.choose(root.visit_count, simulations - completed, uncertain, seconds)
                 if not current_batch:
                     break
+            if self._tuner is not None:
+                current_batch = self._tuner.limit(current_batch)
             forced = exploration.batch(current_batch) if exploration else []
             if coverage:
                 coverage.update(root.children, completed)

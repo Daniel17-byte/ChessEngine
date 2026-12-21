@@ -53,7 +53,7 @@ impl Predictions {
         self.entries.get(&key).map(|p| p.clone_ref(py))
     }
 
-    fn put(&mut self, key: Position, value: Py<PyAny>) {
+    pub(crate) fn put(&mut self, key: Position, value: Py<PyAny>) {
         if let Some(old) = self.entries.get_mut(&key) {
             *old = value;
             return;

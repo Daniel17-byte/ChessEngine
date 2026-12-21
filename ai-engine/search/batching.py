@@ -41,3 +41,29 @@ class BatchPlan:
             if self.filled >= 2:
                 self.width = min(128, self.width * 2)
                 self.filled = 0
+
+
+class InferenceTuner:
+    """Compare measured host-to-host neural throughput, periodically retry larger batches."""
+    def __init__(self):
+        self.rates = {}
+        self.samples = {}
+        self.rounds = 0
+
+    def observe(self, rows, elapsed):
+        if rows < 24 or elapsed <= 0:
+            return
+        size = 128 if rows >= 96 else 64 if rows >= 48 else 32
+        rate = rows / elapsed
+        self.rates[size] = .8 * self.rates.get(size, rate) + .2 * rate
+        self.samples[size] = self.samples.get(size, 0) + 1
+
+    def limit(self, width):
+        self.rounds += 1
+        if width < 64 or self.rounds % 12 == 0:
+            return width
+        candidates = [s for s, n in self.samples.items() if s <= width and n >= 3]
+        if width not in candidates:
+            return width
+        best = max(candidates, key=self.rates.get)
+        return best if self.rates[best] > self.rates[width] * 1.10 else width

@@ -41,3 +41,43 @@ compară aceleași variante căutate succesiv și simultan pe o singură rețea.
 Ambele alternează ordinea, exclud încălzirea și folosesc poziții fixe.
 Debitul agregat se calculează pe toate variantele. Testele folosesc un număr
 fix de simulări și nu estimează Elo sau rata de confirmare a predicțiilor.
+
+## Extensii pentru căutarea în același arbore
+
+Configurația Rust pentru MCTS folosește variabilele de mediu din exemplul următor.
+
+```bash
+export CHESS_RUST_TREE=1 CHESS_RUST_BOARD=1 CHESS_RUST_ROLLOUTS=1 CHESS_RUST_TT=1
+```
+
+- `CHESS_RUST_POLICY=1` este implicit cu extensia recompilată. Pentru pozițiile
+  standard eligibile Rust păstrează mutările și probabilitățile în format compact,
+  aplică softmax pe mutările legale și creează obiecte Python la cerere.
+  `CHESS_RUST_POLICY=0` păstrează calculul anterior. Extensiile de promovare
+  și Syzygy pot solicita în continuare o tablă Python.
+- `--tree-workers 2` activează experimental execuția în paralel a ramurilor
+  rezervate prin virtual loss. Un coordonator alege ramurile din același
+  arbore și aplică rezultatele în ordine. De la 16 simulări cerute într-un lot,
+  firele Rust joacă în paralel mutările și verifică pozițiile terminale.
+  Intervalul este 1–8, implicit 1. Ordinea actualizărilor diferă când
+  apar rezultate din cache sau poziții terminale.
+- `--double-buffer` împarte loturile compacte de minimum 64 de poziții în două.
+  CPU pregătește a doua jumătate după lansarea primei pe GPU. Se păstrează
+  limita de simulări a lotului. Se folosește doar la inferență directă pe MPS
+  sau CUDA, fără coada comună de ponder.
+- `--tune-batches` activează și `--dynamic-batches`. Compară debitul măsurat
+  pentru loturi în jur de 32, 64 și 128 de poziții. După minimum trei probe
+  pentru fiecare dimensiune comparată, reduce lotul la un avantaj de peste
+  10% și retestează periodic. Limitele de timp și simulări rămân prioritare.
+
+Pentru comparații independente se pot folosi valorile `policy`, `parallel`,
+`buffer`, `tuning` sau `all`. Exemplu pentru politica Rust:
+
+```bash
+./venv/bin/python -m evaluation.benchmarks.mcts_storage --device mps --compare policy --positions 8 --simulations 12000
+```
+
+Numărul de simulări este un plafon. Motorul se poate opri mai devreme când
+rezultatul votului nu mai poate fi schimbat. Verifică și numărul de vizite,
+mutările, statisticile rădăcinii și contoarele de utilizare înainte de a
+compara debitul. Performanța depinde de hardware și de poziție.

@@ -92,6 +92,25 @@ impl LeafBatch {
         py: Python<'py>,
         move_type: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyList>> {
+        let parts = self.take(py)?;
+        let result = PyList::empty(py);
+        for moves in parts.into_iter().flatten() {
+            if let Some(moves) = moves {
+                let row = PyList::empty(py);
+                for mv in moves {
+                    row.append(move_type.call1(mv)?)?;
+                }
+                result.append(row)?;
+            } else {
+                result.append(py.None())?;
+            }
+        }
+        Ok(result)
+    }
+}
+
+impl LeafBatch {
+    pub(crate) fn take(&self, py: Python<'_>) -> PyResult<Vec<Vec<Row>>> {
         let receivers = self
             .receivers
             .lock()
@@ -106,18 +125,6 @@ impl LeafBatch {
                     .collect::<Result<Vec<_>, _>>()
             })
             .map_err(|_| stopped())?;
-        let result = PyList::empty(py);
-        for moves in parts.into_iter().flatten() {
-            if let Some(moves) = moves {
-                let row = PyList::empty(py);
-                for mv in moves {
-                    row.append(move_type.call1(mv)?)?;
-                }
-                result.append(row)?;
-            } else {
-                result.append(py.None())?;
-            }
-        }
-        Ok(result)
+        Ok(parts)
     }
 }

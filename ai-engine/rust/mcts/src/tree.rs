@@ -10,6 +10,7 @@ use pyo3::{
 // allocated on first selection or when a caller inspects the full child list.
 enum Edge {
     Pending(Py<PyAny>, f64),
+    Compact(crate::policy::RawMove, f64),
     Active(Py<Node>),
 }
 
@@ -18,6 +19,19 @@ impl Edge {
         let py = parent.py();
         match self {
             Self::Active(n) => Ok(n.clone_ref(py)),
+            Self::Compact(mv, prior) => {
+                let node = Py::new(
+                    py,
+                    Node {
+                        parent: Some(parent.clone().unbind()),
+                        raw: Some((mv.0 as usize, mv.1 as usize, mv.2)),
+                        prior: *prior,
+                        ..Node::default()
+                    },
+                )?;
+                *self = Self::Active(node.clone_ref(py));
+                Ok(node)
+            }
             Self::Pending(mv, prior) => {
                 let node = Py::new(
                     py,
@@ -40,7 +54,7 @@ impl Edge {
 pub struct Node {
     #[pyo3(get, set)]
     parent: Option<Py<Node>>,
-    #[pyo3(get)]
+    raw: Option<crate::board::Step>,
     r#move: Option<Py<PyAny>>,
     children: Vec<Edge>,
     #[pyo3(get, set)]
@@ -56,6 +70,26 @@ pub struct Node {
 }
 
 impl Node {
+    pub(crate) fn step(node: &Bound<'_, PyAny>) -> PyResult<crate::board::Step> {
+        let mut n = node.downcast::<Node>()?.try_borrow_mut()?;
+        if let Some(raw) = n.raw {
+            return Ok(raw);
+        }
+        let py = node.py();
+        let mv = n
+            .r#move
+            .as_ref()
+            .ok_or_else(|| PyValueError::new_err("Missing edge"))?
+            .bind(py);
+        let step = (
+            mv.getattr(pyo3::intern!(py, "from_square"))?.extract()?,
+            mv.getattr(pyo3::intern!(py, "to_square"))?.extract()?,
+            mv.getattr(pyo3::intern!(py, "promotion"))?.extract()?,
+        );
+        n.raw = Some(step);
+        Ok(step)
+    }
+
     fn score(&self, c: f64, scale: f64) -> f64 {
         self.q_value() + c * self.prior * scale / (1 + self.visit_count + self.virtual_loss) as f64
     }
@@ -64,6 +98,21 @@ impl Node {
         node: &Bound<'_, Self>,
         result: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
+        if let Ok(packed) = result.downcast::<crate::policy::Packed>() {
+            let prediction = packed.get();
+            let mut n = node.try_borrow_mut()?;
+            if !n.is_expanded {
+                n.children = prediction
+                    .moves
+                    .iter()
+                    .map(|&(mv, p)| Edge::Compact(mv, p))
+                    .collect();
+                n.is_expanded = true;
+            }
+            drop(n);
+            Self::backup(node, prediction.value);
+            return Ok(());
+        }
         if !node.try_borrow()?.is_expanded {
             Self::expand(node, result.get_item(0)?.downcast::<PyDict>()?)?;
         }
@@ -84,6 +133,16 @@ impl Node {
 
 #[pymethods]
 impl Node {
+    #[getter]
+    fn r#move(&mut self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        if self.r#move.is_none() {
+            if let Some(raw) = self.raw {
+                self.r#move = Some(py.import("chess")?.getattr("Move")?.call1(raw)?.unbind());
+            }
+        }
+        Ok(self.r#move.as_ref().map(|m| m.clone_ref(py)))
+    }
+
     #[new]
     fn new() -> Self {
         Self::default()
@@ -94,6 +153,7 @@ impl Node {
         visit.call(&self.r#move)?;
         for child in &self.children {
             match child {
+                Edge::Compact(_, _) => {}
                 Edge::Pending(mv, _) => visit.call(mv)?,
                 Edge::Active(node) => visit.call(node)?,
             }
@@ -135,7 +195,7 @@ impl Node {
         let mut high = 0.;
         for (i, edge) in n.children.iter().enumerate() {
             let score = match edge {
-                Edge::Pending(_, prior) => c_puct * prior * scale,
+                Edge::Compact(_, prior) | Edge::Pending(_, prior) => c_puct * prior * scale,
                 Edge::Active(node) => node.borrow(slf.py()).score(c_puct, scale),
             };
             if i == 0 || score > high {
@@ -168,9 +228,10 @@ impl Node {
 
     fn best_move_by_visits(slf: &Bound<'_, Self>) -> PyResult<Option<Py<PyAny>>> {
         let py = slf.py();
-        Ok(Self::leaders(slf, false)?[0]
-            .as_ref()
-            .and_then(|n| n.borrow(py).r#move.as_ref().map(|m| m.clone_ref(py))))
+        match &Self::leaders(slf, false)?[0] {
+            Some(n) => n.borrow_mut(py).r#move(py),
+            None => Ok(None),
+        }
     }
 
     pub(crate) fn expand(slf: &Bound<'_, Self>, priors: &Bound<'_, PyDict>) -> PyResult<()> {

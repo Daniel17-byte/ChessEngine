@@ -1,6 +1,8 @@
 """Mapping adapter for the optional Rust neural transposition table."""
 from collections.abc import MutableMapping
 
+import chess
+
 
 class Predictions(MutableMapping):
     def __init__(self, backend, capacity):
@@ -19,6 +21,8 @@ class Predictions(MutableMapping):
         if not isinstance(key, tuple) or len(key) != 11:
             return self.extra.get(key, default)
         result = self.table.get(key)
+        if hasattr(result, "unpack"):
+            return result.unpack(chess.Move)
         return default if result is None else result
 
     def __getitem__(self, key):

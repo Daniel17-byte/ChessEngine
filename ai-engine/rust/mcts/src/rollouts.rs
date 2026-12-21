@@ -14,7 +14,9 @@ use std::collections::{HashMap, HashSet};
 pub struct Rollouts {
     // Keep a strong reference to each node so its address cannot be recycled.
     fast: bool,
+    workers: Option<crate::paths::Paths>,
     extension_origins: u64,
+    promotions_only: bool,
     line: Option<crate::board::Line>,
     snapshots: HashMap<usize, (Py<PyAny>, Py<PyAny>)>,
 }
@@ -27,8 +29,28 @@ impl Rollouts {
     }
 
     fn enable_pipeline(&mut self, extension_origins: u64) {
+        self.promotions_only = false;
         self.extension_origins = extension_origins;
         self.fast = self.line.is_some();
+    }
+
+    fn promotion_extension(&mut self, enabled: bool) {
+        self.promotions_only = enabled;
+    }
+
+    fn parallel(&mut self, count: usize) -> PyResult<()> {
+        if !(2..=8).contains(&count) || !self.fast {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "Expected native board and 2..8 workers",
+            ));
+        }
+        self.workers = Some(crate::paths::Paths::new(
+            self.line
+                .as_ref()
+                .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Missing root"))?,
+            count,
+        )?);
+        Ok(())
     }
 
     fn set_board(
@@ -39,6 +61,8 @@ impl Rollouts {
         promoted: u64,
         threefold: bool,
     ) -> bool {
+        self.fast = false;
+        self.workers = None;
         self.line = crate::board::Line::new(keys, half, full, promoted, threefold);
         self.line.is_some()
     }
@@ -101,52 +125,84 @@ impl Rollouts {
         let mut seen = HashSet::new();
         let positions = PyDict::new(py);
         let mut path = Vec::new();
+        let mut reservations = Vec::new();
         let result = (|| -> PyResult<()> {
-            for slot in 0..count {
-                let mut node = root.clone();
-                let mut base = history;
-                path.clear();
-                let mut depth = 0;
-                loop {
-                    let expanded = if typed {
-                        node.downcast::<Node>()?.try_borrow()?.has_children()
-                    } else {
-                        node.getattr(intern!(py, "is_expanded"))?.is_truthy()?
-                            && node.getattr(children)?.is_truthy()?
-                    };
-                    if !expanded {
+            let select_path =
+                |state: &Self, slot: usize, path: &mut Vec<Bound<'py, PyAny>>| -> PyResult<_> {
+                    let mut node = root.clone();
+                    let mut base = history.clone();
+                    path.clear();
+                    let mut depth = 0;
+                    loop {
+                        let expanded = if typed {
+                            node.downcast::<Node>()?.try_borrow()?.has_children()
+                        } else {
+                            node.getattr(intern!(py, "is_expanded"))?.is_truthy()?
+                                && node.getattr(children)?.is_truthy()?
+                        };
+                        if !expanded {
+                            break;
+                        }
+                        node = if depth == 0 && slot < forced_len {
+                            forced.get_item(slot)?
+                        } else if let (1, Some(c)) = (depth, coverage) {
+                            let reply = c.call_method1(intern!(py, "select"), (&node,))?;
+                            if reply.is_none() {
+                                select(&node, false)?
+                            } else {
+                                reply
+                            }
+                        } else {
+                            select(&node, depth == 0)?
+                        };
+                        depth += 1;
+                        if state.line.is_some() {
+                            path.push(node.clone());
+                        } else if let Some((_, snapshot)) =
+                            state.snapshots.get(&(node.as_ptr() as usize))
+                        {
+                            base = snapshot.bind(py).clone();
+                            path.clear();
+                        } else {
+                            path.push(node.clone());
+                        }
+                    }
+                    Ok((node, base, depth))
+                };
+            let mut reserved = Vec::new();
+            let mut outcomes = Vec::new();
+            if let Some(workers) = self.workers.as_ref().filter(|_| typed && count >= 16) {
+                let mut steps = Vec::new();
+                for slot in 0..count {
+                    let (node, _, _) = select_path(self, slot, &mut path)?;
+                    if !seen.insert(node.as_ptr() as usize) {
                         break;
                     }
-                    node = if depth == 0 && slot < forced_len {
-                        forced.get_item(slot)?
-                    } else if let (1, Some(c)) = (depth, coverage) {
-                        let reply = c.call_method1(intern!(py, "select"), (&node,))?;
-                        if reply.is_none() {
-                            select(&node, false)?
-                        } else {
-                            reply
-                        }
-                    } else {
-                        select(&node, depth == 0)?
-                    };
-                    depth += 1;
-                    if self.line.is_some() {
-                        path.push(node.clone());
-                    } else if let Some((_, snapshot)) =
-                        self.snapshots.get(&(node.as_ptr() as usize))
-                    {
-                        base = snapshot.bind(py);
-                        path.clear();
-                    } else {
-                        path.push(node.clone());
-                    }
+                    let moves = path.iter().map(Node::step).collect::<PyResult<Vec<_>>>()?;
+                    steps.push(moves);
+                    Node::adjust_loss(node.downcast::<Node>()?, 1);
+                    reservations.push(node.clone());
+                    reserved.push(node);
                 }
+                outcomes = workers.run(py, steps)?;
+                seen.clear();
+            }
+            let parallel = !reserved.is_empty();
+            for slot in 0..if parallel { reserved.len() } else { count } {
+                let (node, base, depth) = if parallel {
+                    (reserved[slot].clone(), history.clone(), 0)
+                } else {
+                    select_path(self, slot, &mut path)?
+                };
                 let id = node.as_ptr() as usize;
-                let native = self
-                    .line
-                    .as_mut()
-                    .map(|line| line.follow(py, &path))
-                    .transpose()?;
+                let native = if parallel {
+                    Some(outcomes[slot])
+                } else {
+                    self.line
+                        .as_mut()
+                        .map(|line| line.follow(py, &path))
+                        .transpose()?
+                };
                 let (board, key) = if let Some((key, half, full, promoted, terminal)) = native {
                     if let Some(value) = terminal {
                         if typed {
@@ -160,9 +216,15 @@ impl Rollouts {
                     // Preserve exact clocks and promoted bits for Syzygy and
                     // policy extensions that evaluate moves on a Python board.
                     let us = if key.8 { key.6 } else { key.7 };
+                    // A missing promotion requires our pawn on the penultimate rank.
+                    let candidates = if self.promotions_only {
+                        us & key.0 & if key.8 { 0xff << 48 } else { 0xff << 8 }
+                    } else {
+                        us
+                    };
                     let needs_board = !self.fast
                         || (key.6 | key.7).count_ones() <= 7
-                        || self.extension_origins & us != 0;
+                        || self.extension_origins & candidates != 0;
                     // Preserve terminal and tablebase precedence over neural hits.
                     if let Some(table) = native_table.as_ref().filter(|_| !needs_board) {
                         let cached = table.try_borrow()?.get(py, key);
@@ -221,7 +283,10 @@ impl Rollouts {
                 }
                 positions.call_method1(intern!(py, "setdefault"), (&key, &board))?;
                 if typed {
-                    Node::adjust_loss(node.downcast::<Node>()?, 1);
+                    if !parallel {
+                        Node::adjust_loss(node.downcast::<Node>()?, 1);
+                        reservations.push(node.clone());
+                    }
                 } else {
                     engine.call_method1(intern!(py, "_apply_virtual_loss"), (&node,))?;
                 }
@@ -243,10 +308,11 @@ impl Rollouts {
             }
             Ok(())
         })();
-        for (node, _) in &pending {
-            if typed {
-                Node::adjust_loss(node.downcast::<Node>()?, -1);
-            } else {
+        for node in reservations {
+            Node::adjust_loss(node.downcast::<Node>()?, -1);
+        }
+        if !typed {
+            for (node, _) in &pending {
                 engine.call_method1(intern!(py, "_revert_virtual_loss"), (node,))?;
             }
         }

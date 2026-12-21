@@ -911,6 +911,10 @@ def main():
                         help='Base depth in plies for model and mate search (up to two extra model plies beyond the clock target, depth 1 stays fixed)')
     parser.add_argument('--opening', choices=OPTIONS, default='auto', help='Default auto plays 1.e4 as White and 1...c5 against e4, then uses the book')
     parser.add_argument('--book-moves', type=int, choices=range(1,21), default=8, help='Full moves in book')
+    parser.add_argument('--tree-workers', type=int, choices=range(1,9), default=1,
+                        help='Experimental Rust workers replaying branches of the same tree')
+    parser.add_argument('--double-buffer', action='store_true', help='Stage two GPU microbatches in native MCTS')
+    parser.add_argument('--tune-batches', action='store_true', help='Adjust dynamic batches to measured GPU throughput')
     parser.add_argument('--mcts-workers', type=int, choices=range(1,17), default=1,
                         help='Parallel Rust legal move generation for MCTS leaves')
     parser.add_argument('--ponder-workers', type=int, choices=range(1,5), default=1,
@@ -936,6 +940,12 @@ def main():
         parser.error('--depth must be positive')
     if args.simulations < 1:
         parser.error('--simulations must be positive')
+    if args.tune_batches:
+        args.dynamic_batches = True
+    if args.double_buffer and args.mcts_batch_size is None:
+        args.dynamic_batches = True
+    if args.double_buffer and args.mcts_batch_size is not None and args.mcts_batch_size < 64:
+        parser.error('--double-buffer requires batch size >= 64')
     if args.mcts_batch_size is None:
         args.mcts_batch_size = 128 if args.dynamic_batches else 32
     if args.dynamic_batches and args.mcts_batch_size > 128:
@@ -973,6 +983,18 @@ def main():
         bot.mcts.batch_size = args.mcts_batch_size
         bot.mcts.dynamic_batches = args.dynamic_batches
         m = bot.mcts
+        if args.tree_workers > 1 or args.double_buffer:
+            if not hasattr(getattr(m.rust, "Rollouts", None), "parallel"):
+                parser.error('Rebuild Rust MCTS with scripts/build_mcts_rust.sh')
+            m.rust_tree = m.rust_board = m.rust_rollouts = m.rust_tt = m.rust_pipeline = True
+            m._cache = m.new_cache()
+        m.tree_workers = args.tree_workers
+        m.double_buffer = args.double_buffer
+        m.tune_batches = args.tune_batches
+        if args.double_buffer and not m.compact_policy:
+            parser.error('--double-buffer requires CHESS_RUST_POLICY=1')
+        if (m.double_buffer or m.tune_batches) and m.device.type not in ('mps', 'cuda'):
+            LOG.warning('GPU batching options inactive on %s', m.device)
         m.set_leaf_workers(args.mcts_workers)
         m.ponder_workers = args.ponder_workers
         LOG.info('MCTS leaf workers=%d ponder workers=%d', args.mcts_workers, args.ponder_workers)

@@ -4,6 +4,7 @@ use crate::{build, Position};
 use cozy_chess::{Board, Color, Move, Piece, Square};
 use pyo3::{exceptions::PyValueError, intern, prelude::*};
 
+#[derive(Clone)]
 struct State {
     board: Board,
     // cozy-chess saturates at 100. Automatic draws require the full clock.
@@ -16,8 +17,12 @@ impl State {
     fn push(&self, mv: &Bound<'_, PyAny>) -> PyResult<Self> {
         let py = mv.py();
         let from: usize = mv.getattr(intern!(py, "from_square"))?.extract()?;
-        let mut to: usize = mv.getattr(intern!(py, "to_square"))?.extract()?;
+        let to: usize = mv.getattr(intern!(py, "to_square"))?.extract()?;
         let promo: Option<u8> = mv.getattr(intern!(py, "promotion"))?.extract()?;
+        self.play((from, to, promo))
+    }
+
+    fn play(&self, (from, mut to, promo): Step) -> PyResult<Self> {
         let invalid = || PyValueError::new_err("Invalid move in Rust MCTS path");
         let src = *Square::ALL.get(from).ok_or_else(invalid)?;
         let promotion = match promo {
@@ -110,7 +115,7 @@ pub(crate) fn insufficient(b: &Board) -> bool {
 pub struct Line {
     prefix: Vec<Board>,
     root: State,
-    path: Vec<(Py<PyAny>, State)>,
+    path: Vec<(Option<Py<PyAny>>, State)>,
     repetitions: usize,
     draw_clock: u32,
 }
@@ -171,6 +176,26 @@ impl Line {
         None
     }
 
+    pub fn fork(&self) -> Self {
+        Self {
+            prefix: self.prefix.clone(),
+            root: self.root.clone(),
+            path: Vec::new(),
+            repetitions: self.repetitions,
+            draw_clock: self.draw_clock,
+        }
+    }
+
+    pub fn replay(&mut self, moves: &[Step]) -> PyResult<Outcome> {
+        self.path.clear();
+        for &mv in moves {
+            let next = self.current().play(mv)?;
+            self.path.push((None, next));
+        }
+        let end = self.current();
+        Ok((end.key(), end.half, end.full, end.promoted, self.terminal()))
+    }
+
     pub fn follow(
         &mut self,
         py: Python<'_>,
@@ -180,14 +205,21 @@ impl Line {
             .path
             .iter()
             .zip(path)
-            .take_while(|((node, _), next)| node.bind(py).is(*next))
+            .take_while(|((node, _), next)| node.as_ref().is_some_and(|n| n.bind(py).is(*next)))
             .count();
         self.path.truncate(common);
         for node in &path[common..] {
-            let next = self.current().push(&node.getattr(intern!(py, "move"))?)?;
-            self.path.push((node.clone().unbind(), next));
+            let next = if node.is_instance_of::<crate::tree::Node>() {
+                self.current().play(crate::tree::Node::step(node)?)?
+            } else {
+                self.current().push(&node.getattr(intern!(py, "move"))?)?
+            };
+            self.path.push((Some(node.clone().unbind()), next));
         }
         let end = self.current();
         Ok((end.key(), end.half, end.full, end.promoted, self.terminal()))
     }
 }
+
+pub type Step = (usize, usize, Option<u8>);
+pub type Outcome = (Position, u32, u32, u64, Option<f64>);

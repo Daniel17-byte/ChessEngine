@@ -1,6 +1,8 @@
 mod alpha;
 mod board;
 mod features;
+mod paths;
+mod policy;
 mod rollouts;
 mod table;
 mod tactics;
@@ -137,6 +139,8 @@ fn mcts_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tactics::motifs, m)?)?;
     m.add_function(wrap_pyfunction!(tactics::fork, m)?)?;
     m.add_function(wrap_pyfunction!(alpha::alpha_beta, m)?)?;
+    m.add_class::<policy::Policy>()?;
+    m.add_class::<policy::Packed>()?;
     m.add_class::<workers::LeafPool>()?;
     m.add_class::<workers::LeafBatch>()?;
     m.add_class::<table::Predictions>()?;
