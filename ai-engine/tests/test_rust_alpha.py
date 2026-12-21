@@ -1,0 +1,90 @@
+"""Parity of the recursive Rust driver with Python and the same callbacks."""
+import threading
+
+import chess
+import pytest
+
+from search.alpha_beta import Search
+from evaluation.benchmarks.rust_alpha import run
+
+rust = pytest.importorskip('fastgame.mcts_rust')
+pytestmark = pytest.mark.skipif(not hasattr(rust, 'alpha_beta'), reason='Rebuild Rust alpha-beta')
+
+
+@pytest.mark.parametrize('fen', [
+    chess.STARTING_FEN,
+    'r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1',
+    '4k3/P7/8/3pP3/8/8/8/4K3 w - d6 0 1',
+    '7k/8/5KQ1/8/8/8/8/8 w - - 99 80',
+    '7k/8/8/8/8/8/8/K6R b - - 0 1',
+])
+def test_alpha_iterations(fen):
+    board = chess.Board(fen)
+    assert run(board, 5, 4, True)[1:] == run(board, 5, 4, False)[1:]
+    assert not board.move_stack
+
+
+def test_native_restores_stack_on_callback_error_and_cancellation():
+    board = chess.Board()
+    board.push_san('e4')
+    event = threading.Event()
+    def fail(b):
+        raise RuntimeError('test error')
+    s = Search(board, lambda b, _: list(b.legal_moves)[:3], fail)
+    s.native = True
+    s.cancel_event = event
+    before = board.fen(), board.move_stack.copy()
+    with pytest.raises(RuntimeError, match='test error'):
+        s.run(3)
+    assert (board.fen(), board.move_stack) == before
+
+    def cancel(b, ply):
+        event.set()
+        return list(b.legal_moves)
+    s.candidates = cancel
+    s.order_cache.clear()
+    with pytest.raises(TimeoutError):
+        s.run(3)
+    assert (board.fen(), board.move_stack) == before
+
+
+def test_review_child_repetition_uses_history_before_root():
+    board = chess.Board()
+    for uci in 'g1f3 g8f6 f3g1 f6g8 g1f3 g8f6'.split():
+        board.push_uci(uci)
+    s = Search(board, lambda b, _: [b.parse_uci('f6g8')], lambda b: .75)
+    s.native = True
+    board.push_uci('f3g1')
+    assert s.run(1) == (0., chess.Move.from_uci('f6g8'))
+    assert s.last_native and len(board.move_stack) == 7
+
+
+def test_native_skips_chess960():
+    board = chess.Board.from_chess960_pos(478)
+    search = Search(board, lambda b, _: list(b.legal_moves)[:2], lambda b: .5)
+    assert search.run(1)[0] == .5
+    assert not search.last_native
+
+
+def test_mcts_review_rejects_mating_reply_in_both_backends(monkeypatch):
+    from unittest.mock import Mock
+    from search.mcts import MCTS
+    from search.mcts_defense import review
+
+    board = chess.Board('r4r1k/1ppq2p1/1pnp1nQp/4pN2/4P3/3PB2P/PPP2RP1/R5K1 b - - 11 18')
+    moves = [board.parse_uci(m) for m in ('c6e7', 'h8g8')]
+    results = []
+    for mode in ('0', '1'):
+        monkeypatch.setenv('CHESS_RUST_ALPHA', mode)
+        engine = MCTS(Mock(), 'cpu', {}, [], None)
+
+        def predict(items):
+            for position, key in items:
+                engine._store(key, ({m: .01 for m in position.legal_moves}, 0.))
+
+        engine._evaluate_batch = predict
+        stats = {}
+        choice = review(engine, board, moves, float('inf'), stats)
+        assert choice == moves[1] and not board.move_stack
+        results.append((stats['depth'], stats['scores']))
+    assert results[0] == results[1]

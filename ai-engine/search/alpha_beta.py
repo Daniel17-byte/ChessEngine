@@ -4,12 +4,19 @@ import math
 import os
 from collections import Counter
 import chess
-from search.tactical_kernels import ordered
+from search.tactical_kernels import ordered, key, remaining
+from search.native_search import rust
+
+
+def native_enabled():
+    return os.getenv("CHESS_RUST_ALPHA", "1") != "0" and hasattr(rust, "alpha_beta")
 
 
 class Search:
     def __init__(self, board, candidates, evaluate, deadline=None, mate=10.0):
         self.board = board
+        self.native = native_enabled() and type(board) is chess.Board and not board.chess960
+        self.last_native = False
         self.root = board.ply()
         self.candidates = candidates
         self.evaluate = evaluate
@@ -54,7 +61,51 @@ class Search:
         return (b.occupied.bit_count() >= 12 and pieces.bit_count() >= 2
                 and bool(pieces & (b.rooks | b.queens)) and not b.is_repetition(2))
 
+    def _ordered_candidates(self, ply):
+        return tuple(ordered(self.board, self.candidates(self.board, ply), self.deadline))
+
+    def _cutoff(self, ply, move, killers, depth):
+        self.killers[ply] = (move, *(m for m in killers if m != move))[:2]
+        self.history[self.board.turn, move] += depth * depth
+
+    def _rank(self, candidates, ply, preferred):
+        b = self.board
+        moves = list(candidates)
+        killers = self.killers.get(ply, ())
+        # Preserve SEE and neural order among equally ranked moves.
+        def priority(m):
+            if m == preferred:
+                return 3, 0
+            if m in killers:
+                return 2, -killers.index(m)
+            return 1, self.history[b.turn, m]
+        if preferred or killers or self.history:
+            moves.sort(key=priority, reverse=True)
+        return moves, killers
+
     def run(self, depth, alpha=float('-inf'), beta=float('inf'), *,
+            pv=True, probe=False, extended=False):
+        self.last_native = False
+        b = self.board
+        ply = b.ply() - self.root
+        if self.native and 0 <= depth <= 48 and ply >= 0 and 0 <= b.halfmove_clock <= 150:
+            # A null move can repeat after two plies. Include the complete
+            # reversible prefix even when starting on a child during review.
+            keys = [key(b)]
+            if b.halfmove_clock and b.move_stack:
+                cursor = b.copy(stack=b.halfmove_clock)
+                while cursor.move_stack:
+                    cursor.pop()
+                    keys.append(key(cursor))
+                keys.reverse()
+            result = rust.alpha_beta(self, keys, b.halfmove_clock, ply, depth, alpha, beta,
+                                     (pv, probe, extended), chess.Move.null(), remaining(self.deadline))
+            if result is not None:
+                self.last_native = True
+                return result
+        return self._run_python(depth, alpha, beta, pv=pv, probe=probe, extended=extended)
+
+    def _run_python(self, depth, alpha=float('-inf'), beta=float('inf'), *,
             pv=True, probe=False, extended=False):
         if self.cancel_event is not None and self.cancel_event.is_set():
             raise TimeoutError
@@ -107,14 +158,14 @@ class Search:
                 self.stats['null_probes'] += 1
                 b.push(chess.Move.null())
                 try:
-                    score, _ = self.run(max(0, depth - 3 - depth // 6), alpha, beta,
+                    score, _ = self._run_python(max(0, depth - 3 - depth // 6), alpha, beta,
                                         pv=False, probe=True, extended=extended)
                 finally:
                     b.pop()
                 passed = score >= beta if maximizing else score <= alpha
                 if passed and abs(score) < self.mate * .8:
                     # Require a legal continuation to confirm the speculative bound.
-                    verified, move = self.run(depth - 1, alpha, beta, pv=False,
+                    verified, move = self._run_python(depth - 1, alpha, beta, pv=False,
                                               probe=True, extended=extended)
                     if move and (verified >= beta if maximizing else verified <= alpha):
                         self.stats['null_cutoffs'] += 1
@@ -125,24 +176,15 @@ class Search:
         # Ordering and policy shortlist are independent of depth and window.
         order_key = key[:5]
         if order_key in self.order_cache:
-            moves = list(self.order_cache[order_key])
+            moves = self.order_cache[order_key]
             self.stats["order_hits"] += 1
         else:
-            moves = ordered(b, self.candidates(b, ply), self.deadline)
+            moves = self._ordered_candidates(ply)
             if len(self.order_cache) >= 8192:
                 self.order_cache.clear()
-            self.order_cache[order_key] = tuple(moves)
+            self.order_cache[order_key] = moves
         preferred = entry[3] if entry else None
-        killers = self.killers.get(ply, ())
-        # Preserve SEE and neural order among equally ranked moves.
-        def priority(m):
-            if m == preferred:
-                return 3, 0
-            if m in killers:
-                return 2, -killers.index(m)
-            return 1, self.history[b.turn, m]
-        if preferred or killers or self.history:
-            moves.sort(key=priority, reverse=True)
+        moves, killers = self._rank(moves, ply, preferred)
         best = None
         value = float('-inf') if maximizing else float('inf')
         for index, move in enumerate(moves):
@@ -164,15 +206,15 @@ class Search:
                 reduce = reduce and not b.is_check()
                 if reduce:
                     self.stats["reductions"] += 1
-                    score, _ = self.run(depth-2, lo, hi, pv=False, probe=True, extended=extended)
+                    score, _ = self._run_python(depth-2, lo, hi, pv=False, probe=True, extended=extended)
                 if not reduce or (score > alpha if maximizing else score < beta):
                     if reduce:
                         self.stats["lmr_research"] += 1
-                    score, _ = self.run(depth-1, lo, hi, pv=pv and not scout,
+                    score, _ = self._run_python(depth-1, lo, hi, pv=pv and not scout,
                                         probe=probe, extended=extended)
                     if scout and alpha < score < beta:
                         self.stats["pvs_research"] += 1
-                        score, _ = self.run(depth-1, alpha, beta, pv=True,
+                        score, _ = self._run_python(depth-1, alpha, beta, pv=True,
                                             probe=probe, extended=extended)
             finally:
                 b.pop()
@@ -188,8 +230,7 @@ class Search:
             if beta <= alpha:
                 self.stats['cutoffs'] += 1
                 if not probe and not move.promotion and not b.is_capture(move):
-                    self.killers[ply] = (move, *(m for m in killers if m != move))[:2]
-                    self.history[b.turn, move] += depth * depth
+                    self._cutoff(ply, move, killers, depth)
                 break
         if best is None:
             return self.evaluate(b), None

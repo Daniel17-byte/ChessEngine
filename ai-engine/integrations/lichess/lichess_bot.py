@@ -933,7 +933,9 @@ def main():
         runtime = 'torch'
     LOG.info('Inference backend=%s device=%s', runtime, bot.device)
     from search.tactical_kernels import backend as tactics_backend
-    LOG.info('Tactical search=%s', 'Rust' if tactics_backend else 'Python/Cython')
+    from search.alpha_beta import native_enabled
+    LOG.info('Tactical search=%s alpha-beta=%s', 'Rust' if tactics_backend else 'Python/Cython',
+             'Rust' if native_enabled() else 'Python')
     if args.strategy == 'mcts':
         bot.mcts.batch_size = args.mcts_batch_size
         bot.mcts.dynamic_batches = args.dynamic_batches

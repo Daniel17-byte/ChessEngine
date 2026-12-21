@@ -214,7 +214,7 @@ setări ale arborelui, tablei, cache-ului și loturilor în ambele variante.
 Extensia actualizată activează implicit pentru șah standard evaluarea schimburilor
 (SEE), ordonarea mutărilor pentru alpha-beta, căutarea de capturi și evadări din
 șah (quiescence), analiza furcilor și a motivelor tactice și căutarea iterativă
-de mat. Căutarea principală alpha-beta, selecția neuronală și verificarea
+de mat. Selecția neuronală și verificarea
 liniilor de șah forțat rămân în Python. Pentru iterațiile de mat care pot
 ajunge la sondarea Syzygy se păstrează implementarea existentă. Chess960 și
 pozițiile neacceptate de extensie folosesc implementarea Python/Cython.
@@ -233,3 +233,25 @@ sh scripts/build_mcts_rust.sh
 Benchmarkul compară rezultatele operațiilor tactice pe aceleași poziții și
 afișează timpul median pe întregul eșantion. Testul de mat folosește trei
 semimutări. Nu include inferența rețelei sau conexiunea Lichess.
+
+### Alpha-beta în Rust
+
+Pentru șah standard, extensia compilată activează implicit recursia alpha-beta
+în Rust. Include ferestrele PVS, reducerile pentru mutări târzii, extensiile
+de șah și verificarea tăierilor după mutarea nulă. Python furnizează lista de
+candidați, evaluarea neuronală, Syzygy și ordonarea pe baza istoricului.
+Strategia model și analiza finală MCTS folosesc aceeași recursie. Chess960,
+pozițiile incompatibile și versiunile vechi ale extensiei folosesc Python.
+
+Poți reveni la recursia Python cu `CHESS_RUST_ALPHA=0`, păstrând verificările
+tactice Rust. La pornirea botului vezi `alpha-beta=Rust` sau `alpha-beta=Python`.
+
+Prima comparație măsoară căutarea cu evaluator material și candidați determinați
+de ordinea mutărilor legale. A doua include predicțiile modelului pe GPU-ul Mac.
+Ambele folosesc aceeași configurație a verificărilor tactice pentru ambele variante.
+
+```bash
+sh scripts/build_mcts_rust.sh
+./venv/bin/python -m evaluation.benchmarks.rust_alpha --positions 1000 --depth 5 --width 3 --rounds 3
+CHESS_INFERENCE_DEVICE=mps ./venv/bin/python -m evaluation.benchmarks.rust_alpha --model --positions 12 --depth 4 --width 3 --rounds 2
+```

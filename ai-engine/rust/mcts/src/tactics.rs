@@ -7,7 +7,7 @@ use std::time::Instant;
 type Uci = (u8, u8, Option<u8>);
 const V: [i32; 6] = [100, 320, 330, 500, 900, 0];
 
-fn convert(b: &Board, (from, to, p): Uci) -> Option<Move> {
+pub(crate) fn convert(b: &Board, (from, to, p): Uci) -> Option<Move> {
     let src = *Square::ALL.get(from as usize)?;
     let mut dst = *Square::ALL.get(to as usize)?;
     if matches!(from, 4 | 60) && b.pieces(Piece::King).has(src) && from.abs_diff(to) == 2 {
@@ -38,12 +38,12 @@ fn legal(b: &Board) -> impl Iterator<Item = (Uci, Move)> + '_ {
         .into_iter()
         .map(|u| (u, convert(b, u).unwrap()))
 }
-fn after(b: &Board, m: Move) -> Board {
+pub(crate) fn after(b: &Board, m: Move) -> Board {
     let mut child = b.clone();
     child.play_unchecked(m);
     child
 }
-fn gain(b: &Board, m: Move) -> i32 {
+pub(crate) fn gain(b: &Board, m: Move) -> i32 {
     let victim = if b.colors(!b.side_to_move()).has(m.to) {
         V[b.piece_on(m.to).unwrap() as usize]
     } else if b.pieces(Piece::Pawn).has(m.from) && m.from.file() != m.to.file() {
