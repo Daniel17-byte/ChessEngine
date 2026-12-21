@@ -33,3 +33,6 @@ __pycache__/
 # Local inference exports and isolated optional wheels
 /outputs/inference/
 /outputs/inference_deps/
+
+/rust/mcts/target/
+/fastgame/mcts_rust.so.new

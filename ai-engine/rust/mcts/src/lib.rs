@@ -1,0 +1,127 @@
+//! Standard chess move generation for MCTS leaves. Keep python-chess ordering
+//! because PUCT tie breaks and seeded self-play noise depend on it.
+use cozy_chess::{BitBoard, Board, BoardBuilder, Color, File, Piece, Square};
+use pyo3::prelude::*;
+use pyo3::types::PyList;
+
+type Position = (
+    u64,
+    u64,
+    u64,
+    u64,
+    u64,
+    u64,
+    u64,
+    u64,
+    bool,
+    u64,
+    Option<usize>,
+);
+
+fn build((p, n, b, r, q, k, white, black, turn, rights, ep): Position) -> Option<Board> {
+    let mut builder = BoardBuilder::empty();
+    let mut occupied = 0;
+    for (piece, bits) in Piece::ALL.into_iter().zip([p, n, b, r, q, k]) {
+        if occupied & bits != 0 {
+            return None;
+        }
+        occupied |= bits;
+        for sq in BitBoard(bits) {
+            let color = if BitBoard(white).has(sq) {
+                Color::White
+            } else {
+                Color::Black
+            };
+            *builder.square_mut(sq) = Some((piece, color));
+        }
+    }
+    if white & black != 0 || occupied != (white | black) || rights & !0x8100000000000081 != 0 {
+        return None;
+    }
+    builder.side_to_move = if turn { Color::White } else { Color::Black };
+    for (color, offset) in [(Color::White, 0), (Color::Black, 56)] {
+        let flags = builder.castle_rights_mut(color);
+        if rights & (1u64 << offset) != 0 {
+            flags.long = Some(File::A);
+        }
+        if rights & (128u64 << offset) != 0 {
+            flags.short = Some(File::H);
+        }
+        if rights & (129u64 << offset) != 0 && k & (16u64 << offset) == 0 {
+            return None;
+        }
+    }
+    if let Some(index) = ep {
+        if index / 8 != if turn { 5 } else { 2 } {
+            return None;
+        }
+        builder.en_passant = Some(Square::ALL[index]);
+    }
+    builder.build().ok()
+}
+
+fn generate(board: &Board, ep: Option<usize>) -> Vec<(u8, u8, Option<u8>)> {
+    let mut moves = Vec::with_capacity(48);
+    let us = board.colors(board.side_to_move());
+    let in_check = !board.checkers().is_empty();
+    board.generate_moves(|group| {
+        for mv in group {
+            let from = mv.from as u8;
+            let mut to = mv.to as u8;
+            let category = match group.piece {
+                Piece::King if us.has(mv.to) => {
+                    to = if to > from { from + 2 } else { from - 2 };
+                    2
+                }
+                Piece::King if in_check => 0,
+                Piece::Pawn if ep == Some(to as usize) => 6,
+                Piece::Pawn if from % 8 != to % 8 => 3,
+                Piece::Pawn if from.abs_diff(to) == 8 => 4,
+                Piece::Pawn => 5,
+                _ => 1,
+            };
+            let promotion = mv.promotion.map(|piece| piece as u8 + 1);
+            moves.push((
+                (category, 63 - from, 63 - to, 5 - promotion.unwrap_or(0)),
+                (from, to, promotion),
+            ));
+        }
+        false
+    });
+    moves.sort_unstable_by_key(|m| m.0);
+    moves.into_iter().map(|m| m.1).collect()
+}
+
+#[pyfunction]
+fn legal_batch<'py>(
+    py: Python<'py>,
+    positions: Vec<Position>,
+    move_type: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyList>> {
+    let result = PyList::empty(py);
+    for position in positions {
+        if let Some(board) = build(position) {
+            let row = PyList::empty(py);
+            for (from, to, promotion) in generate(&board, position.10) {
+                row.append(move_type.call1((from, to, promotion))?)?;
+            }
+            result.append(row)?;
+        } else {
+            result.append(py.None())?;
+        }
+    }
+    Ok(result)
+}
+
+/// Fast leaf termination. Repetition and move clocks stay with the caller.
+#[pyfunction]
+fn has_moves(position: Position) -> Option<bool> {
+    build(position).map(|board| board.generate_moves(|_| true))
+}
+
+#[pymodule]
+fn mcts_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(legal_batch, m)?)?;
+    m.add_function(wrap_pyfunction!(has_moves, m)?)?;
+    Ok(())
+}

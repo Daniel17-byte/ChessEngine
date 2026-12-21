@@ -928,6 +928,7 @@ def main():
     if args.strategy == 'mcts':
         bot.mcts.batch_size = args.mcts_batch_size
         bot.mcts.dynamic_batches = args.dynamic_batches
+        LOG.info('MCTS legal moves: %s', 'Rust' if bot.mcts.rust else 'python-chess')
     bot.model_id = args.model_path.name
     bot.opening_config = (args.opening, args.book_moves)
     LOG.info('Opening: %s, limit: %d full moves', *bot.opening_config)

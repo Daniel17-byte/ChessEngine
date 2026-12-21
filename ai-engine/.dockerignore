@@ -45,3 +45,5 @@ secrets/
 models/checkpoints/
 outputs/
 engines/
+
+rust/mcts/target/

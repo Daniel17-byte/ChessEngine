@@ -19,7 +19,7 @@ from search.root_exploration import RootExploration
 from search.mcts_defense import pressure, review, tactical_pool
 from search.repetition import guard_checking_line, tactical_choice, verify_finish
 from search.endgames import root_solution, table_value
-from search.native_search import adaptive as kernels, search as native
+from search.native_search import adaptive as kernels, search as native, rust
 
 try:
     from training.common.encoding import HAS_CYTHON_BATCH, cy_encode_board_batch
@@ -124,6 +124,7 @@ class MCTS:
             mate_depth=None,
     ):
         self.review_model = None
+        self.rust = rust
         self.model = model
         self.device = device
         self.extension = None
@@ -244,9 +245,14 @@ class MCTS:
         logits_cpu = policy_logits.cpu()
         rows = logits_cpu.float().numpy() if self.move_index is not None else None
 
+        legal = None
+        if self.rust and all(type(b) is chess.Board and not b.chess960 for b in boards):
+            legal = self.rust.legal_batch([self._position_key(b) for b in boards], chess.Move)
         for i, (board, key) in enumerate(items):
             val = float(values[i])
-            legal_moves = list(board.legal_moves)
+            legal_moves = legal[i] if legal is not None else None
+            if legal_moves is None:
+                legal_moves = list(board.legal_moves)
             if not legal_moves:
                 self._store(key, ({}, val))
                 continue
@@ -351,6 +357,17 @@ class MCTS:
             self._root_key = key
         return root
 
+    def _terminal(self, board, key):
+        # Only standard boards use Rust. Python owns the reversible history
+        # and handles variants, the 75-move threshold and unusual positions.
+        if (self.rust and type(board) is chess.Board and not board.chess960
+                and board.halfmove_clock < 150):
+            has_moves = self.rust.has_moves(key)
+            if has_moves is not None:
+                return (not has_moves or board.is_insufficient_material()
+                        or board.is_repetition(3 if self.draw_on_threefold else 5))
+        return board.is_game_over() or (self.draw_on_threefold and board.is_repetition(3))
+
     def _run_simulations(self, root: _Node, board: chess.Board, simulations: int, deadline=None, *, competitive=False, on_batch=None):
         completed = 0
         self.last_reused = root.visit_count
@@ -437,14 +454,15 @@ class MCTS:
                         node = node.best_child(self.last_puct if node is root else self.c_puct)
                         sim_board.push(node.move)
 
-                    if sim_board.is_game_over() or (self.draw_on_threefold and sim_board.is_repetition(3)):
+                    key = self._position_key(sim_board)
+                    if self._terminal(sim_board, key):
                         self._backpropagate(node, _terminal_value(sim_board))
                         completed += 1
                         continue
 
                     if self.draw_on_threefold and sim_board.occupied.bit_count() <= 7:
                         # Keep clock-sensitive outcomes separate from neural predictions.
-                        tb_key = (self._position_key(sim_board), sim_board.halfmove_clock)
+                        tb_key = (key, sim_board.halfmove_clock)
                         if tb_key not in table_results:
                             table_results[tb_key] = table_value(sim_board)
                         exact = table_results[tb_key]
@@ -454,7 +472,6 @@ class MCTS:
                             completed += 1
                             continue
 
-                    key = self._position_key(sim_board)
                     cached = self._cache.get(key)
                     if cached is not None:
                         self.cache_hits += 1

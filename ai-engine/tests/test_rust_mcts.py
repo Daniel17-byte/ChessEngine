@@ -1,0 +1,83 @@
+"""Parity of the optional Rust backend with python-chess and seeded MCTS."""
+import random
+from unittest.mock import Mock
+
+import chess
+import numpy as np
+import pytest
+import torch
+
+from search.mcts import MCTS
+
+rust = pytest.importorskip("fastgame.mcts_rust")
+
+
+def test_ordered_move_batches_and_terminal_states():
+    boards = [chess.Board(fen) for fen in (
+        'r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1',
+        '4k3/P7/8/8/8/8/7p/4K3 w - - 0 1',
+        '4r2k/3P2pp/8/8/8/8/5PPP/6K1 w - - 0 1',
+        '8/8/8/R2pP2k/8/8/8/K7 w - d6 0 1',
+        '7k/8/8/3pP3/4K3/8/8/8 w - d6 0 1',
+        '7k/6Q1/6K1/8/8/8/8/8 b - - 0 1',
+        '7k/5Q2/6K1/8/8/8/8/8 b - - 0 1',
+    )]
+    boards += [b.mirror() for b in boards]
+    rng = random.Random(165)
+    for _ in range(10):
+        b = chess.Board()
+        for _ in range(90):
+            if b.is_game_over():
+                break
+            boards.append(b.copy(stack=False))
+            b.push(rng.choice(list(b.legal_moves)))
+    keys = [MCTS._position_key(b) for b in boards]
+    rows = rust.legal_batch(keys, chess.Move)
+    for board, key, moves in zip(boards, keys, rows, strict=True):
+        assert moves == list(board.legal_moves), board.fen()
+        assert rust.has_moves(key) == bool(moves)
+
+
+def test_draws_and_fallback():
+    engine = MCTS(Mock(), 'cpu', {}, [], None)
+    engine.rust = rust
+    b = chess.Board()
+    for _ in range(2):
+        for uci in 'g1f3 g8f6 f3g1 f6g8'.split():
+            b.push_uci(uci)
+    assert not engine._terminal(b, engine._position_key(b))
+    engine.draw_on_threefold = True
+    assert engine._terminal(b, engine._position_key(b))
+    b = chess.Board()
+    b.halfmove_clock = 150
+    assert engine._terminal(b, engine._position_key(b))
+    assert rust.legal_batch([engine._position_key(chess.Board.empty())], chess.Move) == [None]
+    engine.rust = Mock()
+    variant = chess.Board.from_chess960_pos(478)
+    assert not engine._terminal(variant, engine._position_key(variant))
+    engine.rust.has_moves.assert_not_called()
+
+
+@pytest.mark.parametrize('competitive', [False, True])
+def test_root_statistics_identical(competitive):
+    class Fixed(torch.nn.Module):
+        def forward(self, x):
+            return torch.zeros(len(x), 1), torch.full((len(x), 1), .2)
+
+    engine = MCTS(Fixed(), torch.device('cpu'), {}, [], lambda b: np.zeros((18,8,8), np.float32))
+    engine.draw_on_threefold = competitive
+    b = chess.Board()
+    results = []
+    state = np.random.get_state()
+    try:
+        for backend in (None, rust):
+            engine.rust = backend
+            engine.reset_tree()
+            engine.clear_cache()
+            np.random.seed(42)
+            root = engine._acquire_root(b, add_noise=not competitive)
+            engine._run_simulations(root, b, 256, competitive=competitive)
+            results.append([(c.move, c.visit_count, c.total_value) for c in root.children])
+    finally:
+        np.random.set_state(state)
+    assert results[0] == results[1]

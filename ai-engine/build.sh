@@ -12,7 +12,10 @@ echo "════════════════════════�
 
 # Clean old builds
 rm -f fastgame/*.so fastgame/*.pyd
-rm -rf build/
+rm -rf build/lib.* build/temp.*
+if command -v cargo >/dev/null 2>&1 || [ -x build/rust-local/cargo/bin/cargo ]; then
+    sh scripts/build_mcts_rust.sh
+fi
 
 # Build with optimizations
 python setup_cython.py build_ext --inplace 2>&1

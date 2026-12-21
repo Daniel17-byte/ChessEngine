@@ -78,3 +78,28 @@ v1.5.1 source (commit 45e923949e43570886c0ad3392f514e743839c6b) with the install
 Homebrew Qt. It depends on that Qt installation. Use `--cutechess /path/to/cli`
 on another machine. The binary and results are excluded from Git/Docker.
 The UCI adapter is `integrations/uci/miguel_uci.py`; its stdout is reserved for UCI messages.
+
+## Rust pentru MCTS
+
+Modulul din `rust/mcts` generează mutările legale în loturi și verifică dacă
+există mutări la frunzele arborelui. Este comun partidelor locale, botului
+Lichess și generării de exemple prin self-play în Mirror Match. PyTorch face
+inferența și antrenarea. Arborele PUCT folosește în continuare extensia Cython
+când aceasta este disponibilă. Istoricul repetițiilor, regulile de remiză și
+pozițiile Chess960 sunt gestionate în Python.
+
+Pe macOS sau Linux, cu Rust și Cargo instalate, rulează comenzile următoare din `ai-engine`.
+
+```bash
+sh scripts/build_mcts_rust.sh
+./venv/bin/python -m pytest -q tests/test_rust_mcts.py
+./venv/bin/python -m evaluation.benchmarks.rust_mcts --rounds 6 --simulations 256 --threads 2
+```
+
+Extensia se încarcă automat la pornirea procesului. Dacă lipsește, motorul
+folosește python-chess. Pentru o rulare fără Rust setează `CHESS_RUST_MCTS=0`.
+Comanda de benchmark necesită extensia, modelul local implicit și CPU. Alternează
+cele două variante, golește cache-ul între poziții și compară vizitele și
+valorile de la rădăcină cu același număr de simulări și aceeași inițializare
+aleatoare. Măsoară bucla MCTS cu inferență, fără antrenare, carte de
+deschideri, verificarea tactică finală sau trafic Lichess.

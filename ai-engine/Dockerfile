@@ -1,5 +1,11 @@
 # syntax=docker/dockerfile:1
 
+FROM rust:1-slim-bookworm AS rust-build
+WORKDIR /build
+COPY rust/mcts/ .
+ENV PYO3_NO_PYTHON=1
+RUN cargo build --release --locked
+
 FROM python:3.13-slim AS native-build
 WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev
@@ -23,7 +29,8 @@ RUN pip install --no-cache-dir torch==2.15.0+cpu --extra-index-url https://downl
 
 COPY . .
 COPY --from=native-build /build/fastgame/*.so /app/fastgame/
-RUN python -c "from fastgame import search, board_encode, game_core, game_eval, fast_training_loop"
+COPY --from=rust-build /build/target/release/libmcts_rust.so /app/fastgame/mcts_rust.so
+RUN python -c "from fastgame import mcts_rust, search, board_encode, game_core, game_eval, fast_training_loop"
 
 # Expunem portul Flask (default)
 EXPOSE 5050
