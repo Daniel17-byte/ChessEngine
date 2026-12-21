@@ -31,12 +31,12 @@ except ImportError:
     cy_encode_board_batch = None
 
 
-def _add_dirichlet_noise(priors: dict, alpha=0.3, epsilon=0.25):
+def _add_dirichlet_noise(priors: dict, alpha=0.3, epsilon=0.25, rng=None):
     """Adaugă noise Dirichlet la root node (AlphaZero-style)."""
     if not priors:
         return priors
     moves = list(priors.keys())
-    noise = np.random.dirichlet([alpha] * len(moves))
+    noise = (np.random if rng is None else rng).dirichlet([alpha] * len(moves))
     return {
         m: (1 - epsilon) * priors[m] + epsilon * n
         for m, n in zip(moves, noise)
@@ -128,6 +128,9 @@ class MCTS:
     ):
         self.review_model = None
         self.rust = rust
+        self.rng = None
+        self.shared_queue = None
+        self.leaf_pool = None
         self.overlap_mps = os.getenv("CHESS_MPS_OVERLAP", "0") == "1"
         self.rust_pipeline = os.getenv("CHESS_RUST_PIPELINE", "1") != "0"
         self.rust_board = os.getenv("CHESS_RUST_BOARD", "0") == "1"
@@ -225,6 +228,13 @@ class MCTS:
             curr.virtual_loss = max(0, curr.virtual_loss - 1)
             curr = curr.parent
 
+    def set_leaf_workers(self, count):
+        if not 1 <= count <= 16:
+            raise ValueError('Expected 1..16 MCTS workers')
+        if count > 1 and not hasattr(self.rust, 'LeafPool'):
+            raise RuntimeError('Rebuild the Rust module for parallel MCTS')
+        self.leaf_pool = self.rust.LeafPool(count) if count > 1 else None
+
     def _legal_batch(self, boards):
         if self.rust and all(type(b) is chess.Board and not b.chess960 for b in boards):
             return self.rust.legal_batch([self._position_key(b) for b in boards], chess.Move)
@@ -239,25 +249,36 @@ class MCTS:
             return
 
         boards = [b for b, _ in items]
+        if (self.leaf_pool is not None and len(items) >= 16
+                and all(type(b) is chess.Board and not b.chess960 for b in boards)):
+            task = self.leaf_pool.submit([self._position_key(b) for b in boards])
+        else:
+            task = None
         if HAS_CYTHON_BATCH and cy_encode_board_batch is not None:
             arr = cy_encode_board_batch(boards)
         else:
             arr = np.stack([self.encode_fn(b) for b in boards], axis=0)
 
-        self._predict(items, arr, lambda: self._legal_batch(boards))
+        self._predict(items, arr, lambda: task.collect(chess.Move) if task else self._legal_batch(boards))
 
     def _evaluate_native(self, items):
         """Rust traversal already validated these positions and supplied raw keys."""
         keys = [key for _, key in items]
+        task = self.leaf_pool.submit(keys) if self.leaf_pool is not None and len(keys) >= 16 else None
         arr = np.frombuffer(self.rust.encode_batch(keys), dtype=np.float32).reshape(-1, 18, 8, 8)
-        self._predict(items, arr, lambda: self.rust.legal_batch(keys, chess.Move))
+        self._predict(items, arr, lambda: task.collect(chess.Move) if task else self.rust.legal_batch(keys, chess.Move))
 
     def _predict(self, items, arr, legal_batch):
         overlap = self.overlap_mps and self.device.type == "mps"
-        inp = torch.from_numpy(arr).to(self.device, non_blocking=overlap or self.device.type == "cuda")
+        queue = self.shared_queue
+        shared = queue is not None and self.model is queue.model and self.model is not self.review_model
+        if not shared:
+            inp = torch.from_numpy(arr).to(self.device, non_blocking=overlap or self.device.type == "cuda")
 
         with torch.inference_mode():
-            if self.model is self.review_model:
+            if shared:
+                output = queue.predict([k for _, k in items], arr, getattr(self, 'cancel_event', None))
+            elif self.model is self.review_model:
                 try:
                     output = self.model(inp)
                     if any(not torch.isfinite(head).all() for head in output):
@@ -318,7 +339,7 @@ class MCTS:
         if node.is_expanded:
             return
         if add_noise:
-            move_probs = _add_dirichlet_noise(move_probs)
+            move_probs = _add_dirichlet_noise(move_probs, rng=self.rng)
         if not isinstance(node, _PythonNode):
             return node.expand(move_probs)
         for move, prior in move_probs.items():
@@ -368,7 +389,7 @@ class MCTS:
                     self._expand_from_cached(root, probs, add_noise=add_noise)
                 elif add_noise:
                     priors = {c.move: c.prior for c in root.children}
-                    noisy = _add_dirichlet_noise(priors)
+                    noisy = _add_dirichlet_noise(priors, rng=self.rng)
                     for c in root.children:
                         c.prior = noisy.get(c.move, c.prior)
                 return root

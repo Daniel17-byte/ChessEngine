@@ -17,11 +17,12 @@ def main():
     parser.add_argument('--positions', type=int, default=12)
     parser.add_argument('--simulations', type=int, default=2048)
     parser.add_argument('--device', choices=['mps', 'cpu', 'cuda'], default='cpu')
+    parser.add_argument('--workers', type=int, choices=range(2, 17), help='Compare serial with parallel leaves')
     parser.add_argument('--pipeline-only', action='store_true', help='Compare Rust feature encoding and direct tree calls')
     parser.add_argument('--board-only', action='store_true', help='Compare Rust board traversal only')
     parser.add_argument('--tt-only', action='store_true', help='Use lazy Rust nodes in both arms')
     args = parser.parse_args()
-    if sum((args.board_only, args.tt_only, args.pipeline_only)) > 1:
+    if sum((args.board_only, args.tt_only, args.pipeline_only, bool(args.workers))) > 1:
         parser.error('Choose one comparison')
     if min(args.simulations, args.positions) < 1:
         parser.error('Use positive counts')
@@ -35,6 +36,8 @@ def main():
     m.batch_size = 128
     fens = json.loads(Path(__file__).with_name('middle1000.json').read_text())
     sample = random.Random(1703).sample(fens, args.positions)
+    m.set_leaf_workers(args.workers or 1)
+    pool = m.leaf_pool
     stats = {False: [], True: []}
     same = identical = 0
     for i, fen in enumerate([sample[0], *sample]):
@@ -46,6 +49,9 @@ def main():
             m.rust_tt = enabled or args.board_only or args.pipeline_only
             m.rust_board = args.pipeline_only or (enabled and args.board_only)
             m.rust_pipeline = args.pipeline_only and enabled
+            if args.workers:
+                m.rust_tree = m.rust_rollouts = m.rust_tt = m.rust_board = m.rust_pipeline = True
+                m.leaf_pool = pool if enabled else None
             m._cache = m.new_cache()
             m.clear_cache()
             gc.collect()

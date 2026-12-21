@@ -283,7 +283,7 @@ def isolated_bot(source):
 
 
 class Ponder:
-    """Sequential speculative lines share one deadline, never a mutable search tree."""
+    """Speculative lines share a time budget and immutable weights, with private trees."""
     def __init__(self, runner, board, seconds, depth, simulations, live=None):
         self.live = live if live is not None else runner.bot
         self.runner = runner
@@ -322,16 +322,18 @@ class Ponder:
             options = list(dict.fromkeys(self.tree[:1] + top[:1] + self.tree[1:2] + top[1:]))
             options = options[:len(self.shares)]
             shares = self.shares[:len(options)]
-            for index, reply in enumerate(options):
+            def line(index, reply, queue=None, budget=None):
                 now = time.monotonic()
                 if self.cancel.is_set() or self.runner.stop.is_set() or now >= self.until:
                     return
                 board = base.copy()
                 board.push(reply)
                 if board.is_game_over():
-                    continue
-                stop = now + (self.until - now) * shares[index] / sum(shares[index:])
+                    return
+                stop = (now + (self.until - now) * shares[index] / sum(shares[index:])
+                        if queue is None else min(self.until, now + budget))
                 bot = isolated_bot(predictor)
+                bot.mcts.shared_queue = queue
                 # Keep the whole vote until we know whether the server reply
                 # matches and the live search needs more simulations.
                 bot.mcts.retain_root = self.runner.strategy == 'mcts'
@@ -341,7 +343,9 @@ class Ponder:
                                        deadline=stop, depth=self.depth,
                                        soft_deadline=stop if self.depth > 1 else None)
                 except TimeoutError:
-                    continue
+                    return
+                finally:
+                    bot.mcts.shared_queue = None
                 if self.cancel.is_set() or move not in board.legal_moves:
                     return
                 if bot.last_book_move or (self.runner.strategy == 'mcts' and bot.mcts.last_mate) or (
@@ -358,10 +362,35 @@ class Ponder:
                 result = (move, complete, bot)
                 with self.lock:
                     self.results[reply] = (board, result)
-                    if self.result is None:
+                    if index == 0 or self.result is None:
                         self.board, self.result = board, result
                 LOG.info("Ponder line=%d expected=%s response=%s complete=%s",
                          index + 1, reply, move, complete)
+
+            workers = getattr(self.live.mcts, 'ponder_workers', 1)
+            if self.runner.strategy == 'mcts' and isinstance(workers, int) and workers > 1 and len(options) > 1:
+                from concurrent.futures import ThreadPoolExecutor
+                from search.shared_inference import SharedInference
+                count = min(len(options), workers)
+                # Weighted waves reserve time for lower-ranked predictions.
+                with SharedInference(predictor.mcts.model, predictor.mcts.device) as queue, \
+                        ThreadPoolExecutor(count, thread_name_prefix='ponder') as pool:
+                    for start in range(0, len(options), count):
+                        if self.cancel.is_set() or self.runner.stop.is_set():
+                            break
+                        group = range(start, min(start + count, len(options)))
+                        remaining = self.until - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        scale = remaining / sum(max(shares[i:i+count]) for i in range(start, len(options), count))
+                        futures = [pool.submit(line, i, options[i], queue, scale * shares[i]) for i in group]
+                        for future in futures:
+                            future.result()
+                LOG.info('Ponder inference batches=%d positions=%d duplicates=%d',
+                         queue.batches, queue.rows, queue.reused)
+            else:
+                for index, reply in enumerate(options):
+                    line(index, reply)
         except Exception:
             LOG.exception('Ponder failed; using regular search')
         finally:
@@ -882,6 +911,10 @@ def main():
                         help='Base depth in plies for model and mate search (up to two extra model plies beyond the clock target, depth 1 stays fixed)')
     parser.add_argument('--opening', choices=OPTIONS, default='auto', help='Default auto plays 1.e4 as White and 1...c5 against e4, then uses the book')
     parser.add_argument('--book-moves', type=int, choices=range(1,21), default=8, help='Full moves in book')
+    parser.add_argument('--mcts-workers', type=int, choices=range(1,17), default=1,
+                        help='Parallel Rust legal move generation for MCTS leaves')
+    parser.add_argument('--ponder-workers', type=int, choices=range(1,5), default=1,
+                        help='Concurrent speculative MCTS lines sharing one inference queue')
     parser.add_argument('--dynamic-batches', action='store_true', help='Adapt MCTS batches to search stability, occupancy and remaining time')
     from models.accelerated import BACKENDS, configure_bot
     parser.add_argument('--inference-backend', choices=BACKENDS, default='auto',
@@ -940,6 +973,9 @@ def main():
         bot.mcts.batch_size = args.mcts_batch_size
         bot.mcts.dynamic_batches = args.dynamic_batches
         m = bot.mcts
+        m.set_leaf_workers(args.mcts_workers)
+        m.ponder_workers = args.ponder_workers
+        LOG.info('MCTS leaf workers=%d ponder workers=%d', args.mcts_workers, args.ponder_workers)
         LOG.info('MCTS legal moves=%s tree=%s rollouts=%s cache=%s',
                  'Rust' if m.rust else 'python-chess',
                  'Rust' if m.rust_tree and hasattr(m.rust, 'Node') else 'standard',

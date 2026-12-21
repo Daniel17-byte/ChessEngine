@@ -22,6 +22,7 @@ mediocre etichetate drept bune, iar capul de valoare nu primea niciun target.
 from config import paths as layout
 
 import argparse
+from contextlib import nullcontext
 import copy
 import json
 import math
@@ -216,15 +217,38 @@ def visits_to_policy(visits, temperature):
     return np.asarray(idxs, dtype=np.int64), probs.astype(np.float32)
 
 
+def shared_games(model, jobs, settings, workers, device):
+    """One frozen snapshot per epoch. Keep game trees and RNGs independent."""
+    from concurrent.futures import ThreadPoolExecutor
+    from search.shared_inference import SharedInference
+    sims, opening, temp, limit, reuse = settings
+    snapshot = freeze_for_inference(model) if device == 'cpu' else copy.deepcopy(model).eval().to(device)
+    with SharedInference(snapshot, torch.device(device)) as queue, ThreadPoolExecutor(workers) as pool:
+        def play(job):
+            _, seed = job
+            tree = make_mcts(snapshot, reuse_tree=reuse)
+            tree.device = torch.device(device)
+            tree.shared_queue = queue
+            samples, result = play_selfplay_game(tree, TrainingGame(), sims, opening, temp, limit, seed=seed)
+            return samples, Counter({result: 1})
+        yield from pool.map(play, jobs)
+    emit(shared_inference_batches=queue.batches, shared_positions=queue.rows,
+         shared_duplicates=queue.reused)
+
+
 def play_selfplay_game(mcts, game, simulations, opening_plies, temp_moves,
-                       max_plies, fen_positions=None):
+                       max_plies, fen_positions=None, *, seed=None):
     """One self-play game. Returns (samples, result).
 
     A sample is (encoded_board, move_indices, target_probs, side_to_move).
     The value target is filled in once the game ends.
     """
+    rng = random if seed is None else random.Random(seed)
+    sampling = np.random if seed is None else np.random.RandomState(seed)
+    if seed is not None:
+        mcts.rng = sampling
     if fen_positions:
-        game.reset_from_fen(random.choice(fen_positions))
+        game.reset_from_fen(rng.choice(fen_positions))
     else:
         game.reset()
 
@@ -241,7 +265,7 @@ def play_selfplay_game(mcts, game, simulations, opening_plies, temp_moves,
         # Random opening plies purely for diversity; not used as training targets,
         # since a random move is not something we want the policy to imitate.
         if ply < opening_plies:
-            move = random.choice(legal)
+            move = rng.choice(legal)
             ok, _ = game.make_move_fast(move)
             if not ok:
                 break
@@ -251,7 +275,7 @@ def play_selfplay_game(mcts, game, simulations, opening_plies, temp_moves,
 
         visits, _ = mcts.get_policy_and_value(board, simulations=simulations)
         if not visits:
-            move = random.choice(legal)
+            move = rng.choice(legal)
             ok, _ = game.make_move_fast(move)
             if not ok:
                 break
@@ -274,7 +298,7 @@ def play_selfplay_game(mcts, game, simulations, opening_plies, temp_moves,
         moves = list(visits.keys())
         counts = np.asarray([visits[m] for m in moves], dtype=np.float64)
         if temperature > 1e-3 and counts.sum() > 0:
-            move = moves[int(np.random.choice(len(moves), p=counts / counts.sum()))]
+            move = moves[int(sampling.choice(len(moves), p=counts / counts.sum()))]
         else:
             move = moves[int(counts.argmax())]
 
@@ -484,8 +508,14 @@ def main():
     parser.add_argument('--draw-sample-ratio', type=float, default=0.15, help=argparse.SUPPRESS)
     parser.add_argument('--workers', type=int, default=None,
                         help='Procese paralele de self-play (default: toate nucleele)')
+    parser.add_argument('--shared-inference', choices=('cpu', 'mps', 'cuda'),
+                        help='Optional shared inference device for parallel self-play games')
     parser.add_argument('--worker-threads', type=int, default=1, help='PyTorch threads per self-play process (default: 1)')
     args = parser.parse_args()
+    if args.shared_inference == 'mps' and not torch.backends.mps.is_available():
+        parser.error('MPS unavailable')
+    if args.shared_inference == 'cuda' and not torch.cuda.is_available():
+        parser.error('CUDA unavailable')
     if args.gating_games < 0 or args.gating_games % 2:
         parser.error('--gating-games must be zero or an even number for paired openings')
     if not 0.5 < args.gating_threshold <= 1:
@@ -555,13 +585,14 @@ def main():
     workers = min(args.workers or max(1, available_cpus() // args.worker_threads), args.games_per_epoch)
     emit(status="selfplay_resources", available_cpus=available_cpus(), workers=workers,
          worker_threads=args.worker_threads, training_threads=threads)
-    cpu_state = {k: v.detach().cpu().clone().share_memory_()
+    cpu_state = {} if args.shared_inference else {k: v.detach().cpu().clone().share_memory_()
                  for k, v in candidate.state_dict().items()}
     settings = (args.simulations, args.random_opening_plies, args.temp_moves,
                 args.max_plies, args.reuse_tree)
     # Spawn once per run; each worker refreshes its frozen model once per epoch.
-    with mp.get_context('spawn').Pool(workers, initializer=_init_selfplay_worker,
-                                     initargs=(cpu_state, args.worker_threads, settings)) as pool:
+    context = nullcontext() if args.shared_inference else mp.get_context('spawn').Pool(
+        workers, initializer=_init_selfplay_worker, initargs=(cpu_state, args.worker_threads, settings))
+    with context as pool:
         for epoch in range(args.epochs):
             # Self-play runs on a frozen snapshot of the candidate; the eager
             # `candidate` is what the optimizer updates below.
@@ -571,12 +602,15 @@ def main():
             value_samples = 0
 
             # No worker reads weights while the parent updates this shared snapshot.
-            for name, value in candidate.state_dict().items():
-                cpu_state[name].copy_(value.detach().cpu())
+            if cpu_state:
+                for name, value in candidate.state_dict().items():
+                    cpu_state[name].copy_(value.detach().cpu())
             jobs = [(epoch, args.seed + epoch * args.games_per_epoch + i)
                     for i in range(args.games_per_epoch)]
             # One game per task balances long games; ordered collection stays reproducible.
-            for samples, stats in pool.imap(_selfplay_worker, jobs, chunksize=1):
+            games = (shared_games(candidate, jobs, settings, workers, args.shared_inference)
+                     if args.shared_inference else pool.imap(_selfplay_worker, jobs, chunksize=1))
+            for samples, stats in games:
                 buffer.extend(samples)
                 new_samples += len(samples)
                 value_samples += sum(s[3] is not None for s in samples)
