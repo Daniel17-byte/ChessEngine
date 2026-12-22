@@ -120,3 +120,125 @@ pub fn counterplay(
         Some(("", None))
     })
 }
+
+// Keep policy order, widening only for forcing moves outside the policy window.
+#[pyfunction]
+pub fn review_replies(
+    py: Python<'_>,
+    key: Position,
+    ranked: Vec<Uci>,
+    width: usize,
+    first: bool,
+    white: bool,
+    pressure: usize,
+    extra: Vec<Uci>,
+) -> Option<Vec<Uci>> {
+    use cozy_chess::{get_king_moves, get_knight_moves, Square};
+    let b = crate::build(key)?;
+    let side = if white { Color::White } else { Color::Black };
+    py.allow_threads(move || {
+        let ring = get_king_moves(b.king(side));
+        let pushes = if first {
+            crate::evaluation::pushes(&b)
+        } else {
+            Vec::new()
+        };
+        let mut out = Vec::new();
+        for (i, u) in ranked.into_iter().enumerate() {
+            let m = convert(&b, u).filter(|m| b.is_legal(*m))?;
+            if i < width || pushes.contains(&u) || u.2.is_some() {
+                out.push(u);
+                continue;
+            }
+            let next = after(&b, m);
+            let dst = Square::ALL[u.1 as usize];
+            let fork = first
+                && b.pieces(Piece::Knight).has(m.from)
+                && (get_knight_moves(dst) & b.colors(!b.side_to_move()) & !b.pieces(Piece::Pawn))
+                    .len()
+                    >= 2;
+            if !next.checkers().is_empty()
+                || fork
+                || first && battery(&b, m)
+                || capture(&b, m) && see(&b, m) >= 100
+                || first
+                    && pressure >= 3
+                    && ring
+                        .into_iter()
+                        .any(|sq| attackers(&next, b.side_to_move(), sq).has(dst))
+                    && danger(&next, side) > pressure
+            {
+                out.push(u);
+            }
+        }
+        for u in extra {
+            if !out.contains(&u) {
+                out.push(u);
+            }
+        }
+        Some(out)
+    })
+}
+
+#[pyfunction]
+pub fn review_leaf(
+    py: Python<'_>,
+    keys: Vec<Position>,
+    half: u32,
+    last: Option<u8>,
+    white: bool,
+    value: f64,
+    initial: i32,
+    seconds: f64,
+) -> PyResult<Option<f64>> {
+    let Some(key) = keys.last().copied() else {
+        return Ok(None);
+    };
+    let Some((mut search, b)) = Search::new(keys, half, Some(seconds), None) else {
+        return Ok(None);
+    };
+    py.allow_threads(move || {
+        let exchange =
+            half == 0 && last.is_some_and(|sq| legal(&b).any(|(u, m)| u.1 == sq && capture(&b, m)));
+        let tactical = search.quiet(&b, if exchange { 5 } else { 3 }, -30000, 30000)?;
+        let result = crate::evaluation::review_score(key, white, value, tactical, initial);
+        search.poll()?;
+        Ok(result)
+    })
+}
+
+#[pyfunction]
+pub fn review_exposure(
+    py: Python<'_>,
+    key: Position,
+    moves: Vec<Uci>,
+    seconds: f64,
+) -> PyResult<Option<Vec<Uci>>> {
+    let Some((mut search, b)) = Search::new(vec![key], 0, Some(seconds), None) else {
+        return Ok(None);
+    };
+    py.allow_threads(move || {
+        let mut exposed = Vec::new();
+        for u in moves {
+            search.poll()?;
+            let Some(m) = convert(&b, u).filter(|m| b.is_legal(*m)) else {
+                return Ok(None);
+            };
+            let child = after(&b, m);
+            if m.promotion.is_some() || !child.checkers().is_empty() {
+                continue;
+            }
+            for push in crate::evaluation::pushes(&child) {
+                search.poll()?;
+                if !crate::evaluation::stranded(&after(&child, convert(&child, push).unwrap()))
+                    .is_empty()
+                {
+                    exposed.push(u);
+                    break;
+                }
+            }
+        }
+        search.poll()?;
+        Ok(Some(exposed))
+    })
+}

@@ -18,19 +18,19 @@ use pyo3::{
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
-fn visits(n: &Bound<'_, PyAny>) -> PyResult<usize> {
+pub(crate) fn visits(n: &Bound<'_, PyAny>) -> PyResult<usize> {
     if let Ok(node) = n.downcast::<crate::tree::Node>() {
         return Ok(node.try_borrow()?.visit_count.max(0) as usize);
     }
     n.getattr(intern!(n.py(), "visit_count"))?.extract()
 }
-fn score(n: &Bound<'_, PyAny>) -> PyResult<f64> {
+pub(crate) fn score(n: &Bound<'_, PyAny>) -> PyResult<f64> {
     if let Ok(node) = n.downcast::<crate::tree::Node>() {
         return Ok(node.try_borrow()?.q_value());
     }
     n.getattr(intern!(n.py(), "q_value"))?.extract()
 }
-fn prior(n: &Bound<'_, PyAny>) -> PyResult<f64> {
+pub(crate) fn prior(n: &Bound<'_, PyAny>) -> PyResult<f64> {
     if let Ok(node) = n.downcast::<crate::tree::Node>() {
         return Ok(node.try_borrow()?.prior);
     }
@@ -594,5 +594,54 @@ impl Replies {
             }
         }
         Ok(None)
+    }
+}
+
+// Width selection keeps the first observed bucket on exact throughput ties.
+#[pyclass]
+#[derive(Default)]
+pub struct InferenceTuner {
+    samples: Vec<(usize, usize, f64)>,
+    rounds: usize,
+}
+#[pymethods]
+impl InferenceTuner {
+    #[new]
+    fn new() -> Self {
+        Self::default()
+    }
+    fn observe(&mut self, rows: usize, elapsed: f64) {
+        if rows < 24 || elapsed <= 0. {
+            return;
+        }
+        let size = if rows >= 96 {
+            128
+        } else if rows >= 48 {
+            64
+        } else {
+            32
+        };
+        let rate = rows as f64 / elapsed;
+        if let Some((_, n, avg)) = self.samples.iter_mut().find(|r| r.0 == size) {
+            *n += 1;
+            *avg = 0.8 * *avg + 0.2 * rate;
+        } else {
+            self.samples.push((size, 1, 0.8 * rate + 0.2 * rate));
+        }
+    }
+    fn limit(&mut self, width: usize) -> usize {
+        self.rounds += 1;
+        if width < 64 || self.rounds % 12 == 0 {
+            return width;
+        }
+        let Some((_, _, base)) = self.samples.iter().find(|r| r.0 == width && r.1 >= 3) else {
+            return width;
+        };
+        self.samples
+            .iter()
+            .filter(|r| r.0 <= width && r.1 >= 3)
+            .reduce(|a, b| if b.2 > a.2 { b } else { a })
+            .filter(|r| r.2 > *base * 1.10)
+            .map_or(width, |r| r.0)
     }
 }

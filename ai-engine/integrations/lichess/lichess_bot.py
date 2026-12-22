@@ -633,6 +633,10 @@ class Runner:
                                 elif self.strategy == 'mcts':
                                     mode = f'mcts {bot.mcts.last_simulations}/{simulations}, mate target={bot.mcts.last_mate_target} completed={bot.mcts.last_mate_completed} syzygy={bot.mcts.last_table_hits}'
                                     mode += f' reused={bot.mcts.last_reused} puct={bot.mcts.last_puct} q_batches={bot.mcts.last_q_batches} locked={bot.mcts.last_locked}'
+                                    stages = ('driver', 'runner', 'review')
+                                    active = [stage for stage in stages
+                                              if getattr(bot.mcts, 'last_native_' + stage, False) is True]
+                                    mode += ' rust=' + ('+'.join(active) or 'none')
                                     sizes = getattr(bot.mcts, 'last_batch_sizes', None)
                                     if isinstance(sizes, dict) and sizes and bot.mcts.last_simulations:
                                         mode += f' batches={sum(sizes.values())} avg_visits={bot.mcts.last_simulations / sum(sizes.values()):.1f} max_visits={max(sizes)}'

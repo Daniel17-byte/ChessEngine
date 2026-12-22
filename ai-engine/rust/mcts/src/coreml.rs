@@ -1,3 +1,4 @@
+use pyo3::IntoPyObjectExt;
 use pyo3::{
     buffer::PyBuffer,
     exceptions::{PyRuntimeError, PyValueError},
@@ -280,5 +281,93 @@ fn encode(input: &mut Vec<u8>, keys: &[crate::Position], delta: bool) -> PyResul
         crate::features::fill_delta(input, keys)
     } else {
         crate::features::fill_batch(input, keys)
+    }
+}
+
+// A mixed-backend review may read the main tree, but writes to its own table.
+// Hold no borrow of either cache across a CoreML call (which releases the GIL).
+#[pyclass]
+pub struct ReviewNet {
+    model: Py<CoreML>,
+    policy: Py<crate::policy::Policy>,
+    base: Option<Py<crate::table::Predictions>>,
+    cache: Py<crate::table::Predictions>,
+    buffers: Buffers,
+    #[pyo3(get)]
+    calls: usize,
+}
+
+#[pymethods]
+impl ReviewNet {
+    #[new]
+    fn new(
+        model: Py<CoreML>,
+        policy: Py<crate::policy::Policy>,
+        cache: Py<crate::table::Predictions>,
+        base: Option<Py<crate::table::Predictions>>,
+    ) -> Self {
+        Self {
+            model,
+            policy,
+            base,
+            cache,
+            buffers: Buffers::default(),
+            calls: 0,
+        }
+    }
+    fn prediction<'py>(
+        &mut self,
+        py: Python<'py>,
+        key: crate::Position,
+        factory: &Bound<'py, PyAny>,
+        value_only: bool,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let mut row = None;
+        for table in self.base.iter().chain(std::iter::once(&self.cache)) {
+            row = table.bind(py).try_borrow()?.get(py, key);
+            if row.is_some() {
+                break;
+            }
+        }
+        let entry = match row {
+            Some(entry) => entry.into_bound(py),
+            None => {
+                self.model
+                    .get()
+                    .evaluate(py, &[key], false, &mut self.buffers)?;
+                self.calls += 1;
+                let data = &self.buffers;
+                if !data.values[0].is_finite() || data.policy.iter().any(|v| !v.is_finite()) {
+                    return Err(PyRuntimeError::new_err(
+                        "Nonfinite CoreML review prediction",
+                    ));
+                }
+                let mut cache = self.cache.bind(py).try_borrow_mut()?;
+                self.policy.get().pack(
+                    py,
+                    &mut cache,
+                    vec![key],
+                    data.policy.len(),
+                    |i| data.policy[i],
+                    |_| f64::from(data.values[0]),
+                    None,
+                )?;
+                cache
+                    .get(py, key)
+                    .ok_or_else(|| PyRuntimeError::new_err("Missing review prediction"))?
+                    .into_bound(py)
+            }
+        };
+        if let Ok(p) = entry.downcast::<crate::policy::Packed>() {
+            if value_only {
+                return p.get().value.into_bound_py_any(py);
+            }
+            return p.get().unpack(py, factory)?.into_bound_py_any(py);
+        }
+        if value_only {
+            entry.get_item(1)
+        } else {
+            Ok(entry)
+        }
     }
 }

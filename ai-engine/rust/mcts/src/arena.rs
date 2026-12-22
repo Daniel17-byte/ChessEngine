@@ -78,7 +78,7 @@ impl ArenaNode {
             id,
         }
     }
-    fn add(&self, moves: &[(RawMove, f64)]) {
+    pub(crate) fn add(&self, moves: &[(RawMove, f64)]) {
         let mut a = self.write();
         if a[self.id].expanded {
             return;

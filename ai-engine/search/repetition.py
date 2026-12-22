@@ -100,6 +100,12 @@ def protected_move(board, chosen, alternatives, deadline=None, *, rejected=()):
     if deadline is not None and time.monotonic() >= deadline:
         return chosen
     guard = move_guard(board)
+    if guard is not None and hasattr(guard, 'protect') and board.halfmove_clock < 100:
+        raw = guard.protect(_raw(chosen), board.is_irreversible(chosen),
+                            lambda: ((_raw(m), m in rejected) for m in alternatives()),
+                            None if deadline is None else deadline - time.monotonic())
+        if raw is not None:
+            return chess.Move(*raw)
     chosen = prefer_progress(board, chosen, lambda: (m for m in alternatives() if m not in rejected),
                              deadline, guard=guard)
     if deadline is not None and time.monotonic() >= deadline:
@@ -294,6 +300,17 @@ def guard_checking_line(board, chosen, alternatives, deadline, cancel=None):
 
     if stop - now < .004:
         return chosen
+    if (kernels.standard(board) and hasattr(kernels.backend, 'screen_checks')
+            and 0 <= board.halfmove_clock < 100 and getattr(forcing_mate, '__module__', None) == 'search.mate_search'):
+        history = kernels.reversible_keys(board)
+        ranked = [_raw(m) for m in alternatives()]
+        left = stop - time.monotonic()
+        if left <= 0:
+            return chosen
+        result = kernels.backend.screen_checks(
+            history, board.halfmove_clock, _raw(chosen), ranked, left, cancel)
+        if result is not None:
+            return chess.Move(*result)
     attack = screen(chosen, now + (stop - now) * .50)
     if not isinstance(attack, chess.Move):
         return chosen
@@ -429,6 +446,17 @@ def verify_finish(board, chosen, alternatives, static_value, deadline, stats, ca
     stop = time.monotonic() + .03
     if deadline is not None:
         stop = min(stop, deadline - .012)
+    table = getattr(static_value, 'native_table', None)
+    if (kernels.standard(board) and hasattr(kernels.backend, 'verify_conversion')
+            and isinstance(table, kernels.backend.Predictions) and 0 <= board.halfmove_clock < 100):
+        try:
+            raw = kernels.backend.verify_conversion(
+                kernels.reversible_keys(board), board.halfmove_clock, _raw(chosen),
+                [_raw(m) for m in alternatives()], table, kernels.remaining(stop), cancel)
+        except TimeoutError:
+            return chosen
+        if raw is not None:
+            return chess.Move(*raw)
     work = board.copy()
     initial = balance(board)
 

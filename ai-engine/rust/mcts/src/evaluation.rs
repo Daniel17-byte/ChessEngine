@@ -167,7 +167,7 @@ pub fn safe_exits(key: Position, square: usize) -> Option<Vec<RawMove>> {
     let sq = *Square::ALL.get(square)?;
     Some(exits(&b, sq).collect())
 }
-fn pushes(b: &Board) -> Vec<RawMove> {
+pub(crate) fn pushes(b: &Board) -> Vec<RawMove> {
     let side = b.side_to_move();
     let targets = b.colors(!side) & !(b.pieces(Piece::Pawn) | b.pieces(Piece::King));
     if targets.is_empty() {
@@ -187,7 +187,7 @@ fn pushes(b: &Board) -> Vec<RawMove> {
 pub fn pawn_attacks(key: Position) -> Option<Vec<RawMove>> {
     Some(pushes(&build(key)?))
 }
-fn stranded(b: &Board) -> Vec<u8> {
+pub(crate) fn stranded(b: &Board) -> Vec<u8> {
     if !b.checkers().is_empty() {
         return vec![];
     }
@@ -347,4 +347,37 @@ pub fn passer_targets(key: Position) -> u64 {
     let enemies = key.0 & if key.8 { key.7 } else { key.6 };
     let ranks = if key.8 { 0xffff0000000000 } else { 0xffff00 };
     ranks & !span(enemies | adjacent(enemies), !key.8)
+}
+
+#[pyfunction]
+pub fn rescue_moves(
+    py: Python<'_>,
+    key: Position,
+    threats: Vec<(RawMove, usize)>,
+) -> Option<Vec<RawMove>> {
+    let b = build(key)?;
+    let side = b.side_to_move();
+    py.allow_threads(move || {
+        let mut rescues = Vec::new();
+        for (push, index) in threats {
+            let sq = *Square::ALL.get(index)?;
+            for (u, m) in legal(&b) {
+                if m.from != sq && !attackers(&b, side, m.from).has(sq) {
+                    continue;
+                }
+                if see(&b, m) < 0 {
+                    continue;
+                }
+                let child = after(&b, m);
+                let reply = crate::tactics::convert(&child, push)?;
+                if m.from == sq
+                    || !child.is_legal(reply)
+                    || exits(&after(&child, reply), sq).next().is_some()
+                {
+                    rescues.push(u);
+                }
+            }
+        }
+        Some(rescues)
+    })
 }

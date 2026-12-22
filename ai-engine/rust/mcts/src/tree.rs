@@ -94,22 +94,29 @@ impl Node {
         self.q_value() + c * self.prior * scale / (1 + self.visit_count + self.virtual_loss) as f64
     }
 
+    pub(crate) fn expand_packed(
+        node: &Bound<'_, Self>,
+        prediction: &crate::policy::Packed,
+    ) -> PyResult<()> {
+        let mut n = node.try_borrow_mut()?;
+        if !n.is_expanded {
+            n.children = prediction
+                .moves
+                .iter()
+                .map(|&(mv, p)| Edge::Compact(mv, p))
+                .collect();
+            n.is_expanded = true;
+        }
+        Ok(())
+    }
+
     pub(crate) fn apply_prediction(
         node: &Bound<'_, Self>,
         result: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
         if let Ok(packed) = result.downcast::<crate::policy::Packed>() {
             let prediction = packed.get();
-            let mut n = node.try_borrow_mut()?;
-            if !n.is_expanded {
-                n.children = prediction
-                    .moves
-                    .iter()
-                    .map(|&(mv, p)| Edge::Compact(mv, p))
-                    .collect();
-                n.is_expanded = true;
-            }
-            drop(n);
+            Self::expand_packed(node, prediction)?;
             Self::backup(node, prediction.value);
             return Ok(());
         }

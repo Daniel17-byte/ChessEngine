@@ -7,6 +7,7 @@
 from collections import deque
 import copy
 import math
+import sys
 import os
 import time
 import numpy as np
@@ -148,6 +149,8 @@ class MCTS:
         self.coreml_chunk = int(os.getenv("CHESS_COREML_CHUNK", "128"))
         self.direct_coreml = os.getenv("CHESS_DIRECT_COREML", "1") != "0"
         self.direct_batches = os.getenv("CHESS_DIRECT_BATCHES", "1") != "0"
+        self.last_native_driver = self.last_native_runner = self.last_native_review = False
+        self.rust_driver = os.getenv("CHESS_RUST_DRIVER", "1") != "0"
         self.rust_control = os.getenv("CHESS_RUST_CONTROL", "1") != "0"
         self.last_native_control = False
         self.rust_pipeline = os.getenv("CHESS_RUST_PIPELINE", "1") != "0"
@@ -220,6 +223,8 @@ class MCTS:
         self._expected = None
 
     def advance(self, move):
+        if self.rust_driver and self.rust_tree and hasattr(self.rust, 'advance_root'):
+            return self.rust.advance_root(self, move)
         if not self.reuse_tree or self._root is None:
             return
         for child in self._root.children:
@@ -490,6 +495,10 @@ class MCTS:
             sign = -sign
 
     def _acquire_root(self, board: chess.Board, add_noise: bool = False) -> _Node:
+        if (self.rust_driver and self.rust_tree and hasattr(self.rust, 'acquire_root')
+                and type(board) is chess.Board and not board.chess960):
+            arena = self.arena and self.rust_rollouts and self.rust_board and self.rust_pipeline
+            return self.rust.acquire_root(self, board, add_noise, arena, _add_dirichlet_noise)
         key = self._position_key(board)
         if self._expected is not None:
             expected = self._expected
@@ -566,13 +575,67 @@ class MCTS:
         board.halfmove_clock, board.fullmove_number = half, full
         return board
 
+    def _supports_native_history(self, history):
+        return (self.rust_board and getattr(self._evaluate_batch, '__func__', None) is MCTS._evaluate_batch
+                and (self._native_encoder() or (HAS_CYTHON_BATCH and cy_encode_board_batch is not None))
+                and history.is_valid() and 0 <= history.halfmove_clock < 150
+                and 1 <= history.fullmove_number < 2**31)
+
+    def _root_coreml(self, board):
+        if (not self.direct_coreml or not self._native_encoder() or not board.is_valid()
+                or getattr(self._evaluate_batch, '__func__', None) is not MCTS._evaluate_batch
+                or (self.extension is not None and not self._native_promotions())):
+            return None
+        return self._direct_inputs()[1]
+
+    def _direct_inputs(self):
+        if not (self.direct_batches and self.compact_policy and isinstance(self._cache, Predictions)
+                and self.shared_queue is None and not self.double_buffer
+                and getattr(self._evaluate_native, '__func__', None) is MCTS._evaluate_native
+                and getattr(self._predict, '__func__', None) is MCTS._predict):
+            return None, None
+        policy = self._policy()
+        return policy, self._native_model(self.model) if self.model is not self.review_model else None
+
+    def _native_model(self, model):
+        if self.direct_coreml and hasattr(self.rust, 'CoreML') and str(self.device) == 'cpu':
+            from models.accelerated import Runtime
+            if (type(model) is Runtime and model.backend == 'coreml'
+                    and isinstance(model.native, self.rust.CoreML)
+                    and not model._forward_hooks and not model._forward_pre_hooks
+                    and 'forward' not in vars(model)):
+                return model.native
+        return None
+
+    def _review_net(self, board):
+        if (not self.rust_driver or not self.direct_batches or not self.compact_policy
+                or not hasattr(self.rust, 'ReviewNet') or not isinstance(self._cache, Predictions)
+                or not self._native_encoder() or self.shared_queue is not None
+                or getattr(self._evaluate_batch, '__func__', None) is not MCTS._evaluate_batch
+                or getattr(self._predict, '__func__', None) is not MCTS._predict
+                or (self.extension is not None and not self._native_promotions())
+                or type(board) is not chess.Board or board.chess960 or not board.is_valid()):
+            return None
+        model = self._native_model(self.model)
+        if model is not None:
+            base = getattr(self, '_review_base', None)
+            if base is not None and not isinstance(base, Predictions):
+                return None
+            return self.rust.ReviewNet(model, self._policy(), self._cache.table,
+                                       base.table if isinstance(base, Predictions) else None)
+        return None
+
+    def _review_prediction(self, net, key, value_only):
+        try:
+            return net.prediction(key, chess.Move, value_only)
+        except RuntimeError as exc:
+            if self.model is self.review_model:
+                raise ReviewInferenceError(str(exc)) from exc
+            raise
+
     def _init_native_board(self, rollouts, history):
         # Custom evaluators can depend on the complete python-chess move stack.
-        if (not self.rust_board or not hasattr(rollouts, 'set_board')
-                or getattr(self._evaluate_batch, '__func__', None) is not MCTS._evaluate_batch
-                or (not self._native_encoder() and (not HAS_CYTHON_BATCH or cy_encode_board_batch is None))
-                or not history.is_valid() or not 0 <= history.halfmove_clock < 150
-                or not 1 <= history.fullmove_number < 2**31):
+        if not hasattr(rollouts, 'set_board') or not self._supports_native_history(history):
             return False
         cursor = history.copy()
         keys = [self._position_key(cursor)]
@@ -673,12 +736,26 @@ class MCTS:
         cancel = getattr(self, "cancel_event", None)
         self.last_batch_sizes = {}
         self.last_buffered = 0
-        self._tuner = (InferenceTuner() if self.dynamic_batches and self.tune_batches and self.shared_queue is None
-                       and self.device.type in ("mps", "cuda") else None)
+        tuner = getattr(self.rust, 'InferenceTuner', InferenceTuner) if self.rust_driver else InferenceTuner
+        self._tuner = (tuner() if self.dynamic_batches and self.tune_batches and self.shared_queue is None
+                       and torch.device(self.device).type in ("mps", "cuda") else None)
         self.last_q_batches = 0
         self.last_locked = False
         # Only reversible history can participate in a future repetition.
         history = board.copy(stack=board.halfmove_clock)
+        self.last_native_runner = False
+        compatible = ((self.extension is None or type(self.extension) is PolicyExtension)
+                      and getattr(self._resolve_nonterminal, '__func__', None) is MCTS._resolve_nonterminal)
+        if (self.rust_driver and self.rust_control and self.rust_pipeline and self.rust_rollouts
+                and hasattr(self.rust, 'simulate') and type(board) is chess.Board and not board.chess960
+                and isinstance(root, (self.rust.Node, self.rust.ArenaNode))
+                and compatible and 0 <= simulations <= 2**31 - 1 and self._supports_native_history(history)):
+            tables = native_tables(table_value) if self.draw_on_threefold and hasattr(self.rust, 'Syzygy') else None
+            policy, coreml = self._direct_inputs()
+            count = self.rust.simulate(self, root, history, simulations, competitive, deadline,
+                                       time.monotonic, cancel, on_batch, tables, policy, coreml)
+            if count is not None:
+                return count
         table_results = {}
         factory = getattr(self.rust, "Rollouts", None)
         rollouts = (factory() if self.rust_rollouts and factory is not None
@@ -686,8 +763,7 @@ class MCTS:
         self.last_native_board = self._init_native_board(rollouts, history)
         self.last_native_pipeline = (self.last_native_board and self.rust_pipeline
                                      and hasattr(rollouts, 'enable_pipeline')
-                                     and (self.extension is None or type(self.extension) is PolicyExtension)
-                                     and getattr(self._resolve_nonterminal, '__func__', None) is MCTS._resolve_nonterminal)
+                                     and compatible)
         if self.last_native_pipeline:
             if self.draw_on_threefold and hasattr(rollouts, 'set_syzygy'):
                 tb = native_tables(table_value)
@@ -695,22 +771,14 @@ class MCTS:
                     rollouts.set_syzygy(tb)
             origins = self.extension.origins if self.extension and not self._native_promotions() else 0
             rollouts.enable_pipeline(origins)
-            if (self.direct_batches and hasattr(rollouts, 'direct_batches')
-                    and self.compact_policy and isinstance(self._cache, Predictions)
-                    and self.shared_queue is None and not self.double_buffer
-                    and getattr(self._evaluate_native, '__func__', None) is MCTS._evaluate_native
-                    and getattr(self._predict, '__func__', None) is MCTS._predict):
-                rollouts.direct_batches(self._policy(), self.incremental, self.leaf_pool)
-                if (self.direct_coreml and hasattr(rollouts, 'connect_coreml')
-                        and str(self.device) == 'cpu' and self.model is not self.review_model):
-                    from models.accelerated import Runtime
-                    if (type(self.model) is Runtime and self.model.backend == 'coreml'
-                            and isinstance(self.model.native, self.rust.CoreML)
-                            and not self.model._forward_hooks and not self.model._forward_pre_hooks
-                            and 'forward' not in vars(self.model)):
-                        rollouts.connect_coreml(self.model.native)
-                        if hasattr(rollouts, 'coreml_chunk'):
-                            rollouts.coreml_chunk(self.coreml_chunk)
+            if hasattr(rollouts, 'direct_batches'):
+                policy, coreml = self._direct_inputs()
+                if policy is not None:
+                    rollouts.direct_batches(policy, self.incremental, self.leaf_pool)
+                if coreml is not None and hasattr(rollouts, 'connect_coreml'):
+                    rollouts.connect_coreml(coreml)
+                    if hasattr(rollouts, 'coreml_chunk'):
+                        rollouts.coreml_chunk(self.coreml_chunk)
             if self.compact_policy and self.extension and hasattr(rollouts, "promotion_extension"):
                 rollouts.promotion_extension(self.extension.promotions_only)
             if self.tree_workers > 1 and (isinstance(root, self.rust.Node) or hasattr(root, "arena_size")):
@@ -816,6 +884,8 @@ class MCTS:
         """Rank the root without playing a move or committing to a subtree."""
         root = self._acquire_root(board, add_noise=False)
         self.last_simulations = self._run_simulations(root, board, simulations, deadline)
+        if self.rust_driver and self.rust_tree and hasattr(self.rust, 'root_order'):
+            return self.rust.root_order(root)[:count]
         ranked = sorted(root.children, key=lambda child: (child.visit_count, child.prior), reverse=True)
         return [child.move for child in ranked[:count]]
 
@@ -825,11 +895,13 @@ class MCTS:
             worker = copy.copy(self)
             worker.device = torch.device('cpu')
             worker.model = self.review_model
-            worker._cache = {}
+            worker._cache = (self.new_cache() if isinstance(self._cache, Predictions)
+                             and worker._native_model(worker.model) is not None else {})
             worker._review_base = self._cache
             self.last_review['backend'] = 'coreml'
             try:
                 move = review(worker, board, candidates, deadline, self.last_review)
+                self.last_native_review = worker.last_native_review
                 self.last_review['new_evals'] = len(worker._cache)
                 return move
             except ReviewInferenceError as exc:
@@ -852,6 +924,14 @@ class MCTS:
         Rulează Batched MCTS cu N simulări și returnează cea mai bună mutare.
         """
         depth = self.mate_depth if mate_depth is None else mate_depth
+        self.last_native_runner = self.last_native_control = self.last_native_review = False
+        self.last_native_pipeline = self.last_native_board = False
+        self.last_native_driver = (self.rust_driver and self.rust_tree and self.rust_control
+                                   and hasattr(self.rust, 'search_move') and type(board) is chess.Board
+                                   and not board.chess960 and 0 <= simulations <= 2**31 - 1)
+        if self.last_native_driver:
+            return self.rust.search_move(self, board, sys.modules[__name__], simulations,
+                                         add_noise, deadline, depth)
         self.last_table_hits = 0
         self.last_q_batches = 0
         self.last_locked = False
@@ -1004,6 +1084,8 @@ class MCTS:
         root = self._acquire_root(board, add_noise=True)
         self._run_simulations(root, board, simulations)
 
+        if self.rust_driver and self.rust_tree and hasattr(self.rust, 'visit_policy'):
+            return self.rust.visit_policy(root)
         move_visits = {child.move: child.visit_count for child in root.children}
         root_value = -root.q_value
         return move_visits, root_value

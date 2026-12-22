@@ -120,3 +120,37 @@ def test_mcts_direct_coreml(monkeypatch):
         root = engine._acquire_root(board)
         engine._run_simulations(root, board, 32)
         assert calls
+
+
+@pytest.mark.skipif(not os.getenv('CHESS_TEST_COREML'), reason='requires a local Miguel V2 export and CoreML')
+def test_private_review_net(monkeypatch):
+    import chess
+    from core.chess_ai import inference_policy
+    from search.mcts import MCTS, encode_board_array
+
+    monkeypatch.setenv('CHESS_RUST_COREML', '1')
+    path = accelerated.paths.ROOT / 'models/production/miguelV2_best.pth'
+    net = accelerated.Runtime('coreml', path, 1964).eval()
+    mapping = inference_policy.mapping
+    engine = MCTS(net, torch.device('cpu'), mapping, list(mapping), encode_board_array, batch_size=32)
+    engine.extension = inference_policy
+    board = chess.Board()
+    base = engine._cache
+    root_key = engine._position_key(board)
+    engine._store(root_key, ({}, .25))
+    engine._review_base = base
+    engine._cache = engine.new_cache()
+    reviewer = engine._review_net(board)
+    assert reviewer.prediction(root_key, chess.Move, True) == .25 and reviewer.calls == 0
+    for move in ('e4', 'c5', 'Nf3', 'Nc6'):
+        board.push_san(move)
+        key = engine._position_key(board)
+        value = reviewer.prediction(key, chess.Move, True)
+        policy, score = reviewer.prediction(key, chess.Move, False)
+        assert score == value and set(policy) == set(board.legal_moves)
+        assert key not in base
+        engine._evaluate_batch([(board, key)])
+        expected, expected_score = engine._cache[key]
+        assert expected_score == score
+        assert policy == pytest.approx(expected, abs=1e-6)
+    assert reviewer.calls == 4 and len(base) == 1

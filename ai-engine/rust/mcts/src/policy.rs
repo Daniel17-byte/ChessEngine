@@ -11,7 +11,7 @@ pub struct Packed {
 
 #[pymethods]
 impl Packed {
-    fn unpack<'py>(
+    pub(crate) fn unpack<'py>(
         &self,
         py: Python<'py>,
         factory: &Bound<'py, PyAny>,

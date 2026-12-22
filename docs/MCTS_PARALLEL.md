@@ -4,6 +4,43 @@ Rulează comenzile din `ai-engine`. Pentru extensia Rust folosește
 `sh scripts/build_mcts_rust.sh` în mediul de dezvoltare cu Rust instalat.
 Repornește procesul botului după recompilare.
 
+## Cum verifici execuția MCTS în Rust
+
+Cu extensia actualizată, `--strategy mcts` activează implicit noul control
+al căutării. În jurnalul fiecărei mutări, `rust=driver+runner+review`
+arată etapele folosite efectiv.
+
+- `driver` coordonează rezolvarea exactă, alegerea rădăcinii, bugetul,
+  verificările finale și avansarea arborelui.
+- `runner` pregătește și rulează simulările cu istoricul poziției.
+- `review` marchează intrarea în analiza iterativă a candidaților și a
+  răspunsurilor adverse. Verifică separat adâncimea finalizată.
+
+O soluție exactă poate încheia căutarea înainte de simulări. Cu timp puțin,
+analiza finală poate lipsi. `rust=none` se referă doar la aceste trei etape.
+Python păstrează integrarea cu Lichess, obiectele python-chess, adaptoare
+pentru ceas și verificări tactice, coada comună și inferența PyTorch/MPS.
+CoreML poate evalua direct din Rust inclusiv în analiza tactică din modul
+mixt. Chess960 și funcțiile de evaluare personalizate pot folosi căile
+compatibile.
+
+Pentru comparație, `CHESS_RUST_DRIVER=0` restabilește coordonarea anterioară
+cu traversarea nativă disponibilă. `CHESS_RUST_MCTS=0` dezactivează extensia
+MCTS. Setează variabilele înainte de pornire.
+
+Pe Mac cu exportul CoreML local și MPS disponibil, rulează din `ai-engine`
+
+```sh
+CHESS_TEST_COREML=1 ./venv/bin/python -m pytest -q tests/test_coreml_native.py
+./venv/bin/python -m evaluation.benchmarks.mcts_driver --rounds 3 --simulations 256
+```
+
+Benchmarkul alternează ordinea versiunilor, golește arborele și cache-ul
+și exclude încălzirea. Compară mutarea, vizitele și valorile cumulate ale
+copiilor rădăcinii pe trei poziții. Separat, verifică analiza tactică pe
+două poziții cu 384 de simulări și o limită de trei secunde. Aceste măsurători
+nu estimează Elo.
+
 ## Lichess
 
 - `--strategy mcts --ponder --ponder-workers 2` analizează simultan până la două
@@ -60,10 +97,10 @@ export CHESS_RUST_CONTROL=1 CHESS_RUST_TACTICS=1
 - La șah standard, strategiile `mcts` și `model` folosesc codificarea în
   18 planuri din Rust. Evaluarea nativă include structura pionilor,
   mobilitatea, presiunea asupra regelui și analiza capturilor. Inferența
-  rețelei trece în continuare prin Python. Rust consultă direct tabelele Syzygy.
+  poate folosi direct CoreML din Rust sau adaptorul Python. Rust consultă direct tabelele Syzygy.
 - Variantele și extensiile vechi folosesc implementările compatibile.
-  Pentru comparații, `CHESS_RUST_CONTROL=0` păstrează restul motorului
-  și schimbă doar controlul simulărilor. `CHESS_RUST_TACTICS=0` dezactivează
+  Pentru comparații, `CHESS_RUST_CONTROL=0` dezactivează controlul
+  nativ al simulărilor și etapele care depind de el. `CHESS_RUST_TACTICS=0` dezactivează
   funcțiile tactice din adaptorul de evaluare. Repornește procesul după schimbări.
 - Pentru comparația controlului rulează
   `./venv/bin/python -m evaluation.benchmarks.mcts_storage --compare control --device mps --positions 12 --simulations 12000`.

@@ -15,6 +15,10 @@ from search.mobility import defenses, inactivity, pawn_attacks, trap_threats, tr
 from search.endgames import table_value
 
 
+def _raw_moves(moves):
+    return [(m.from_square, m.to_square, m.promotion) for m in moves]
+
+
 def knight_fork(board, move):
     """Include quiet forks of two pieces even outside the policy shortlist."""
     if not chess.BB_SQUARES[move.from_square] & board.knights:
@@ -341,19 +345,36 @@ def review(engine, board, moves, deadline, stats):
     changes = {}
     now = time.monotonic()
     motifs = stats.get("motifs", {})
-    forcing = [m for m in moves if ("king_sacrifice" in motifs.get(m.uci(), ())
-               or (board.gives_check(m) and (m.uci() in motifs or board.is_capture(m)
-                   or board.is_attacked_by(not side, m.to_square)))
-               or stats.get("attacks", {}).get(m.uci()) == 5)]
-    if forcing and deadline - now >= .05:
+    proof = None
+    if (kernels.standard(board) and hasattr(kernels.backend, 'review_mate')
+            and 0 <= board.halfmove_clock < 100 and deadline - now >= .05):
         stop = now + min(.03, (deadline - now) * .08)
-        for plies in (5, 7, 9):
-            for move in forcing:
-                if time.monotonic() >= stop:
-                    break
-                if prove_attack(work, move, plies, stop, cancel):
-                    stats.update(reason="forced_mate", choice=move.uci(), mate_within=(plies+1)//2)
-                    return move
+        attacks = stats.get('attacks', {})
+        ideas = [(raw, 'king_sacrifice' in motifs.get(m.uci(), ()) or attacks.get(m.uci()) == 5,
+                  m.uci() in motifs) for m, raw in zip(moves, _raw_moves(moves))]
+        try:
+            proof = kernels.backend.review_mate(kernels.history(board, 9), board.halfmove_clock,
+                                                 ideas, kernels.remaining(stop), cancel)
+        except TimeoutError:
+            proof = (None, 0)
+        if proof and proof[0] is not None:
+            move = moves[proof[0]]
+            stats.update(reason="forced_mate", choice=move.uci(), mate_within=proof[1])
+            return move
+    if proof is None and deadline - now >= .05:
+        forcing = [m for m in moves if ("king_sacrifice" in motifs.get(m.uci(), ())
+                   or (board.gives_check(m) and (m.uci() in motifs or board.is_capture(m)
+                       or board.is_attacked_by(not side, m.to_square)))
+                   or stats.get("attacks", {}).get(m.uci()) == 5)]
+        if forcing and deadline - now >= .05:
+            stop = now + min(.03, (deadline - now) * .08)
+            for plies in (5, 7, 9):
+                for move in forcing:
+                    if time.monotonic() >= stop:
+                        break
+                    if prove_attack(work, move, plies, stop, cancel):
+                        stats.update(reason="forced_mate", choice=move.uci(), mate_within=(plies+1)//2)
+                        return move
     now = time.monotonic()
     if deadline - now >= .05:
         try:
@@ -375,12 +396,22 @@ def review(engine, board, moves, deadline, stats):
         try:
             threats = trap_threats(board, deadline)
             if threats:
-                rescues = list(dict.fromkeys(defenses(board, threats, deadline)))[:3]
+                raw = kernels.evaluation(board, 'rescue_moves',
+                                         [((m.from_square, m.to_square, m.promotion), sq)
+                                          for m, sq in threats], deadline=deadline)
+                options = defenses(board, threats, deadline) if raw is None else (chess.Move(*m) for m in raw)
+                rescues = list(dict.fromkeys(options))[:3]
                 moves = list(dict.fromkeys([*moves, *rescues]))
                 stats["trap_threats"] = [push.uci() for push, _ in threats]
+            native_exposed = None
+            if kernels.standard(board) and hasattr(kernels.backend, 'review_exposure'):
+                native_exposed = kernels.backend.review_exposure(
+                    kernels.key(board), _raw_moves(moves), kernels.remaining(deadline))
+                if native_exposed is not None:
+                    exposed.update(chess.Move(*m) for m in native_exposed)
             # Recompute after each candidate: a move may block an escape
             # that was still open in the original position.
-            for move in moves:
+            for move in moves if native_exposed is None else ():
                 if board.gives_check(move) or move.promotion:
                     continue
                 work.push(move)
@@ -407,15 +438,20 @@ def review(engine, board, moves, deadline, stats):
 
     base_cache = getattr(engine, "_review_base", {})
 
-    def prediction(b):
+    net = engine._review_net(board) if hasattr(engine, '_review_net') else None
+
+    def prediction(b, value_only=False):
         key = engine._position_key(b)
+        if net is not None:
+            kernels.remaining(deadline)
+            return engine._review_prediction(net, key, value_only)
         if key in base_cache:
-            return base_cache[key]
+            return base_cache[key][1] if value_only else base_cache[key]
         if key not in engine._cache:
             if time.monotonic() >= deadline:
                 raise TimeoutError
             engine._evaluate_batch([(b, key)])
-        return engine._cache[key]
+        return engine._cache[key][1] if value_only else engine._cache[key]
 
     profile = getattr(engine, "opponent_profile", {})
     review_seconds = deadline - time.monotonic()
@@ -453,6 +489,15 @@ def review(engine, board, moves, deadline, stats):
             width = reply_width(profile, max(danger, pressure(b, side)),
                                 root_move in worst or bool(scanned[root_move]),
                                 review_seconds, getattr(engine, "clock_ms", None))
+        if kernels.standard(b) and hasattr(kernels.backend, 'review_replies'):
+            raw = kernels.backend.review_replies(
+                kernels.key(b), _raw_moves(ranked), width, ply == 1, side, danger,
+                _raw_moves(scanned[root_move]) if ply == 1 else [])
+            if raw is not None:
+                kernels.remaining(deadline)
+                if ply == 1:
+                    stats.setdefault("reply_widths", {})[root_move] = len(raw)
+                return [chess.Move(*m) for m in raw]
         ring = chess.BB_KING_ATTACKS[b.king(side)]
         pushes = set(pawn_attacks(b)) if ply == 1 else set()
         result = ranked[:width]
@@ -475,7 +520,14 @@ def review(engine, board, moves, deadline, stats):
 
     def evaluate(b):
         sign = 1 if b.turn == side else -1
-        _, value = prediction(b)
+        value = prediction(b, value_only=True)
+        if (kernels.standard(b) and hasattr(kernels.backend, 'review_leaf')
+                and 0 <= b.halfmove_clock <= 150):
+            score = kernels.backend.review_leaf(
+                kernels.history(b, 5), b.halfmove_clock, b.peek().to_square if b.move_stack else None,
+                side, float(value), initial_balance, kernels.remaining(deadline))
+            if score is not None:
+                return score
         exchange = b.halfmove_clock == 0 and b.move_stack and any(
             b.generate_legal_captures(to_mask=chess.BB_SQUARES[b.peek().to_square]))
         tactical = quiet(b, depth=5 if exchange else 3, deadline=deadline)
@@ -496,6 +548,14 @@ def review(engine, board, moves, deadline, stats):
     search = Search(work, candidates, evaluate, deadline)
     search.table_probe = table_value
     search.cancel_event = cancel
+    if kernels.standard(board) and hasattr(kernels.backend, 'review_iterations'):
+        engine.last_native_review = True
+        choice = kernels.backend.review_iterations(
+            search, moves, stats, changes, risky, exposed,
+            (danger, initial_balance, preserve_passer, extended), deadline, time.monotonic, cancel)
+        if net is not None:
+            stats['native_coreml_evals'] = net.calls
+        return choice
     max_depth = 7 if stats.get("backend") == "coreml" else (5 if extended else 4)
     for depth in range(2, max_depth + 1):
         scores = {}

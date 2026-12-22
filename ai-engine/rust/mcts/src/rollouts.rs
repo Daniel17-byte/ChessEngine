@@ -620,3 +620,109 @@ impl Rollouts {
         Ok((done + pending.len(), !pending.is_empty()))
     }
 }
+
+// This entry point owns the runner for the entire call. None is returned
+// exclusively before any simulation, when a history cannot be represented.
+#[pyfunction]
+#[pyo3(signature=(engine,root,history,budget,competitive,deadline,clock,cancel,callback,tables,policy,coreml))]
+pub fn simulate<'py>(
+    py: Python<'py>,
+    engine: &Bound<'py, PyAny>,
+    root: &Bound<'py, PyAny>,
+    history: &Bound<'py, PyAny>,
+    budget: usize,
+    competitive: bool,
+    deadline: Option<f64>,
+    clock: &Bound<'py, PyAny>,
+    cancel: Option<&Bound<'py, PyAny>>,
+    callback: Option<&Bound<'py, PyAny>>,
+    tables: &Bound<'py, PyAny>,
+    policy: Option<Py<crate::policy::Policy>>,
+    coreml: &Bound<'py, PyAny>,
+) -> PyResult<Option<usize>> {
+    let mut runner = Rollouts::default();
+    let cursor = history.call_method0("copy")?;
+    let key = engine
+        .call_method1("_position_key", (history,))?
+        .extract::<crate::Position>()?;
+    let mut keys = vec![key];
+    while cursor.getattr("move_stack")?.is_truthy()? {
+        cursor.call_method0("pop")?;
+        keys.push(
+            engine
+                .call_method1("_position_key", (&cursor,))?
+                .extract()?,
+        );
+    }
+    keys.reverse();
+    if !runner.set_board(
+        keys,
+        history.getattr("halfmove_clock")?.extract()?,
+        history.getattr("fullmove_number")?.extract()?,
+        history.getattr("promoted")?.extract()?,
+        engine.getattr("draw_on_threefold")?.is_truthy()?,
+    ) {
+        return Ok(None);
+    }
+    #[cfg(feature = "syzygy")]
+    if !tables.is_none() {
+        runner.set_syzygy(tables.extract()?);
+    }
+    #[cfg(not(feature = "syzygy"))]
+    let _ = tables;
+    let extension = engine.getattr("extension")?;
+    let mut origins = 0;
+    if extension.is_truthy()? {
+        if !engine.call_method0("_native_promotions")?.is_truthy()? {
+            origins = extension.getattr("origins")?.extract()?;
+        }
+        if engine.getattr("compact_policy")?.is_truthy()? {
+            runner.promotion_extension(extension.getattr("promotions_only")?.is_truthy()?);
+        }
+    }
+    runner.extension_origins = origins;
+    runner.fast = true;
+    if let Some(policy) = policy {
+        runner.direct_batches(
+            policy,
+            engine.getattr("incremental")?.is_truthy()?,
+            engine.getattr("leaf_pool")?.extract()?,
+        );
+        #[cfg(all(target_os = "macos", feature = "buffer"))]
+        if !coreml.is_none() {
+            runner.connect_coreml(coreml.extract()?);
+            runner.coreml_chunk(engine.getattr("coreml_chunk")?.extract()?)?;
+        }
+        #[cfg(not(all(target_os = "macos", feature = "buffer")))]
+        let _ = coreml;
+    }
+    let workers = engine.getattr("tree_workers")?.extract::<usize>()?;
+    if workers > 1 {
+        runner.parallel(workers)?;
+    }
+    for k in [
+        "last_native_board",
+        "last_native_pipeline",
+        "last_native_control",
+        "last_native_runner",
+    ] {
+        engine.setattr(k, true)?;
+    }
+    let count = crate::control::run(
+        &mut runner,
+        py,
+        engine,
+        root,
+        history,
+        key,
+        budget,
+        competitive,
+        deadline,
+        clock,
+        cancel,
+        callback,
+    )?;
+    #[cfg(all(target_os = "macos", feature = "buffer"))]
+    engine.setattr("last_coreml_overlaps", runner.coreml_overlaps())?;
+    Ok(Some(count))
+}

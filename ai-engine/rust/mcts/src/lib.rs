@@ -6,12 +6,15 @@ mod clock;
 mod control;
 #[cfg(all(target_os = "macos", feature = "buffer"))]
 mod coreml;
+mod driver;
 mod evaluation;
 mod features;
 mod guards;
 mod paths;
 mod policy;
+mod review;
 mod rollouts;
+mod root;
 #[cfg(feature = "syzygy")]
 mod syzygy;
 mod table;
@@ -143,6 +146,21 @@ fn has_moves(position: Position) -> Option<bool> {
 fn mcts_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     #[cfg(all(target_os = "macos", feature = "buffer"))]
     m.add_class::<coreml::CoreML>()?;
+    #[cfg(all(target_os = "macos", feature = "buffer"))]
+    m.add_class::<coreml::ReviewNet>()?;
+    m.add_function(wrap_pyfunction!(tactics::defense::review_replies, m)?)?;
+    m.add_function(wrap_pyfunction!(tactics::defense::review_leaf, m)?)?;
+    m.add_function(wrap_pyfunction!(tactics::defense::review_exposure, m)?)?;
+    m.add_function(wrap_pyfunction!(tactics::finish::verify_conversion, m)?)?;
+    m.add_function(wrap_pyfunction!(tactics::finish::screen_checks, m)?)?;
+    m.add_function(wrap_pyfunction!(evaluation::rescue_moves, m)?)?;
+    m.add_function(wrap_pyfunction!(tactics::finish::review_mate, m)?)?;
+    m.add_function(wrap_pyfunction!(driver::search_move, m)?)?;
+    m.add_function(wrap_pyfunction!(root::advance_root, m)?)?;
+    m.add_function(wrap_pyfunction!(root::acquire_root, m)?)?;
+    m.add_function(wrap_pyfunction!(root::root_order, m)?)?;
+    m.add_function(wrap_pyfunction!(root::visit_policy, m)?)?;
+    m.add_function(wrap_pyfunction!(review::review_iterations, m)?)?;
     m.add_function(wrap_pyfunction!(evaluation::review_score, m)?)?;
     m.add_function(wrap_pyfunction!(evaluation::forcing_moves, m)?)?;
     m.add_function(wrap_pyfunction!(evaluation::horizon, m)?)?;
@@ -200,6 +218,8 @@ fn mcts_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<arena::ArenaNode>()?;
     m.add_class::<tree::Node>()?;
     m.add_class::<rollouts::Rollouts>()?;
+    m.add_class::<control::InferenceTuner>()?;
+    m.add_function(wrap_pyfunction!(rollouts::simulate, m)?)?;
     m.add_function(wrap_pyfunction!(legal_batch, m)?)?;
     m.add_function(wrap_pyfunction!(has_moves, m)?)?;
     Ok(())
