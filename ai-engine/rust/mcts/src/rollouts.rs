@@ -18,6 +18,11 @@ pub struct Rollouts {
     syzygy: Option<Py<crate::syzygy::Syzygy>>,
     #[cfg(feature = "syzygy")]
     outcomes: HashMap<(crate::Position, u32), Option<i32>>,
+    direct: Option<(
+        Py<crate::policy::Policy>,
+        Option<Py<crate::workers::LeafPool>>,
+        bool,
+    )>,
     fast: bool,
     workers: Option<crate::paths::Paths>,
     extension_origins: u64,
@@ -43,6 +48,15 @@ impl Rollouts {
         self.promotions_only = false;
         self.extension_origins = extension_origins;
         self.fast = self.line.is_some();
+    }
+
+    fn direct_batches(
+        &mut self,
+        policy: Py<crate::policy::Policy>,
+        delta: bool,
+        pool: Option<Py<crate::workers::LeafPool>>,
+    ) {
+        self.direct = Some((policy, pool, delta));
     }
 
     fn promotion_extension(&mut self, enabled: bool) {
@@ -184,7 +198,15 @@ impl Rollouts {
         let mut done = 0;
         let mut pending = Vec::new();
         let mut seen = HashSet::new();
-        let positions = PyDict::new(py);
+        let config = self
+            .direct
+            .as_ref()
+            .filter(|_| native_table.is_some())
+            .map(|(p, w, d)| (p.clone_ref(py), w.as_ref().map(|x| x.clone_ref(py)), *d));
+        let direct = config.as_ref();
+        let mut keys = Vec::new();
+        let mut unique = HashSet::new();
+        let mut positions = direct.is_none().then(|| PyDict::new(py));
         let mut path = Vec::new();
         let mut reservations = Vec::new();
         let result = (|| -> PyResult<()> {
@@ -321,6 +343,7 @@ impl Rollouts {
                         .map(|line| line.follow(py, &path))
                         .transpose()?
                 };
+                let mut raw_key = None;
                 let (board, key) = if let Some((key, half, full, promoted, terminal)) = native {
                     #[cfg(feature = "syzygy")]
                     let terminal = if terminal.is_none()
@@ -378,24 +401,29 @@ impl Rollouts {
                             continue;
                         }
                     }
-                    let key = key.into_pyobject(py)?;
-                    let board = if needs_board {
-                        engine.call_method1(
-                            intern!(py, "_leaf_board"),
-                            (&key, half, full, promoted),
-                        )?
+                    if direct.is_some() && !needs_board {
+                        raw_key = Some(key);
+                        (py.None().into_bound(py), py.None().into_bound(py))
                     } else {
-                        py.None().into_bound(py)
-                    };
-                    let resolved = if native_table.is_some() && !needs_board {
-                        key.into_any()
-                    } else {
-                        engine.call_method1(
-                            intern!(py, "_resolve_nonterminal"),
-                            (&node, &board, tables, &key),
-                        )?
-                    };
-                    (board, resolved)
+                        let key = key.into_pyobject(py)?;
+                        let board = if needs_board {
+                            engine.call_method1(
+                                intern!(py, "_leaf_board"),
+                                (&key, half, full, promoted),
+                            )?
+                        } else {
+                            py.None().into_bound(py)
+                        };
+                        let resolved = if native_table.is_some() && !needs_board {
+                            key.into_any()
+                        } else {
+                            engine.call_method1(
+                                intern!(py, "_resolve_nonterminal"),
+                                (&node, &board, tables, &key),
+                            )?
+                        };
+                        (board, resolved)
+                    }
                 } else {
                     let board = if path.is_empty() {
                         base.clone()
@@ -417,14 +445,34 @@ impl Rollouts {
                     let key = resolve.call1((&node, &board, tables))?;
                     (board, key)
                 };
-                if key.is_none() {
+                if raw_key.is_none() && key.is_none() {
                     done += 1;
                     continue;
                 }
                 if !seen.insert(id) {
                     break;
                 }
-                positions.call_method1(intern!(py, "setdefault"), (&key, &board))?;
+                // Keep insertion order even when transpositions share a prediction.
+                // A special board switches the whole batch back to the Python path.
+                if let Some(k) = raw_key {
+                    if let Some(dict) = &positions {
+                        dict.call_method1(intern!(py, "setdefault"), (k, py.None()))?;
+                    } else if unique.insert(k) {
+                        keys.push(k);
+                    }
+                } else {
+                    if positions.is_none() {
+                        let dict = PyDict::new(py);
+                        for k in keys.drain(..) {
+                            dict.set_item(k, py.None())?;
+                        }
+                        positions = Some(dict);
+                    }
+                    positions
+                        .as_ref()
+                        .unwrap()
+                        .call_method1(intern!(py, "setdefault"), (&key, &board))?;
+                }
                 if typed {
                     if !parallel {
                         adjust(&node, 1)?;
@@ -433,7 +481,7 @@ impl Rollouts {
                 } else {
                     engine.call_method1(intern!(py, "_apply_virtual_loss"), (&node,))?;
                 }
-                pending.push((node, key));
+                pending.push((node, key, raw_key));
             }
             if !pending.is_empty() {
                 if let Some(event) = cancel {
@@ -441,13 +489,38 @@ impl Rollouts {
                         return Err(PyTimeoutError::new_err(()));
                     }
                 }
-                let items = PyList::new(py, positions.iter().map(|(key, b)| (b, key)))?;
-                let evaluate = if self.fast {
-                    intern!(py, "_evaluate_native")
-                } else {
-                    intern!(py, "_evaluate_batch")
-                };
-                engine.call_method1(evaluate, (items,))?;
+                if let Some(positions) = positions {
+                    let items = PyList::new(py, positions.iter().map(|(key, b)| (b, key)))?;
+                    let evaluate = if self.fast {
+                        intern!(py, "_evaluate_native")
+                    } else {
+                        intern!(py, "_evaluate_batch")
+                    };
+                    engine.call_method1(evaluate, (items,))?;
+                } else if let (Some((policy, pool, delta)), Some(table)) = (direct, &native_table) {
+                    let task = if let Some(pool) = pool.as_ref().filter(|_| keys.len() >= 16) {
+                        Some(Py::new(
+                            py,
+                            pool.bind(py).try_borrow()?.submit(py, keys.clone())?,
+                        )?)
+                    } else {
+                        None
+                    };
+                    let encode = if *delta {
+                        crate::features::encode_delta
+                    } else {
+                        crate::features::encode_batch
+                    };
+                    let input = encode(py, keys.clone())?;
+                    let output =
+                        engine.call_method1(intern!(py, "_predict_planes"), (input, keys.len()))?;
+                    let logits = output.get_item(0)?;
+                    let values = output.get_item(1)?.extract()?;
+                    let task = task.as_ref().map(|t| t.bind(py).try_borrow()).transpose()?;
+                    policy
+                        .get()
+                        .store(py, table.try_borrow_mut()?, keys, &logits, values, task)?;
+                }
             }
             Ok(())
         })();
@@ -455,7 +528,7 @@ impl Rollouts {
             adjust(&node, -1)?;
         }
         if !typed {
-            for (node, _) in &pending {
+            for (node, _, _) in &pending {
                 engine.call_method1(intern!(py, "_revert_virtual_loss"), (node,))?;
             }
         }
@@ -470,11 +543,17 @@ impl Rollouts {
             .getattr(intern!(py, "cache_misses"))?
             .extract::<usize>()?;
         engine.setattr(intern!(py, "cache_misses"), misses + pending.len())?;
-        for (node, key) in &pending {
+        for (node, key, raw_key) in &pending {
             let prediction = if let Some(table) = &native_table {
                 table
                     .try_borrow()?
-                    .get(py, key.extract()?)
+                    .get(
+                        py,
+                        match raw_key {
+                            Some(k) => *k,
+                            None => key.extract()?,
+                        },
+                    )
                     .ok_or_else(|| {
                         pyo3::exceptions::PyKeyError::new_err("Missing MCTS prediction")
                     })?

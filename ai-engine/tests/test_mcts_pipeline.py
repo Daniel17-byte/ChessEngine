@@ -118,3 +118,40 @@ def test_parallel_repetition_before_cache():
     root = m._acquire_root(b)
     assert m._run_simulations(root, b, 32) == 32
     assert root.total_value == 0 and not root.virtual_loss
+
+
+@pytest.mark.parametrize('fen,arena,workers', [
+    (chess.STARTING_FEN, False, 1),
+    (chess.STARTING_FEN, True, 2),
+    # Eight pieces. Capturing the knight requires a board for the seven-piece path.
+    ('4k3/pp6/8/8/3n4/8/PP6/3RK3 w - - 0 1', False, 1),
+])
+def test_direct_batch_statistics(fen, arena, workers, monkeypatch):
+    pytest.importorskip('fastgame.board_encode')
+    m = engine()
+    if not hasattr(m.rust.Rollouts, 'direct_batches'):
+        pytest.skip('Rebuild native rollout batches')
+    m.arena = m.incremental = arena
+    m.full_search = True
+    m.tree_workers = workers
+    m.set_leaf_workers(2)
+    board = chess.Board(fen)
+    calls = []
+    predict = m._predict_planes
+
+    def counted(planes, count):
+        calls.append(count)
+        return predict(planes, count)
+
+    monkeypatch.setattr(m, '_predict_planes', counted)
+    results = []
+    for direct in (False, True):
+        m.direct_batches = direct
+        m.reset_tree()
+        m.clear_cache()
+        root = m._acquire_root(board)
+        assert m._run_simulations(root, board, 512, competitive=True) == 512
+        if fen == chess.STARTING_FEN:
+            assert bool(calls) == direct
+        results.append([(c.move, c.visit_count, c.total_value) for c in root.children])
+    assert results[0] == results[1]

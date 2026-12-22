@@ -295,3 +295,16 @@ Verifică ambele ieșiri ale modelului Miguel V2 cu exportul local existent.
 ```sh
 CHESS_TEST_COREML=1 venv/bin/python -m pytest -q tests/test_coreml_native.py
 ```
+
+## Loturi directe între arbore și model
+
+Cu extensia recompilată, `CHESS_DIRECT_BATCHES=1` este implicit. Pentru
+arborele, memoria de predicții și politica native, Rust păstrează cheile
+pozițiilor, elimină duplicatele în ordinea selecției și trimite către Python
+doar intrarea codificată pentru inferență. Predicțiile sunt asociate din nou
+cu nodurile în Rust. Se păstrează procesarea în paralel a mutărilor legale.
+
+Loturile care cer o tablă Python pentru finaluri sau extensii ale politicii
+folosesc calea anterioară. Aceeași cale rămâne activă cu o coadă de inferență
+partajată sau cu două buffere. Pentru comparație setează
+`CHESS_DIRECT_BATCHES=0` înainte de pornire.

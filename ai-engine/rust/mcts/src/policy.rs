@@ -162,7 +162,7 @@ impl Policy {
         Ok(Some((legal, order)))
     }
 
-    fn store(
+    pub(crate) fn store(
         &self,
         py: Python<'_>,
         mut table: PyRefMut<'_, Predictions>,

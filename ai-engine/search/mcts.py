@@ -145,6 +145,7 @@ class MCTS:
         self.last_buffered = 0
         self.overlap_mps = os.getenv("CHESS_MPS_OVERLAP", "0") == "1"
         default_native = "1" if hasattr(getattr(rust, "Rollouts", None), "run") else "0"
+        self.direct_batches = os.getenv("CHESS_DIRECT_BATCHES", "1") != "0"
         self.rust_control = os.getenv("CHESS_RUST_CONTROL", "1") != "0"
         self.last_native_control = False
         self.rust_pipeline = os.getenv("CHESS_RUST_PIPELINE", "1") != "0"
@@ -338,12 +339,20 @@ class MCTS:
                       packed=(keys, task) if compact else None)
 
     def _store_packed(self, keys, task, logits, values):
-        if logits.ndim != 2 or len(logits) != len(keys):
+        data = self._policy_buffer(logits, len(keys))
+        self._policy_index.store(self._cache.table, keys, data, values, task)
+
+    def _policy_buffer(self, logits, count):
+        if logits.ndim != 2 or len(logits) != count:
             raise ValueError("Invalid MCTS policy shape")
         view = logits.detach().float().numpy()
-        data = (view if self.zero_copy and getattr(self.rust, "BUFFER", False)
+        return (view if self.zero_copy and getattr(self.rust, "BUFFER", False)
                 and view.flags.c_contiguous else view.tobytes())
-        self._policy_index.store(self._cache.table, keys, data, values, task)
+
+    def _predict_planes(self, planes, count):
+        # Only tensors cross the boundary. Rust retains keys and worker tasks.
+        arr = np.frombuffer(planes, dtype=np.float32).reshape(count, 18, 8, 8)
+        return self._predict(range(count), arr, None, direct=True)
 
     @torch.inference_mode()
     def _buffered_native(self, keys):
@@ -371,7 +380,7 @@ class MCTS:
         if self._tuner is not None:
             self._tuner.observe(len(keys), time.monotonic() - start)
 
-    def _predict(self, items, arr, legal_batch, packed=None):
+    def _predict(self, items, arr, legal_batch, packed=None, *, direct=False):
         overlap = self.overlap_mps and self.device.type == "mps"
         queue = self.shared_queue
         shared = queue is not None and self.model is queue.model and self.model is not self.review_model
@@ -394,7 +403,7 @@ class MCTS:
             else:
                 output = self.model(inp)
             # Generate moves while Metal runs, before either output forces a CPU sync.
-            legal = legal_batch() if overlap and packed is None else None
+            legal = legal_batch() if overlap and packed is None and not direct else None
             if isinstance(output, tuple):
                 policy_logits, value_tensor = output
                 values = value_tensor.squeeze(-1).cpu().tolist()
@@ -405,6 +414,8 @@ class MCTS:
         logits_cpu = policy_logits.cpu()
         if timed:
             self._tuner.observe(len(items), time.monotonic() - start)
+        if direct:
+            return self._policy_buffer(logits_cpu, len(items)), values
         if packed is not None:
             self._store_packed(*packed, logits_cpu, values)
             return
@@ -681,6 +692,12 @@ class MCTS:
                     rollouts.set_syzygy(tb)
             origins = self.extension.origins if self.extension and not self._native_promotions() else 0
             rollouts.enable_pipeline(origins)
+            if (self.direct_batches and hasattr(rollouts, 'direct_batches')
+                    and self.compact_policy and isinstance(self._cache, Predictions)
+                    and self.shared_queue is None and not self.double_buffer
+                    and getattr(self._evaluate_native, '__func__', None) is MCTS._evaluate_native
+                    and getattr(self._predict, '__func__', None) is MCTS._predict):
+                rollouts.direct_batches(self._policy(), self.incremental, self.leaf_pool)
             if self.compact_policy and self.extension and hasattr(rollouts, "promotion_extension"):
                 rollouts.promotion_extension(self.extension.promotions_only)
             if self.tree_workers > 1 and (isinstance(root, self.rust.Node) or hasattr(root, "arena_size")):

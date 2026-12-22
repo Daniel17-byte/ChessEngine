@@ -68,7 +68,7 @@ impl LeafPool {
         Ok(pool)
     }
 
-    fn submit(&self, py: Python<'_>, keys: Vec<Position>) -> PyResult<LeafBatch> {
+    pub(crate) fn submit(&self, py: Python<'_>, keys: Vec<Position>) -> PyResult<LeafBatch> {
         let width = keys.len().div_ceil(self.senders.len()).max(1);
         let receivers = py.allow_threads(|| {
             let mut replies = Vec::new();
