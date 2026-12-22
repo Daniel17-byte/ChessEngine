@@ -25,7 +25,7 @@ pub(crate) fn convert(b: &Board, (from, to, p): Uci) -> Option<Move> {
     })
 }
 
-fn legal(b: &Board) -> impl Iterator<Item = (Uci, Move)> + '_ {
+pub(crate) fn legal(b: &Board) -> impl Iterator<Item = (Uci, Move)> + '_ {
     let ep = b.en_passant().map(|f| {
         f as usize
             + if b.side_to_move() == Color::White {
@@ -53,7 +53,7 @@ pub(crate) fn gain(b: &Board, m: Move) -> i32 {
     };
     victim + m.promotion.map_or(0, |p| V[p as usize] - 100)
 }
-fn see(b: &Board, m: Move) -> i32 {
+pub(crate) fn see(b: &Board, m: Move) -> i32 {
     let next = after(b, m);
     let reply = legal(&next)
         .map(|(_, r)| r)
@@ -309,7 +309,7 @@ use cozy_chess::{
 };
 use std::collections::HashMap;
 
-fn attackers(b: &Board, c: Color, s: Square) -> BitBoard {
+pub(crate) fn attackers(b: &Board, c: Color, s: Square) -> BitBoard {
     let occ = b.occupied();
     let queens = b.pieces(Piece::Queen);
     b.colors(c)

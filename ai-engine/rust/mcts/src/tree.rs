@@ -58,13 +58,13 @@ pub struct Node {
     r#move: Option<Py<PyAny>>,
     children: Vec<Edge>,
     #[pyo3(get, set)]
-    visit_count: i64,
+    pub(crate) visit_count: i64,
     #[pyo3(get, set)]
     virtual_loss: i64,
     #[pyo3(get, set)]
     total_value: f64,
     #[pyo3(get, set)]
-    prior: f64,
+    pub(crate) prior: f64,
     #[pyo3(get, set)]
     is_expanded: bool,
 }
@@ -178,7 +178,7 @@ impl Node {
     }
 
     #[getter]
-    fn q_value(&self) -> f64 {
+    pub(crate) fn q_value(&self) -> f64 {
         let n = self.visit_count + self.virtual_loss;
         if n == 0 {
             0.

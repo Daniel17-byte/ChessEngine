@@ -2,6 +2,7 @@
 import logging
 import time
 import chess
+from search.tactical_kernels import evaluation as native_eval
 
 LOG = logging.getLogger(__name__)
 
@@ -15,6 +16,9 @@ def played_result(board):
 
 
 def material(board, side):
+    result = native_eval(board, 'material', side, False)
+    if result is not None:
+        return result
     return sum(value * (len(board.pieces(piece, side)) - len(board.pieces(piece, not side)))
                for piece, value in enumerate((1, 3, 3, 5, 9), start=1))
 

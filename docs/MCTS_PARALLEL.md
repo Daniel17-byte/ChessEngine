@@ -44,11 +44,31 @@ fix de simulări și nu estimează Elo sau rata de confirmare a predicțiilor.
 
 ## Extensii pentru căutarea în același arbore
 
-Configurația Rust pentru MCTS folosește variabilele de mediu din exemplul următor.
+Cu extensia recompilată, motorul activează automat pentru șah standard arborele,
+tabla, simulările, memoria de predicții și controlul MCTS în Rust. Valorile
+implicite sunt echivalente cu următoarele setări.
 
 ```bash
 export CHESS_RUST_TREE=1 CHESS_RUST_BOARD=1 CHESS_RUST_ROLLOUTS=1 CHESS_RUST_TT=1
+export CHESS_RUST_CONTROL=1 CHESS_RUST_TACTICS=1
 ```
+
+- Controlul Rust gestionează bugetul de simulări, loturile, explorarea la
+  rădăcină, acoperirea răspunsurilor adversarului și oprirea la timp.
+  `control=Rust` în jurnalul Lichess indică configurația de pornire.
+  `mcts.last_native_control` arată ce a folosit ultima căutare.
+- La șah standard, strategiile `mcts` și `model` folosesc codificarea în
+  18 planuri din Rust. Evaluarea nativă include structura pionilor,
+  mobilitatea, presiunea asupra regelui și analiza capturilor. Inferența
+  rețelei și integrarea Syzygy trec în continuare prin Python.
+- Variantele și extensiile vechi folosesc implementările compatibile.
+  Pentru comparații, `CHESS_RUST_CONTROL=0` păstrează restul motorului
+  și schimbă doar controlul simulărilor. `CHESS_RUST_TACTICS=0` dezactivează
+  funcțiile tactice din adaptorul de evaluare. Repornește procesul după schimbări.
+- Pentru comparația controlului rulează
+  `./venv/bin/python -m evaluation.benchmarks.mcts_storage --compare control --device mps --positions 12 --simulations 12000`.
+  Verifică și statisticile fiecărei mutări la rădăcină. Repetă testul pe
+  același dispozitiv, fără procese concurente care folosesc GPU-ul.
 
 - `CHESS_RUST_POLICY=1` este implicit cu extensia recompilată. Pentru pozițiile
   standard eligibile Rust păstrează mutările și probabilitățile în format compact,
@@ -81,3 +101,42 @@ Numărul de simulări este un plafon. Motorul se poate opri mai devreme când
 rezultatul votului nu mai poate fi schimbat. Verifică și numărul de vizite,
 mutările, statisticile rădăcinii și contoarele de utilizare înainte de a
 compara debitul. Performanța depinde de hardware și de poziție.
+
+## Arena Rust, PUCT și precizia pe Apple Silicon
+
+Rulează `sh scripts/build_mcts_rust.sh` după actualizarea surselor Rust și
+repornește procesul. Scriptul selectează interfața de buffer pentru Python
+3.11+ și compatibilitatea cu Python 3.10 dacă acesta este interpretul local.
+
+- `CHESS_ZERO_COPY=1` este implicit. Rust citește direct memoria CPU a
+  scorurilor FP32 contigue. Dacă datele sunt necontigue sau extensia folosește
+  Python 3.10, se păstrează conversia în bytes. Transferul de pe GPU rămâne.
+- `--rust-arena` activează stocarea nodurilor în blocuri de vecini și selecția
+  PUCT în Rust fără GIL. Mutările nevizitate ocupă și ele loc în arenă. La
+  schimbarea rădăcinii, arborii de minimum 32.768 de intrări păstrează doar
+  subarborele util. Opțiunea este experimentală.
+- Cu `--rust-arena --tree-workers 2` firele pot selecta simultan continuări
+  pe ramuri distincte. Când există mutări obligatorii sau cote de explorare
+  pentru adversar, coordonatorul păstrează ordinea lor. Se pot schimba
+  distribuțiile de vizite în comparație cu căutarea pe un fir.
+- `--incremental-encoding` actualizează diferențele dintre măștile pozițiilor
+  consecutive din același lot, separat pentru alb și negru. Nu păstrează
+  stare între partide. Începe cu această opțiune dezactivată.
+- `--inference-backend mps-fp16` selectează precizia redusă pe GPU-ul Mac.
+  Pentru referința FP32 folosește `--inference-backend mps`. Benchmarkul
+  face o copie a rețelei înainte de conversie. Greutățile salvate rămân intacte.
+
+Comparații din directorul `ai-engine` cu un set reproductibil de poziții
+
+```bash
+for mode in zero-copy delta arena puct fp16; do
+  ./venv/bin/python -m evaluation.benchmarks.mcts_storage \
+    --device mps --positions 8 --simulations 12000 --compare "$mode"
+done
+```
+
+`arena` compară stocarea anterioară cu arena pe un fir. `puct` compară un fir
+cu două în arenă. `fp16` raportează separat mutările alese după simulări,
+prima mutare legală din politica rețelei și abaterea evaluării la rădăcină.
+Aceste teste măsoară căutarea MCTS, fără carte de deschideri, verificările
+tactice finale, latența rețelei sau managementul timpului din partide.

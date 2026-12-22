@@ -911,6 +911,8 @@ def main():
                         help='Base depth in plies for model and mate search (up to two extra model plies beyond the clock target, depth 1 stays fixed)')
     parser.add_argument('--opening', choices=OPTIONS, default='auto', help='Default auto plays 1.e4 as White and 1...c5 against e4, then uses the book')
     parser.add_argument('--book-moves', type=int, choices=range(1,21), default=8, help='Full moves in book')
+    parser.add_argument('--rust-arena', action='store_true', help='Use experimental arena storage and GIL-free PUCT')
+    parser.add_argument('--incremental-encoding', action='store_true', help='Update changed feature cells within each batch')
     parser.add_argument('--tree-workers', type=int, choices=range(1,9), default=1,
                         help='Experimental Rust workers replaying branches of the same tree')
     parser.add_argument('--double-buffer', action='store_true', help='Stage two GPU microbatches in native MCTS')
@@ -983,11 +985,17 @@ def main():
         bot.mcts.batch_size = args.mcts_batch_size
         bot.mcts.dynamic_batches = args.dynamic_batches
         m = bot.mcts
-        if args.tree_workers > 1 or args.double_buffer:
+        m.arena = m.arena or args.rust_arena
+        m.incremental = m.incremental or args.incremental_encoding
+        if (m.arena or m.incremental) and not hasattr(m.rust, 'ArenaNode'):
+            parser.error('Rebuild Rust MCTS with scripts/build_mcts_rust.sh')
+        if args.tree_workers > 1 or args.double_buffer or m.arena or m.incremental:
             if not hasattr(getattr(m.rust, "Rollouts", None), "parallel"):
                 parser.error('Rebuild Rust MCTS with scripts/build_mcts_rust.sh')
             m.rust_tree = m.rust_board = m.rust_rollouts = m.rust_tt = m.rust_pipeline = True
             m._cache = m.new_cache()
+        LOG.info("Rust arena=%s delta=%s buffer=%s tree workers=%d", m.arena, m.incremental,
+                 m.zero_copy and getattr(m.rust, "BUFFER", False), args.tree_workers)
         m.tree_workers = args.tree_workers
         m.double_buffer = args.double_buffer
         m.tune_batches = args.tune_batches
@@ -998,11 +1006,14 @@ def main():
         m.set_leaf_workers(args.mcts_workers)
         m.ponder_workers = args.ponder_workers
         LOG.info('MCTS leaf workers=%d ponder workers=%d', args.mcts_workers, args.ponder_workers)
-        LOG.info('MCTS legal moves=%s tree=%s rollouts=%s cache=%s',
+        LOG.info('MCTS legal moves=%s tree=%s rollouts=%s cache=%s control=%s',
                  'Rust' if m.rust else 'python-chess',
                  'Rust' if m.rust_tree and hasattr(m.rust, 'Node') else 'standard',
                  'Rust' if m.rust_rollouts and hasattr(m.rust, 'Rollouts') else 'Python',
-                 'Python' if isinstance(m._cache, dict) else 'Rust')
+                 'Python' if isinstance(m._cache, dict) else 'Rust',
+                 'Rust' if (m.rust_control and m.rust_tree and m.rust_board and m.rust_rollouts
+                            and m.rust_pipeline and hasattr(getattr(m.rust, 'Rollouts', None), 'run'))
+                 else 'Python')
     bot.model_id = args.model_path.name
     bot.opening_config = (args.opening, args.book_moves)
     LOG.info('Opening: %s, limit: %d full moves', *bot.opening_config)

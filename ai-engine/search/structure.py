@@ -2,6 +2,7 @@
 from functools import lru_cache
 
 import chess
+from search.tactical_kernels import evaluation as native_eval
 
 
 def _span(mask, white):
@@ -28,6 +29,9 @@ def _pawns(ours, theirs, white):
 
 
 def positional(board):
+    result = native_eval(board, 'positional')
+    if result is not None:
+        return result
     white = board.pawns & board.occupied_co[chess.WHITE]
     black = board.pawns & board.occupied_co[chess.BLACK]
     w = _pawns(white, black, True)

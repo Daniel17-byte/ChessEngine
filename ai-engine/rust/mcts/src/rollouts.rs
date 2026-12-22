@@ -1,5 +1,6 @@
 //! One search owns these snapshots. Nodes are identified by object identity,
 //! never by FEN: transpositions can have different repetition histories.
+use crate::arena::ArenaNode;
 use crate::{table::Predictions, tree::Node};
 use pyo3::{
     exceptions::PyTimeoutError,
@@ -72,7 +73,39 @@ impl Rollouts {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn batch<'py>(
+    #[pyo3(signature=(engine,root,history,key,budget,competitive,deadline,clock,cancel,callback))]
+    fn run<'py>(
+        &mut self,
+        py: Python<'py>,
+        engine: &Bound<'py, PyAny>,
+        root: &Bound<'py, PyAny>,
+        history: &Bound<'py, PyAny>,
+        key: crate::Position,
+        budget: usize,
+        competitive: bool,
+        deadline: Option<f64>,
+        clock: &Bound<'py, PyAny>,
+        cancel: Option<&Bound<'py, PyAny>>,
+        callback: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<usize> {
+        crate::control::run(
+            self,
+            py,
+            engine,
+            root,
+            history,
+            key,
+            budget,
+            competitive,
+            deadline,
+            clock,
+            cancel,
+            callback,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn batch<'py>(
         &mut self,
         py: Python<'py>,
         engine: &Bound<'py, PyAny>,
@@ -92,7 +125,25 @@ impl Rollouts {
         } else {
             intern!(py, "children")
         };
-        let typed = self.fast && root.is_instance_of::<Node>();
+        let arena = root.downcast::<ArenaNode>().ok().filter(|_| self.fast);
+        let typed = self.fast && (arena.is_some() || root.is_instance_of::<Node>());
+        let adjust = |node: &Bound<'py, PyAny>, delta: i32| -> PyResult<()> {
+            if arena.is_some() {
+                node.downcast::<ArenaNode>()?
+                    .try_borrow()?
+                    .adjust_loss(delta as i64);
+            } else {
+                Node::adjust_loss(node.downcast::<Node>()?, delta);
+            }
+            Ok(())
+        };
+        let apply = |node: &Bound<'py, PyAny>, p: &Bound<'py, PyAny>| -> PyResult<()> {
+            if arena.is_some() {
+                node.downcast::<ArenaNode>()?.try_borrow()?.apply(p)
+            } else {
+                Node::apply_prediction(node.downcast::<Node>()?, p)
+            }
+        };
         let root_c: f64 = root_puct.extract()?;
         let c: f64 = puct.extract()?;
         let select = |node: &Bound<'py, PyAny>, at_root: bool| -> PyResult<Bound<'py, PyAny>> {
@@ -169,34 +220,91 @@ impl Rollouts {
                     }
                     Ok((node, base, depth))
                 };
+            let arena_path = |slot: usize| -> PyResult<_> {
+                let child = if slot < forced_len {
+                    Some(forced.get_item(slot)?)
+                } else {
+                    None
+                };
+                let (leaf, moves) =
+                    arena
+                        .unwrap()
+                        .try_borrow()?
+                        .select(py, child.as_ref(), coverage, root_c, c)?;
+                let id = leaf.index();
+                Ok((Bound::new(py, leaf)?.into_any(), moves, id))
+            };
             let mut reserved = Vec::new();
             let mut outcomes = Vec::new();
             if let Some(workers) = self.workers.as_ref().filter(|_| typed && count >= 16) {
-                let mut steps = Vec::new();
-                for slot in 0..count {
-                    let (node, _, _) = select_path(self, slot, &mut path)?;
-                    if !seen.insert(node.as_ptr() as usize) {
-                        break;
+                let can_split = arena.is_some()
+                    && forced_len == 0
+                    && match coverage {
+                        None => true,
+                        Some(q) => q.getattr(intern!(py, "allowance"))?.extract::<i64>()? <= 0,
+                    };
+                if can_split {
+                    let root_handle = arena.unwrap().try_borrow()?.clone();
+                    for (leaf, outcome) in workers.select(py, root_handle, count, root_c, c)? {
+                        seen.insert(leaf.index());
+                        let node = Bound::new(py, leaf)?.into_any();
+                        adjust(&node, 1)?;
+                        reservations.push(node.clone());
+                        reserved.push(node);
+                        outcomes.push(outcome);
                     }
-                    let moves = path.iter().map(Node::step).collect::<PyResult<Vec<_>>>()?;
-                    steps.push(moves);
-                    Node::adjust_loss(node.downcast::<Node>()?, 1);
-                    reservations.push(node.clone());
-                    reserved.push(node);
                 }
-                outcomes = workers.run(py, steps)?;
+                // Root collisions are common. Fill remaining slots using the
+                // actual leaf reservations before asking the network for a batch.
+                if reserved.len() < count {
+                    let mut steps = Vec::new();
+                    for slot in reserved.len()..count {
+                        let (node, moves, id) = if arena.is_some() {
+                            arena_path(slot)?
+                        } else {
+                            let (node, _, _) = select_path(self, slot, &mut path)?;
+                            let id = node.as_ptr() as usize;
+                            (
+                                node,
+                                path.iter().map(Node::step).collect::<PyResult<Vec<_>>>()?,
+                                id,
+                            )
+                        };
+                        if !seen.insert(id) {
+                            break;
+                        }
+                        steps.push(moves);
+                        adjust(&node, 1)?;
+                        reservations.push(node.clone());
+                        reserved.push(node);
+                    }
+                    if !steps.is_empty() {
+                        outcomes.extend(workers.run(py, steps)?);
+                    }
+                }
                 seen.clear();
             }
             let parallel = !reserved.is_empty();
             for slot in 0..if parallel { reserved.len() } else { count } {
+                let mut raw = None;
                 let (node, base, depth) = if parallel {
                     (reserved[slot].clone(), history.clone(), 0)
+                } else if arena.is_some() {
+                    let (leaf, moves, _) = arena_path(slot)?;
+                    raw = Some(moves);
+                    (leaf, history.clone(), 0)
                 } else {
                     select_path(self, slot, &mut path)?
                 };
-                let id = node.as_ptr() as usize;
+                let id = if arena.is_some() {
+                    node.downcast::<ArenaNode>()?.try_borrow()?.index()
+                } else {
+                    node.as_ptr() as usize
+                };
                 let native = if parallel {
                     Some(outcomes[slot])
+                } else if let Some(moves) = raw {
+                    Some(self.line.as_mut().unwrap().replay(&moves)?)
                 } else {
                     self.line
                         .as_mut()
@@ -205,7 +313,9 @@ impl Rollouts {
                 };
                 let (board, key) = if let Some((key, half, full, promoted, terminal)) = native {
                     if let Some(value) = terminal {
-                        if typed {
+                        if arena.is_some() {
+                            node.downcast::<ArenaNode>()?.try_borrow()?.backup(value);
+                        } else if typed {
                             Node::backup(node.downcast::<Node>()?, value);
                         } else {
                             engine.call_method1(intern!(py, "_backpropagate"), (&node, value))?;
@@ -229,7 +339,7 @@ impl Rollouts {
                     if let Some(table) = native_table.as_ref().filter(|_| !needs_board) {
                         let cached = table.try_borrow()?.get(py, key);
                         if let Some(prediction) = cached {
-                            Node::apply_prediction(node.downcast::<Node>()?, prediction.bind(py))?;
+                            apply(&node, prediction.bind(py))?;
                             hits += 1;
                             done += 1;
                             continue;
@@ -284,7 +394,7 @@ impl Rollouts {
                 positions.call_method1(intern!(py, "setdefault"), (&key, &board))?;
                 if typed {
                     if !parallel {
-                        Node::adjust_loss(node.downcast::<Node>()?, 1);
+                        adjust(&node, 1)?;
                         reservations.push(node.clone());
                     }
                 } else {
@@ -309,7 +419,7 @@ impl Rollouts {
             Ok(())
         })();
         for node in reservations {
-            Node::adjust_loss(node.downcast::<Node>()?, -1);
+            adjust(&node, -1)?;
         }
         if !typed {
             for (node, _) in &pending {
@@ -340,7 +450,7 @@ impl Rollouts {
                 cache.get_item(key)?
             };
             if typed {
-                Node::apply_prediction(node.downcast::<Node>()?, &prediction)?;
+                apply(node, &prediction)?;
                 continue;
             }
             engine.call_method1(

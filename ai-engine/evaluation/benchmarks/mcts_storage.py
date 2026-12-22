@@ -17,7 +17,7 @@ def main():
     parser.add_argument('--positions', type=int, default=12)
     parser.add_argument('--simulations', type=int, default=2048)
     parser.add_argument('--device', choices=['mps', 'cpu', 'cuda'], default='cpu')
-    parser.add_argument('--compare', choices=['policy','parallel','buffer','tuning','all'])
+    parser.add_argument('--compare', choices=['policy','parallel','buffer','tuning','all','fp16','delta','zero-copy','arena','fast','puct','control'])
     parser.add_argument('--workers', type=int, choices=range(2, 17), help='Compare serial with parallel leaves')
     parser.add_argument('--pipeline-only', action='store_true', help='Compare Rust feature encoding and direct tree calls')
     parser.add_argument('--board-only', action='store_true', help='Compare Rust board traversal only')
@@ -42,10 +42,26 @@ def main():
         parser.error('Rebuild Rust before comparing pipeline options')
     if args.compare in ('buffer', 'tuning', 'all') and m.device.type not in ('mps', 'cuda'):
         parser.error('GPU comparisons require --device mps or --device cuda')
+    fp32 = m.model
+    if args.compare == 'fp16':
+        if m.device.type != 'mps':
+            parser.error('FP16 comparison requires MPS')
+        import copy
+        from models.accelerated import Half
+        fp16 = Half(copy.deepcopy(fp32)).eval()
+    errors = []
+    top_matches = 0
+    if args.compare in ('arena','fast','puct') and not hasattr(m.rust, 'ArenaNode'):
+        parser.error('Rebuild Rust for arena support')
+    if args.compare in ('delta', 'fast') and not hasattr(m.rust, 'encode_delta'):
+        parser.error('Rebuild Rust for incremental encoding')
+    if args.compare in ('zero-copy','fast') and not getattr(m.rust, 'BUFFER', False):
+        parser.error('Rebuild Rust with Python 3.11+ buffer support')
     sample = random.Random(1703).sample(fens, args.positions)
     m.set_leaf_workers(args.workers or 1)
     pool = m.leaf_pool
     stats = {False: [], True: []}
+    arena_slots = []
     same = identical = buffered = measured = 0
     for i, fen in enumerate([sample[0], *sample]):
         board = chess.Board(fen)
@@ -58,10 +74,16 @@ def main():
             m.rust_pipeline = args.pipeline_only and enabled
             if args.compare:
                 m.rust_tree = m.rust_rollouts = m.rust_tt = m.rust_board = m.rust_pipeline = True
+                m.rust_control = enabled or args.compare != 'control'
                 m.compact_policy = enabled or args.compare not in ('policy', 'all')
-                m.tree_workers = 2 if enabled and args.compare in ('parallel', 'all') else 1
+                m.tree_workers = 2 if enabled and args.compare in ('parallel', 'all', 'puct') else 1
                 m.double_buffer = enabled and args.compare in ('buffer', 'all')
                 m.tune_batches = enabled and args.compare in ('tuning', 'all')
+                m.zero_copy = enabled or args.compare not in ('zero-copy', 'fast')
+                m.incremental = enabled and args.compare in ('delta', 'fast')
+                m.arena = args.compare == 'puct' or (enabled and args.compare in ('arena','fast'))
+                if args.compare == 'fp16':
+                    m.model = fp16 if enabled else fp32
             if args.workers:
                 m.rust_tree = m.rust_rollouts = m.rust_tt = m.rust_board = m.rust_pipeline = True
                 m.leaf_pool = pool if enabled else None
@@ -72,6 +94,8 @@ def main():
             root = m._acquire_root(board)
             visits = m._run_simulations(root, board, args.simulations, float('inf'), competitive=True)
             duration = time.monotonic() - start
+            if args.compare == 'control' and m.last_native_control != enabled:
+                raise RuntimeError('Unexpected MCTS control backend')
             if m.rust_board and not m.last_native_board:
                 raise RuntimeError('Rust board unavailable for this search')
             if m.rust_pipeline and not m.last_native_pipeline:
@@ -83,16 +107,31 @@ def main():
                 measured += sum(m._tuner.samples.values()) if m._tuner else 0
             if i:
                 gc.collect()
+                if hasattr(root, "arena_size"):
+                    arena_slots.append(root.arena_size)
                 nodes = sum(type(obj) is type(root) for obj in gc.get_objects())
                 stats[enabled].append((visits, duration, nodes, m.cache_hits))
             del root
+        if i and args.compare == 'fp16':
+            with torch.inference_mode():
+                x = torch.from_numpy(m._encode_native([m._position_key(board)])).to(m.device)
+                a, b = fp32(x), fp16(x)
+                ids = [m.move_to_idx[mv.uci()] for mv in board.legal_moves if m.move_to_idx[mv.uci()] < a[0].shape[1]]
+                if not all(torch.isfinite(t).all() for t in (*a, *b)):
+                    raise ValueError('Non-finite network predictions')
+                errors.append(abs(a[1].item() - b[1].item()))
+                top_matches += int(a[0][0,ids].argmax().item() == b[0][0,ids].argmax().item())
         if i:
             same += results[0][0] == results[1][0]
             identical += results[0] == results[1]
     for enabled, rows in stats.items():
         visits, times, nodes, hits = zip(*rows)
         print('candidate' if enabled else 'baseline', 'sims/s', round(sum(visits)/sum(times)),
-              'median live nodes', median(nodes), 'hits', sum(hits), 'visits', sum(visits))
+              'median GC-tracked nodes', median(nodes), 'hits', sum(hits), 'visits', sum(visits))
+    if arena_slots:
+        print('median Rust arena slots including unvisited edges', median(arena_slots))
+    if errors:
+        print('policy top matches', top_matches, 'value MAE', sum(errors)/len(errors), 'max error', max(errors))
     print('double buffered', buffered, 'throughput samples', measured)
     print('same move', same, 'identical root stats', identical, 'positions', args.positions)
 

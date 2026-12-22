@@ -51,15 +51,43 @@ impl Policy {
         py: Python<'_>,
         mut table: PyRefMut<'_, Predictions>,
         keys: Vec<Position>,
-        logits: &[u8],
+        logits: &Bound<'_, PyAny>,
         values: Vec<f64>,
         task: Option<PyRef<'_, crate::workers::LeafBatch>>,
     ) -> PyResult<()> {
         let n = keys.len();
-        if n == 0 || values.len() != n || logits.len() % (4 * n) != 0 {
+        let bytes = logits
+            .downcast::<pyo3::types::PyBytes>()
+            .ok()
+            .map(|b| b.as_bytes());
+        #[cfg(feature = "buffer")]
+        let view = if bytes.is_none() {
+            Some(pyo3::buffer::PyBuffer::<f32>::get(logits)?)
+        } else {
+            None
+        };
+        #[cfg(feature = "buffer")]
+        let floats = match &view {
+            Some(buf) => Some(
+                buf.as_slice(py)
+                    .ok_or_else(|| PyValueError::new_err("Expected contiguous logits"))?,
+            ),
+            None => None,
+        };
+        let size = bytes.map_or(0, |b| b.len());
+        #[cfg(feature = "buffer")]
+        let size = floats.map_or(size, |data| data.len() * 4);
+        if n == 0 || size == 0 || values.len() != n || size % (4 * n) != 0 {
             return Err(PyValueError::new_err("Invalid prediction shape"));
         }
-        let width = logits.len() / n;
+        let width = size / n;
+        let read = |offset: usize| {
+            #[cfg(feature = "buffer")]
+            if let Some(data) = floats {
+                return data[offset / 4].get();
+            }
+            f32::from_ne_bytes(bytes.unwrap()[offset..offset + 4].try_into().unwrap())
+        };
         let mut ready = if let Some(batch) = task {
             Some(batch.take(py)?.into_iter().flatten())
         } else {
@@ -79,8 +107,7 @@ impl Policy {
                     let mut v = f64::NEG_INFINITY;
                     if j < width / 4 {
                         let offset = i * width + 4 * j;
-                        let raw =
-                            f32::from_ne_bytes(logits[offset..offset + 4].try_into().unwrap());
+                        let raw = read(offset);
                         if raw.is_finite() {
                             v = raw as f64;
                         }

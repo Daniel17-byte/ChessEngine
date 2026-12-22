@@ -17,6 +17,9 @@ def king_attackers(board, enemy):
 
 
 def snapshot(board):
+    result = kernels.evaluation(board, 'snapshot')
+    if result is not None:
+        return result
     side = board.turn
     enemy = not side
     targets = board.occupied_co[enemy] & ~board.pawns

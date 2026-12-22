@@ -25,6 +25,9 @@ def knight_fork(board, move):
 
 def pressure(board, color):
     """Count attacked king-ring squares and distinct non-pawn attackers."""
+    raw = kernels.evaluation(board, 'pressure', color)
+    if raw is not None:
+        return raw
     if adaptive:
         return adaptive.king_pressure(board, color)
     king = board.king(color)
@@ -41,6 +44,9 @@ def pressure(board, color):
 
 def winning_captures(board, deadline):
     """Scan legal captures independently of policy, including en passant."""
+    raw = kernels.evaluation(board, 'winning_captures', deadline=deadline)
+    if raw is not None:
+        return {chess.Move(*m): score for m, score in raw}
     result = {}
     for move in list(board.generate_legal_captures()):
         gain = see(board, move, deadline)
@@ -412,6 +418,10 @@ def review(engine, board, moves, deadline, stats):
         exchange = b.halfmove_clock == 0 and b.move_stack and any(
             b.generate_legal_captures(to_mask=chess.BB_SQUARES[b.peek().to_square]))
         tactical = quiet(b, depth=5 if exchange else 3, deadline=deadline)
+        score = kernels.evaluation(b, 'review_score', side, float(value), tactical,
+                                   initial_balance, deadline=deadline)
+        if score is not None:
+            return score
         if abs(tactical) >= 29000:
             return sign * (9 if tactical > 0 else -9)
         swing = max(-.35, min(.35, (tactical - balance(b)) * .00065))

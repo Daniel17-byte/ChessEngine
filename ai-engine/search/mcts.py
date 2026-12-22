@@ -25,8 +25,9 @@ from search.endgames import root_solution, table_value
 from search.native_search import adaptive as kernels, search as native, rust
 
 try:
-    from training.common.encoding import HAS_CYTHON_BATCH, cy_encode_board_batch
+    from training.common.encoding import HAS_CYTHON_BATCH, cy_encode_board_batch, encode_board_array
 except ImportError:
+    encode_board_array = None
     HAS_CYTHON_BATCH = False
     cy_encode_board_batch = None
 
@@ -133,16 +134,22 @@ class MCTS:
         self.leaf_pool = None
         self.compact_policy = os.getenv("CHESS_RUST_POLICY", "1") != "0"
         self._policy_index = None
+        self.zero_copy = os.getenv("CHESS_ZERO_COPY", "1") != "0"
+        self.incremental = os.getenv("CHESS_DELTA", "0") == "1"
+        self.arena = os.getenv("CHESS_ARENA", "0") == "1"
         self.tree_workers = 1
         self.double_buffer = False
         self.tune_batches = False
         self._tuner = None
         self.last_buffered = 0
         self.overlap_mps = os.getenv("CHESS_MPS_OVERLAP", "0") == "1"
+        default_native = "1" if hasattr(getattr(rust, "Rollouts", None), "run") else "0"
+        self.rust_control = os.getenv("CHESS_RUST_CONTROL", "1") != "0"
+        self.last_native_control = False
         self.rust_pipeline = os.getenv("CHESS_RUST_PIPELINE", "1") != "0"
-        self.rust_board = os.getenv("CHESS_RUST_BOARD", "0") == "1"
-        self.rust_tree = os.getenv("CHESS_RUST_TREE", "0") == "1"
-        self.rust_rollouts = os.getenv("CHESS_RUST_ROLLOUTS", "0") == "1"
+        self.rust_board = os.getenv("CHESS_RUST_BOARD", default_native) == "1"
+        self.rust_tree = os.getenv("CHESS_RUST_TREE", default_native) == "1"
+        self.rust_rollouts = os.getenv("CHESS_RUST_ROLLOUTS", default_native) == "1"
         self.model = model
         self.device = device
         self.extension = None
@@ -170,7 +177,7 @@ class MCTS:
         self.q_search = True
 
         self._cache_size = cache_size
-        self.rust_tt = os.getenv("CHESS_RUST_TT", "0") == "1"
+        self.rust_tt = os.getenv("CHESS_RUST_TT", default_native) == "1"
         self._cache = self.new_cache()
         self.cache_hits = 0
         self.cache_misses = 0
@@ -213,7 +220,15 @@ class MCTS:
             return
         for child in self._root.children:
             if child.move == move:
-                child.parent = None
+                if hasattr(child, 'detached'):
+                    # Preserve existing handles for small trees. Reclaim discarded
+                    # branches on large searches before the next turn.
+                    if child.arena_size >= 32768:
+                        child = child.detached()
+                    else:
+                        child.detach_parent()
+                else:
+                    child.parent = None
                 self._root = child
                 self._root_key = None
                 return
@@ -261,12 +276,25 @@ class MCTS:
             task = self.leaf_pool.submit([self._position_key(b) for b in boards])
         else:
             task = None
-        if HAS_CYTHON_BATCH and cy_encode_board_batch is not None:
+        if self._native_encoder() and all(type(b) is chess.Board and not b.chess960 for b in boards):
+            arr = self._encode_native([key for _, key in items])
+        elif HAS_CYTHON_BATCH and cy_encode_board_batch is not None:
             arr = cy_encode_board_batch(boards)
         else:
             arr = np.stack([self.encode_fn(b) for b in boards], axis=0)
 
         self._predict(items, arr, lambda: task.collect(chess.Move) if task else self._legal_batch(boards))
+
+    def _native_encoder(self):
+        return (self.encode_fn is encode_board_array and encode_board_array is not None
+                and self.rust_board and hasattr(self.rust, "encode_batch")
+                and os.getenv("CHESS_ENCODE_FORCE_PYTHON", "0") != "1")
+
+    def _encode_native(self, keys):
+        encode = self.rust.encode_batch
+        if self.incremental and hasattr(self.rust, "encode_delta"):
+            encode = self.rust.encode_delta
+        return np.frombuffer(encode(keys), dtype=np.float32).reshape(-1, 18, 8, 8)
 
     def _evaluate_native(self, items):
         """Rust traversal already validated these positions and supplied raw keys."""
@@ -288,14 +316,17 @@ class MCTS:
             self._buffered_native(keys)
             return
         task = self.leaf_pool.submit(keys) if self.leaf_pool is not None and len(keys) >= 16 else None
-        arr = np.frombuffer(self.rust.encode_batch(keys), dtype=np.float32).reshape(-1, 18, 8, 8)
+        arr = self._encode_native(keys)
         self._predict(items, arr, lambda: task.collect(chess.Move) if task else self.rust.legal_batch(keys, chess.Move),
                       packed=(keys, task) if compact else None)
 
     def _store_packed(self, keys, task, logits, values):
         if logits.ndim != 2 or len(logits) != len(keys):
             raise ValueError("Invalid MCTS policy shape")
-        self._policy_index.store(self._cache.table, keys, logits.float().numpy().tobytes(), values, task)
+        view = logits.detach().float().numpy()
+        data = (view if self.zero_copy and getattr(self.rust, "BUFFER", False)
+                and view.flags.c_contiguous else view.tobytes())
+        self._policy_index.store(self._cache.table, keys, data, values, task)
 
     @torch.inference_mode()
     def _buffered_native(self, keys):
@@ -309,7 +340,7 @@ class MCTS:
             if cancel is not None and cancel.is_set():
                 raise TimeoutError
             task = self.leaf_pool.submit(part) if self.leaf_pool is not None else None
-            array = np.frombuffer(self.rust.encode_batch(part), dtype=np.float32).reshape(-1, 18, 8, 8)
+            array = self._encode_native(part)
             inp = torch.from_numpy(array).to(self.device, non_blocking=True)
             buffers.append((part, task, array, inp, self.model(inp)))
         for part, task, _, _, output in buffers:
@@ -459,6 +490,10 @@ class MCTS:
             self.reset_tree()
 
         node_type = getattr(self.rust, "Node", _Node) if self.rust_tree else _Node
+        if (self.arena and self.rust_tree and self.rust_rollouts and self.rust_board
+                and self.rust_pipeline and hasattr(self.rust, "ArenaNode")
+                and type(board) is chess.Board and not board.chess960):
+            node_type = self.rust.ArenaNode
         root = node_type()
         cached = self._cache.get(key)
         if cached is None:
@@ -505,7 +540,7 @@ class MCTS:
         # Custom evaluators can depend on the complete python-chess move stack.
         if (not self.rust_board or not hasattr(rollouts, 'set_board')
                 or getattr(self._evaluate_batch, '__func__', None) is not MCTS._evaluate_batch
-                or not HAS_CYTHON_BATCH or cy_encode_board_batch is None
+                or (not self._native_encoder() and (not HAS_CYTHON_BATCH or cy_encode_board_batch is None))
                 or not history.is_valid() or not 0 <= history.halfmove_clock < 150
                 or not 1 <= history.fullmove_number < 2**31):
             return False
@@ -575,9 +610,10 @@ class MCTS:
 
                 # A second visit to the same unexpanded node adds no information.
                 # Flush now, then descend through its children on the next pass.
-                if id(node) in seen:
+                identity = node if hasattr(node, "arena_size") else id(node)
+                if identity in seen:
                     break
-                seen.add(id(node))
+                seen.add(identity)
                 self.cache_misses += 1
                 self._apply_virtual_loss(node)
                 pending.append((node, key))
@@ -603,19 +639,11 @@ class MCTS:
         self.last_puct = self.c_puct
         adaptive = competitive and deadline is not None
         self.last_exploration = {}
-        exploration = (RootExploration(root.children, simulations, board)
-                       if competitive and len(root.children) >= 2 and simulations > 0 else None)
         cancel = getattr(self, "cancel_event", None)
-        coverage = ReplyCoverage(simulations, board) if competitive and simulations >= 256 else None
-        plan = BatchPlan(self.batch_size) if self.dynamic_batches else None
-        self.last_batch_sizes = plan.sizes if plan else {}
+        self.last_batch_sizes = {}
         self.last_buffered = 0
-        self._tuner = (InferenceTuner() if plan and self.tune_batches and self.shared_queue is None
+        self._tuner = (InferenceTuner() if self.dynamic_batches and self.tune_batches and self.shared_queue is None
                        and self.device.type in ("mps", "cuda") else None)
-        batch_cost = 0.
-        previous_leader = None
-        recent_q = deque(maxlen=16)
-        stable_batches = 0
         self.last_q_batches = 0
         self.last_locked = False
         # Only reversible history can participate in a future repetition.
@@ -633,8 +661,25 @@ class MCTS:
             rollouts.enable_pipeline(self.extension.origins if self.extension else 0)
             if self.compact_policy and self.extension and hasattr(rollouts, "promotion_extension"):
                 rollouts.promotion_extension(self.extension.promotions_only)
-            if self.tree_workers > 1 and isinstance(root, self.rust.Node):
+            if self.tree_workers > 1 and (isinstance(root, self.rust.Node) or hasattr(root, "arena_size")):
                 rollouts.parallel(self.tree_workers)
+        if hasattr(root, "arena_size") and not self.last_native_pipeline:
+            rollouts = None
+        self.last_native_control = (self.rust_control and self.last_native_pipeline and hasattr(rollouts, 'run')
+                                    and (isinstance(root, self.rust.Node) or hasattr(root, "arena_size"))
+                                    and 0 <= simulations <= 2**31 - 1)
+        if self.last_native_control:
+            return rollouts.run(self, root, history, self._position_key(board), simulations, competitive,
+                                deadline, time.monotonic, cancel, on_batch)
+        plan = BatchPlan(self.batch_size) if self.dynamic_batches else None
+        self.last_batch_sizes = plan.sizes if plan else {}
+        batch_cost = 0.
+        previous_leader = None
+        recent_q = deque(maxlen=16)
+        stable_batches = 0
+        coverage = ReplyCoverage(simulations, board) if competitive and simulations >= 256 else None
+        exploration = (RootExploration(root.children, simulations, board)
+                       if competitive and len(root.children) >= 2 and simulations > 0 else None)
         run_batch = rollouts.batch if rollouts is not None else MCTS._python_batch
         while completed < simulations:
             if cancel is not None and cancel.is_set():

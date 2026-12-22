@@ -1,5 +1,8 @@
 mod alpha;
+mod arena;
 mod board;
+mod control;
+mod evaluation;
 mod features;
 mod paths;
 mod policy;
@@ -131,6 +134,22 @@ fn has_moves(position: Position) -> Option<bool> {
 
 #[pymodule]
 fn mcts_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(evaluation::review_score, m)?)?;
+    m.add_function(wrap_pyfunction!(evaluation::forcing_moves, m)?)?;
+    m.add_function(wrap_pyfunction!(evaluation::horizon, m)?)?;
+    m.add_function(wrap_pyfunction!(evaluation::positional, m)?)?;
+    m.add_function(wrap_pyfunction!(evaluation::material, m)?)?;
+    m.add_function(wrap_pyfunction!(evaluation::evaluate, m)?)?;
+    m.add_function(wrap_pyfunction!(evaluation::pressure, m)?)?;
+    m.add_function(wrap_pyfunction!(evaluation::snapshot, m)?)?;
+    m.add_function(wrap_pyfunction!(evaluation::winning_captures, m)?)?;
+    m.add_function(wrap_pyfunction!(evaluation::safe_exits, m)?)?;
+    m.add_function(wrap_pyfunction!(evaluation::pawn_attacks, m)?)?;
+    m.add_function(wrap_pyfunction!(evaluation::trapped, m)?)?;
+    m.add_function(wrap_pyfunction!(evaluation::inactivity, m)?)?;
+    m.add_function(wrap_pyfunction!(evaluation::trap_threats, m)?)?;
+    m.add("BUFFER", cfg!(feature = "buffer"))?;
+    m.add_function(wrap_pyfunction!(features::encode_delta, m)?)?;
     m.add_function(wrap_pyfunction!(features::encode_batch, m)?)?;
     m.add_function(wrap_pyfunction!(tactics::exchange, m)?)?;
     m.add_function(wrap_pyfunction!(tactics::order_moves, m)?)?;
@@ -144,6 +163,7 @@ fn mcts_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<workers::LeafPool>()?;
     m.add_class::<workers::LeafBatch>()?;
     m.add_class::<table::Predictions>()?;
+    m.add_class::<arena::ArenaNode>()?;
     m.add_class::<tree::Node>()?;
     m.add_class::<rollouts::Rollouts>()?;
     m.add_function(wrap_pyfunction!(legal_batch, m)?)?;

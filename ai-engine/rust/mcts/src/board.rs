@@ -115,6 +115,7 @@ pub(crate) fn insufficient(b: &Board) -> bool {
 pub struct Line {
     prefix: Vec<Board>,
     root: State,
+    replay_steps: Vec<Step>,
     path: Vec<(Option<Py<PyAny>>, State)>,
     repetitions: usize,
     draw_clock: u32,
@@ -139,6 +140,7 @@ impl Line {
                 promoted,
             },
             path: Vec::new(),
+            replay_steps: Vec::new(),
             repetitions: if threefold { 3 } else { 5 },
             draw_clock: if threefold { 100 } else { 150 },
         })
@@ -181,16 +183,25 @@ impl Line {
             prefix: self.prefix.clone(),
             root: self.root.clone(),
             path: Vec::new(),
+            replay_steps: Vec::new(),
             repetitions: self.repetitions,
             draw_clock: self.draw_clock,
         }
     }
 
     pub fn replay(&mut self, moves: &[Step]) -> PyResult<Outcome> {
-        self.path.clear();
-        for &mv in moves {
+        let common = self
+            .replay_steps
+            .iter()
+            .zip(moves)
+            .take_while(|(a, b)| a == b)
+            .count();
+        self.replay_steps.truncate(common);
+        self.path.truncate(common);
+        for &mv in &moves[common..] {
             let next = self.current().play(mv)?;
             self.path.push((None, next));
+            self.replay_steps.push(mv);
         }
         let end = self.current();
         Ok((end.key(), end.half, end.full, end.promoted, self.terminal()))
@@ -201,6 +212,7 @@ impl Line {
         py: Python<'_>,
         path: &[Bound<'_, PyAny>],
     ) -> PyResult<(Position, u32, u32, u64, Option<f64>)> {
+        self.replay_steps.clear();
         let common = self
             .path
             .iter()

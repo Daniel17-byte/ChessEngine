@@ -1,17 +1,24 @@
 """Legal escapes and pawn advances that can trap a piece."""
 import chess
+from search.tactical_kernels import evaluation as native_eval
 from search.tactical_kernels import see
 from search.native_search import adaptive
 
 
 def safe_exits(board, square, deadline=None):
     """Side to move must own the piece. Count exchanges that do not lose material."""
+    raw = native_eval(board, 'safe_exits', square, deadline=deadline)
+    if raw is not None:
+        return [chess.Move(*m) for m in raw]
     return [m for m in board.generate_legal_moves(from_mask=chess.BB_SQUARES[square])
             if see(board, m, deadline) >= 0]
 
 
 def inactivity(board, deadline=None):
     """Small penalty for a stranded edge minor, never for a forced check evasion."""
+    raw = native_eval(board, 'inactivity', deadline=deadline)
+    if raw is not None:
+        return raw
     if board.is_check():
         return 0.
     edge = chess.BB_FILE_A | chess.BB_FILE_H
@@ -24,6 +31,9 @@ def inactivity(board, deadline=None):
 
 def trapped(board, deadline=None):
     """Immobile pieces attacked by a pawn, excluding removable attackers."""
+    raw = native_eval(board, 'trapped', deadline=deadline)
+    if raw is not None:
+        return list(raw)
     side = board.turn
     if board.is_check():
         return []
@@ -41,6 +51,10 @@ def trapped(board, deadline=None):
 
 def pawn_attacks(board):
     """Legal quiet pawn pushes attacking an enemy minor or major piece."""
+    raw = native_eval(board, 'pawn_attacks')
+    if raw is not None:
+        yield from (chess.Move(*m) for m in raw)
+        return
     side = board.turn
     targets = board.occupied_co[not side] & ~(board.pawns | board.kings)
     destinations = adaptive.push_squares(board) if adaptive else ~board.occupied
@@ -52,6 +66,9 @@ def pawn_attacks(board):
 
 def trap_threats(board, deadline=None):
     """Scout the opponent's next push without changing the played history."""
+    raw = native_eval(board, 'trap_threats', deadline=deadline)
+    if raw is not None:
+        return [(chess.Move(*m), sq) for m, sq in raw]
     if board.is_check():
         return []
     work = board.copy(stack=False)

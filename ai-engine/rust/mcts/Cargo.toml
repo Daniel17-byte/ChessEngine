@@ -9,8 +9,13 @@ name = "mcts_rust"
 crate-type = ["cdylib"]
 
 [dependencies]
-pyo3 = { version = "0.24", features = ["extension-module", "abi3-py310"] }
+pyo3 = { version = "0.24", features = ["extension-module"] }
 cozy-chess = "0.3.4"
 
 [profile.release]
 lto = "thin"
+
+[features]
+legacy = ["pyo3/abi3-py310"]
+default = ["buffer"]
+buffer = ["pyo3/abi3-py311"]

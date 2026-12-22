@@ -1,6 +1,7 @@
 from config import paths as layout
 from pathlib import Path
 import chess
+from search.tactical_kernels import evaluation as native_eval
 import logging
 import chess.engine
 import random
@@ -10,16 +11,7 @@ import torch
 import numpy as np
 import os
 
-# Use Cython-accelerated encoding when available
-_USE_CY = os.getenv("CHESS_ENCODE_FORCE_PYTHON", "0") != "1"
-try:
-    if _USE_CY:
-        from fastgame.board_encode import encode_board_array as _cy_encode
-    else:
-        _cy_encode = None
-except ImportError:
-    _cy_encode = None
-
+from search.native_search import rust
 from training.common.encoding import encode_board_array
 from models.inference import shared_model
 from models.chess_net import ChessNet, load_chessnet_auto
@@ -34,11 +26,16 @@ from search.tactical_kernels import quiet, balance, see
 from search.alpha_beta import Search
 from search.mate_search import DEFAULT_DEPTH, forced_mate, forcing_mate
 
+_rust_encode = (getattr(rust, "encode_batch", None)
+                if os.getenv("CHESS_ENCODE_FORCE_PYTHON", "0") != "1" else None)
+
+
 def _fast_encode(board):
-    """Use Cython encoding if available, else fallback."""
-    if _cy_encode is not None:
-        return _cy_encode(board)
+    if _rust_encode and type(board) is chess.Board and not board.chess960:
+        data = _rust_encode([MCTS._position_key(board)])
+        return np.frombuffer(data, dtype=np.float32).reshape(18, 8, 8)
     return encode_board_array(board)
+
 
 # Pre-allocate a reusable input buffer for single-board inference (avoids
 # torch.from_numpy + unsqueeze + .to() allocation on every move).
@@ -161,7 +158,7 @@ class ChessAI:
             device=self.device,
             move_to_idx=inference_policy.mapping.copy(),
             idx_to_move=self.idx_to_move,
-            encode_fn=_fast_encode,
+            encode_fn=encode_board_array,
             c_puct=MODELS[model_id][2],
             mate_depth=DEFAULT_DEPTH,
             cache_size=4096 if self.shared_inference else 300_000,
@@ -442,9 +439,12 @@ class ChessAI:
                 if b.halfmove_clock >= 4 and b.is_repetition(2):
                     score -= min(.04, (score - .35) * .5)
             # Resolve hanging pieces and checks at the horizon, not every quiet leaf.
-            promotion_rank = chess.BB_RANK_7 if b.turn else chess.BB_RANK_2
-            if (b.is_check() or b.pieces_mask(chess.PAWN, b.turn) & promotion_rank
-                    or any(see(b, m, stop) >= 150 for m in b.generate_legal_captures())):
+            noisy = native_eval(b, 'horizon', deadline=stop)
+            if noisy is None:
+                promotion_rank = chess.BB_RANK_7 if b.turn else chess.BB_RANK_2
+                noisy = (b.is_check() or b.pieces_mask(chess.PAWN, b.turn) & promotion_rank
+                         or any(see(b, m, stop) >= 150 for m in b.generate_legal_captures()))
+            if noisy:
                 search.stats['qnodes'] += 1
                 tactical = quiet(b, depth=3, deadline=stop)
                 side = 1 if b.turn == root_turn else -1
@@ -471,10 +471,15 @@ class ChessAI:
             if search.tactical and ply == 1:
                 # The opponent may have a checking sacrifice or a winning
                 # capture far below the policy cutoff. Include every such reply.
-                pushes = set(pawn_attacks(b))
-                extras = [m for m in legal if m not in top and
-                          (m in pushes or m.promotion or b.gives_check(m) or
-                           (b.is_capture(m) and see(b, m, stop) >= 100))]
+                raw = native_eval(b, 'forcing_moves', True, deadline=stop)
+                if raw is not None:
+                    forcing = {chess.Move(*m) for m in raw}
+                    extras = [m for m in legal if m not in top and m in forcing]
+                else:
+                    pushes = set(pawn_attacks(b))
+                    extras = [m for m in legal if m not in top and
+                              (m in pushes or m.promotion or b.gives_check(m) or
+                               (b.is_capture(m) and see(b, m, stop) >= 100))]
                 search.stats['extra_candidates'] += len(extras)
                 return top + extras
             if b.pieces_mask(chess.PAWN, b.turn) & (chess.BB_RANK_7 if b.turn else chess.BB_RANK_2):
@@ -482,10 +487,13 @@ class ChessAI:
             if search.tactical and ply <= 1 and not (ply == 0 and shortlist):
                 # Rescue forcing moves beyond the policy cutoff, including sacrifices.
                 extras = []
+                raw = native_eval(b, 'forcing_moves', False, deadline=stop)
+                forcing = {chess.Move(*m) for m in raw} if raw is not None else None
                 for move in self._get_legal_and_top_model_moves(b, pred, len(legal), move_cache)[1]:
                     if move in top:
                         continue
-                    if b.gives_check(move) or (b.is_capture(move) and see(b, move, stop) >= 300):
+                    if (move in forcing if forcing is not None else
+                            b.gives_check(move) or (b.is_capture(move) and see(b, move, stop) >= 300)):
                         extras.append(move)
                         if len(extras) >= 2 - ply + int(improve and ply == 0 and top_n >= 3):
                             break
@@ -599,6 +607,10 @@ class ChessAI:
         return value if self.is_white else -value
 
     def evaluate_board(self, board: chess.Board) -> float:
+        if USE_CYTHON_EVAL:
+            score = native_eval(board, 'evaluate', self.is_white)
+            if score is not None:
+                return score
         if HAS_CYTHON_EVAL:
             return cy_evaluate_board(board, self.is_white)
         return self._evaluate_board_python(board)

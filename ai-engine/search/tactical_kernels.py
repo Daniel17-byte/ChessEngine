@@ -5,7 +5,7 @@ import time
 import chess
 
 from fastgame import tactics as reference
-from fastgame.tactics import balance, gain
+from fastgame.tactics import gain
 from search.native_search import rust
 
 backend = rust if (os.getenv('CHESS_RUST_TACTICS', '1') != '0'
@@ -39,6 +39,20 @@ def remaining(deadline):
         if seconds <= 0:
             raise TimeoutError
         return seconds
+
+
+def evaluation(board, name, *args, deadline=None):
+    if standard(board) and hasattr(backend, name):
+        remaining(deadline)
+        value = getattr(backend, name)(key(board), *args)
+        remaining(deadline)
+        return value
+    return None
+
+
+def balance(board):
+    value = evaluation(board, 'material', board.turn, True)
+    return reference.balance(board) if value is None else value
 
 
 def see(board, move, deadline=None):
