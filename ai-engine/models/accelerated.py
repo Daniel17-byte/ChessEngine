@@ -50,6 +50,15 @@ class Runtime(torch.nn.Module):
         optional_dependencies()
         folder = directory(path)
         if backend == 'coreml':
+            self.native = None
+            if os.getenv('CHESS_RUST_COREML', '1') != '0':
+                from search.native_search import rust
+                if hasattr(rust, 'CoreML'):
+                    try:
+                        self.native = rust.CoreML(str(folder/'network.mlpackage'), n_moves)
+                        return
+                    except RuntimeError as exc:
+                        logging.warning('Native CoreML load failed, using coremltools: %s', exc)
             import coremltools as ct
             self.session = ct.models.MLModel(str(folder/'network.mlpackage'), compute_units=ct.ComputeUnit.ALL)
         elif backend in ('onnx', 'int8'):
@@ -65,6 +74,10 @@ class Runtime(torch.nn.Module):
     def forward(self, x):
         arr = x.detach().cpu().float().contiguous().numpy()
         if self.backend == 'coreml':
+            if self.native is not None:
+                policy, value = self.native.predict(arr)
+                return (torch.frombuffer(policy, dtype=torch.float32).view(len(arr), self.n_moves),
+                        torch.frombuffer(value, dtype=torch.float32).view(len(arr), 1))
             outputs = [self.session.predict({'board': arr[i:i+128]}) for i in range(0,len(arr),128)]
             result = [np.concatenate([o[name] for o in outputs]) for name in ('policy', 'value')]
         else:

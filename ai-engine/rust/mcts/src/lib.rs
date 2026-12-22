@@ -4,6 +4,8 @@ mod arena;
 mod board;
 mod clock;
 mod control;
+#[cfg(all(target_os = "macos", feature = "buffer"))]
+mod coreml;
 mod evaluation;
 mod features;
 mod guards;
@@ -139,6 +141,8 @@ fn has_moves(position: Position) -> Option<bool> {
 
 #[pymodule]
 fn mcts_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    #[cfg(all(target_os = "macos", feature = "buffer"))]
+    m.add_class::<coreml::CoreML>()?;
     m.add_function(wrap_pyfunction!(evaluation::review_score, m)?)?;
     m.add_function(wrap_pyfunction!(evaluation::forcing_moves, m)?)?;
     m.add_function(wrap_pyfunction!(evaluation::horizon, m)?)?;

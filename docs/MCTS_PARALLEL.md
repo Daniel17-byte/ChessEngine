@@ -277,3 +277,21 @@ Benchmarkul compară primele opt mutări legale și capturile profitabile
 suplimentare pentru analiza schimburilor, apoi fiecare captură legală pentru
 contrajoc. Raportează mediana pe rundă. Timpii exclud inferența, simulările
 MCTS și comunicarea cu Lichess.
+
+## Inferență CoreML pe macOS
+
+Cu Python 3.11+ și extensia Rust recompilată, backendul `coreml` și partea
+CoreML din `mixed` folosesc implicit exportul existent `network.mlpackage`
+prin API-ul Apple. Rust împarte intrările în loturi de maximum 128 și
+eliberează GIL în timpul predicției. Alegerea automată a backendului rămâne
+neschimbată. În modul `mixed`, căutarea principală folosește în continuare MPS.
+
+Pentru comparație, pornește procesul cu `CHESS_RUST_COREML=0`. Această cale
+folosește `coremltools`, la fel ca în cazul unei extensii vechi sau al unei
+erori la încărcarea nativă. Generarea unui export nou necesită `coremltools`.
+
+Verifică ambele ieșiri ale modelului Miguel V2 cu exportul local existent.
+
+```sh
+CHESS_TEST_COREML=1 venv/bin/python -m pytest -q tests/test_coreml_native.py
+```
