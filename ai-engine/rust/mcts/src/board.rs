@@ -66,36 +66,38 @@ impl State {
     }
 
     fn key(&self) -> Position {
-        let b = &self.board;
-        let [p, n, bishop, r, q, k] = Piece::ALL.map(|piece| b.pieces(piece).0);
-        let mut rights = 0;
-        for (color, offset) in [(Color::White, 0), (Color::Black, 56)] {
-            let flags = b.castle_rights(color);
-            if flags.long.is_some() {
-                rights |= 1u64 << offset;
-            }
-            if flags.short.is_some() {
-                rights |= 128u64 << offset;
-            }
-        }
-        let white = b.side_to_move() == Color::White;
-        let ep = b
-            .en_passant()
-            .map(|file| file as usize + if white { 40 } else { 16 });
-        (
-            p,
-            n,
-            bishop,
-            r,
-            q,
-            k,
-            b.colors(Color::White).0,
-            b.colors(Color::Black).0,
-            white,
-            rights,
-            ep,
-        )
+        position_key(&self.board)
     }
+}
+pub(crate) fn position_key(b: &Board) -> Position {
+    let [p, n, bishop, r, q, k] = Piece::ALL.map(|piece| b.pieces(piece).0);
+    let mut rights = 0;
+    for (color, offset) in [(Color::White, 0), (Color::Black, 56)] {
+        let flags = b.castle_rights(color);
+        if flags.long.is_some() {
+            rights |= 1u64 << offset;
+        }
+        if flags.short.is_some() {
+            rights |= 128u64 << offset;
+        }
+    }
+    let white = b.side_to_move() == Color::White;
+    let ep = b
+        .en_passant()
+        .map(|file| file as usize + if white { 40 } else { 16 });
+    (
+        p,
+        n,
+        bishop,
+        r,
+        q,
+        k,
+        b.colors(Color::White).0,
+        b.colors(Color::Black).0,
+        white,
+        rights,
+        ep,
+    )
 }
 pub(crate) fn insufficient(b: &Board) -> bool {
     if [Piece::Pawn, Piece::Rook, Piece::Queen]

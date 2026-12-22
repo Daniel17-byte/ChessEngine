@@ -106,3 +106,77 @@ def test_native_ordering_and_null_guards(monkeypatch):
         search.run(4, 0., .1, pv=False)
         assert search.last_native
         assert bool(search.stats['null_probes']) == allowed
+
+
+@pytest.mark.skipif(not hasattr(rust, 'AlphaTable'), reason='Rebuild native alpha table')
+def test_native_table_isolates_reversible_paths_and_search_modes():
+    b = chess.Board()
+    calls = []
+    def evaluate(board):
+        calls.append(tuple(board.move_stack))
+        return len(calls) / 10
+
+    s = Search(b, lambda *_: [], evaluate)
+    s.native = True
+    for index, line in enumerate(('Nf3 Nf6 Nc3 Nc6', 'Nc3 Nc6 Nf3 Nf6')):
+        b.reset()
+        for san in line.split():
+            b.push_san(san)
+        expected = ((index + 1) / 10, None)
+        assert s.run(0) == expected
+        assert s.run(0) == expected
+    assert s.run(0, probe=True) == (.3, None)
+    assert s.run(0, extended=True) == (.4, None)
+    assert s._native_table.sizes() == (4, 0)
+    s.table.clear()
+    assert s._native_table.sizes() == (0, 0)
+    assert s.run(0) == (.5, None)
+
+
+@pytest.mark.skipif(not hasattr(rust, 'AlphaTable'), reason='Rebuild native alpha table')
+def test_cached_lines_skip_python_board_and_unwind_deferred_moves(monkeypatch):
+    b = chess.Board()
+    line = ['e2e4', 'e7e5', 'g1f3']
+    s = Search(b, lambda board, ply: [board.parse_uci(line[ply])], lambda _: .25)
+    s.native = True
+    assert s.run(2)[0] == .25
+    assert s._native_table.sizes() == (3, 2)
+    pushes = []
+    push = b.push
+    def track(move):
+        pushes.append(move.uci())
+        push(move)
+    monkeypatch.setattr(b, 'push', track)
+    assert s.run(2)[0] == .25
+    assert not pushes
+    def interrupted(board):
+        assert [m.uci() for m in board.move_stack] == line
+        raise TimeoutError
+    s.evaluate = interrupted
+    before = s.stats['nodes']
+    with pytest.raises(TimeoutError):
+        s.run(3)
+    assert pushes == line
+    assert s.stats['nodes'] == before + 4
+    assert not b.move_stack and b.fen() == chess.STARTING_FEN
+    s.order_cache.clear()
+    assert s._native_table.sizes()[1] == 0
+
+
+@pytest.mark.skipif(not hasattr(rust, 'AlphaTable'), reason='Rebuild native alpha table')
+def test_cached_child_avoids_python_push(monkeypatch):
+    b = chess.Board()
+    first = chess.Move.from_uci('e2e4')
+    s = Search(b, lambda *_: [first], lambda _: .4)
+    s.native = True
+    b.push(first)
+    assert s.run(0) == (.4, None)
+    b.pop()
+
+    def unexpected(*args):
+        pytest.fail('A cached child should not be replayed on the Python board')
+
+    monkeypatch.setattr(b, 'push', unexpected)
+    assert s.run(1) == (.4, first)
+    assert s.stats['hits'] == 1
+    assert b.fen() == chess.STARTING_FEN

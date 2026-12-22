@@ -149,6 +149,21 @@ Verifică și condițiile de siguranță pentru null move. Python furnizează
 candidații rețelei, evaluările și accesul la Syzygy. Setarea
 `CHESS_RUST_ALPHA=0` selectează recursia de referință.
 
+Fiecare căutare Alpha-Beta are două cache-uri Rust reutilizate între iterații.
+Tabela de transpoziții păstrează până la 32.768 de scoruri și limite.
+Cache-ul de ordonare păstrează până la 8.192 de liste de mutări. Cheia
+include poziția, contorul de semimutări, distanța de la rădăcină și mutările
+reversibile din căutare. Scorurile sondărilor și ale extensiilor au chei separate.
+Folosește câte un obiect `Search` pentru fiecare rădăcină și istoric de partidă.
+
+Tabla Python este actualizată înainte de apelurile pentru candidați, evaluare
+și Syzygy. Contoarele Rust sunt adăugate la `search.stats` la ieșirea din
+căutare, inclusiv la întrerupere. `search.table` expune diagnosticul rădăcinii
+pentru căutarea nativă. `search._native_table.sizes()` raportează numărul
+de scoruri și de liste de mutări când extensia este disponibilă.
+`search.table.clear()` și `search.order_cache.clear()` golesc separat
+cache-urile corespunzătoare între căutări.
+
 Înaintea mutării, motorul verifică matul imediat, patul, repetările și
 posibilitatea adversarului de a cere remiza. Când există o soluție Syzygy
 pentru evitarea patului, aceasta are prioritate. Setarea

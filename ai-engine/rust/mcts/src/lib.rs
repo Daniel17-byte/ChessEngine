@@ -1,4 +1,5 @@
 mod alpha;
+mod alpha_table;
 mod arena;
 mod board;
 mod control;
@@ -162,6 +163,7 @@ fn mcts_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(guards::move_guard, m)?)?;
     m.add_function(wrap_pyfunction!(guards::safe_replies, m)?)?;
     m.add_function(wrap_pyfunction!(guards::exposed_queen, m)?)?;
+    m.add_class::<alpha_table::AlphaTable>()?;
     m.add_function(wrap_pyfunction!(alpha::alpha_beta, m)?)?;
     m.add_class::<policy::Policy>()?;
     m.add_class::<policy::Packed>()?;

@@ -12,6 +12,18 @@ def native_enabled():
     return os.getenv("CHESS_RUST_ALPHA", "1") != "0" and hasattr(rust, "alpha_beta")
 
 
+class _Cache(dict):
+    """Portable entries and root diagnostics share invalidation with Rust."""
+
+    def __init__(self, invalidate):
+        super().__init__()
+        self.invalidate = invalidate
+
+    def clear(self):
+        self.invalidate()
+        super().clear()
+
+
 class Search:
     def __init__(self, board, candidates, evaluate, deadline=None, mate=10.0):
         self.board = board
@@ -30,8 +42,9 @@ class Search:
         self.tactical = os.getenv("CHESS_TACTICAL", "1") != "0"
         self.static = None
         self.table_probe = None
-        self.table = {}
-        self.order_cache = {}
+        self._native_table = rust.AlphaTable() if hasattr(rust, 'AlphaTable') else None
+        self.table = _Cache(self._native_table.clear_values) if self._native_table else {}
+        self.order_cache = _Cache(self._native_table.clear_orders) if self._native_table else {}
         self.killers = {}
         self.history = Counter()
         self.stats = Counter()
