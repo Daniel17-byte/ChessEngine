@@ -139,7 +139,7 @@ pub fn snapshot(key: Position) -> Option<(u64, std::collections::BTreeMap<u8, (u
             .collect(),
     ))
 }
-fn capture(b: &Board, m: cozy_chess::Move) -> bool {
+pub(crate) fn capture(b: &Board, m: cozy_chess::Move) -> bool {
     b.colors(!b.side_to_move()).has(m.to)
         || (b.pieces(Piece::Pawn).has(m.from) && m.from.file() != m.to.file())
 }

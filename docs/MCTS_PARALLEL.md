@@ -177,3 +177,23 @@ Ambele teste verifică acordul dintre decizii și folosesc poziții fixe.
 CHESS_INFERENCE_DEVICE=cpu ./venv/bin/python -m evaluation.benchmarks.rust_alpha \
   --model --positions 8 --depth 3 --width 3 --rounds 2
 ```
+
+### Verificarea tactică a mutării finale
+
+În șah standard, extensia Rust verifică sacrificiile de damă, răspunsurile
+forțate și furcile prin șah. Pentru a confirma un sacrificiu, fiecare apărare
+legală trebuie să permită o continuare de mat. Căutarea pe șahuri permite
+o primă mutare liniștită când au rămas cel mult zece piese. Epuizarea timpului
+nu confirmă matul. Căutarea completă de mat rămâne disponibilă separat.
+
+Pentru a compara selecția tactică veche și cea nativă, rulează din `ai-engine`
+
+```bash
+./venv/bin/python -m evaluation.benchmarks.rust_finish --positions 1000 --rounds 3
+```
+
+Testul folosește poziții de mijloc și ordonează aleatoriu mutările legale
+cu o sămânță fixă. Ambele versiuni primesc aceeași ordine. Se raportează
+mediana timpului pe rundă, numărul total de alegeri schimbate și pozițiile
+la care versiunile au decis diferit. Măsurarea exclude inferența și căutarea
+MCTS. Nu estimează Elo.

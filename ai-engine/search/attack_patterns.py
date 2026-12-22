@@ -91,6 +91,16 @@ def patterns(board, move, before, captured):
 
 def prove_attack(board, move, plies, deadline, cancel=None):
     """After the initial idea require a checkmate against every legal reply."""
+    if (kernels.standard(board) and hasattr(kernels.backend, 'prove_attack')
+            and 3 <= plies <= 31 and 0 <= board.halfmove_clock <= 150):
+        try:
+            raw = (move.from_square, move.to_square, move.promotion)
+            result = kernels.backend.prove_attack(kernels.history(board, plies), board.halfmove_clock,
+                                                  raw, plies, kernels.remaining(deadline), cancel)
+        except TimeoutError:
+            return False
+        if result is not None:
+            return result
     work = board.copy()
     work.push(move)
     if work.is_repetition(3) or work.is_fifty_moves():

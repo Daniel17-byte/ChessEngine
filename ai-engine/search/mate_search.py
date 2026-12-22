@@ -146,6 +146,16 @@ def forced_mate(board, depth=DEFAULT_DEPTH, deadline=None, *, cancel=None, stats
 
 def forcing_mate(board, plies, deadline, cancel=None):
     """Prove a longer checking sequence, allowing a quiet first move in endings."""
+    if (kernels.standard(board) and hasattr(kernels.backend, 'checking_line')
+            and 1 <= plies <= 31 and 0 <= board.halfmove_clock <= 150):
+        try:
+            result = kernels.backend.checking_line(kernels.history(board, plies), board.halfmove_clock,
+                                                   plies, kernels.remaining(deadline), cancel)
+        except TimeoutError:
+            return None
+        if result is not None:
+            line, _ = result
+            return (chess.Move(*line[0]), line[1]) if line else None
     work = board.copy()
 
     def visit(left, attacking):

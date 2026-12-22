@@ -1,4 +1,5 @@
 //! Standard chess tactics. Preserve python-chess tie order in exchange sequences.
+pub mod finish;
 use crate::{build, generate, Position};
 use cozy_chess::{Board, Color, Move, Piece, Square};
 use pyo3::{exceptions::PyTimeoutError, intern, prelude::*};

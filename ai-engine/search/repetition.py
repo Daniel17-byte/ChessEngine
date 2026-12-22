@@ -2,6 +2,7 @@
 import logging
 import time
 import chess
+from search import tactical_kernels as kernels
 from search.tactical_kernels import evaluation as native_eval, move_guard
 
 LOG = logging.getLogger(__name__)
@@ -198,20 +199,31 @@ def prevent_stalemate(board, chosen):
 def queen_guard(board, chosen, alternatives, deadline):
     """Check all exposed queens, including those left hanging by a different piece."""
     from search.tactical_kernels import balance, quiet, see
-    from search.mate_search import forced_mate, forcing_mate
+    from search.mate_search import forced_mate
     side = board.turn
     queens = board.queens & board.occupied_co[side]
     if not queens or material(board, side) < 3:
-        return chosen, False
-    work = board.copy()
-    work.push(chosen)
-    if work.is_game_over() or work.is_repetition(3) or work.is_fifty_moves():
         return chosen, False
     now = time.monotonic()
     stop = now + .025
     if deadline is not None:
         stop = max(now + .004, min(stop, deadline))
     try:
+        if (kernels.standard(board) and hasattr(kernels.backend, 'queen_choice')
+                and 0 <= board.halfmove_clock <= 150):
+            result = kernels.backend.queen_choice(
+                kernels.reversible_keys(board), board.halfmove_clock, _raw(chosen),
+                lambda: (_raw(m) for m in alternatives()), kernels.remaining(stop))
+            if result is not None:
+                raw, proven = result
+                move = chess.Move(*raw)
+                if move != chosen:
+                    LOG.info("Queen safety: %s -> %s", chosen, move)
+                return move, proven
+        work = board.copy()
+        work.push(chosen)
+        if work.is_game_over() or work.is_repetition(3) or work.is_fifty_moves():
+            return chosen, False
         exposed = native_eval(work, 'exposed_queen', deadline=stop)
         if exposed is None:
             replies = work.generate_legal_captures(to_mask=work.queens & work.occupied_co[side])
@@ -221,14 +233,8 @@ def queen_guard(board, chosen, alternatives, deadline):
         initial = balance(board)
         # A sacrifice is sound if every reply allows a proven mating continuation.
         proof_stop = min(stop, time.monotonic() + .010)
-        for reply in list(work.legal_moves):
-            work.push(reply)
-            proven = (not work.is_game_over() and not work.is_repetition(3)
-                      and not work.is_fifty_moves() and forcing_mate(work, 5, proof_stop))
-            work.pop()
-            if not proven:
-                break
-        else:
+        from search.attack_patterns import prove_attack
+        if prove_attack(board, chosen, 7, proof_stop):
             return chosen, True
         settled = -quiet(work, depth=4, deadline=stop)
         # Promotion can mask the loss of an existing queen. Look for an
@@ -335,11 +341,23 @@ def _tactical_choice(board, chosen, alternatives, deadline=None, *, rejected=())
     from search.mate_search import forced_mate
 
     chosen = protected_move(board, chosen, alternatives, deadline, rejected=rejected)
-    work = board.copy()
     start = time.monotonic()
     stop = min(deadline, start + .035) if deadline is not None else start + .035
     if start >= stop:
         return chosen
+    if (kernels.standard(board) and hasattr(kernels.backend, 'tactical_choice')
+            and 0 <= board.halfmove_clock <= 150):
+        def candidates():
+            return ((_raw(m), m in rejected) for m in alternatives())
+        try:
+            result = kernels.backend.tactical_choice(
+                kernels.history(board, 5), board.halfmove_clock, _raw(chosen),
+                candidates, kernels.remaining(stop))
+        except TimeoutError:
+            return chosen
+        if result is not None:
+            return chess.Move(*result)
+    work = board.copy()
     initial = balance(work)
 
     def evaluate(candidate):
