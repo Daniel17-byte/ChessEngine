@@ -1,4 +1,5 @@
 //! Standard chess tactics. Preserve python-chess tie order in exchange sequences.
+pub mod conflict;
 pub mod defense;
 pub mod finish;
 use crate::{build, generate, Position};

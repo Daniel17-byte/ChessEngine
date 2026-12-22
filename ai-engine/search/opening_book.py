@@ -51,6 +51,11 @@ def load_lines():
 MOVES = load_lines()
 
 
+def auto_sicilian(board, name):
+    return (name == 'auto' and board.turn == chess.BLACK and len(board.move_stack) >= 3
+            and board.move_stack[:2] == MOVES['sicilian'][:2])
+
+
 def book_move(board, config, model=None, opponent=None):
     name, count = config
     ply = len(board.move_stack)
@@ -65,19 +70,28 @@ def book_move(board, config, model=None, opponent=None):
     if name in lines:
         return lines[name]
     book = reader()
-    if book is None:
+    sicilian = auto_sicilian(board, name)
+    # Respect the repertoire when Polyglot is absent or missing the open Sicilian.
+    main = sicilian and ply == 3 and board.peek() == MOVES['sicilian'][2]
+    if book is None and not main:
         return random.choice(list(lines.values())) if lines else None
-    entries = [e for e in book.find_all(board) if e.weight > 0]
+    entries = [e for e in book.find_all(board) if e.weight > 0] if book else []
+    if main and not entries:
+        return random.choices([board.parse_san(m) for m in ('d6', 'Nc6', 'e6')],
+                              weights=(4, 3, 3), k=1)[0]
     if not entries:
         return None
     # Ignore near-zero entries included by the book author as rare sidelines.
     minimum = max(e.weight for e in entries) * .05
     entries = [e for e in entries if e.weight >= minimum]
-    weights = [e.weight for e in entries]
+    # Flatten the frequency distribution only among credible Sicilian replies.
+    power = .65 if sicilian and ply <= 11 else 1.
+    weights = [e.weight ** power for e in entries]
     if name == 'auto' and model:
         from search.opening_stats import multiplier
         prefix = ''.join(m.uci() + ' ' for m in board.move_stack)
-        weights = [e.weight * multiplier(model, opponent, prefix + e.move.uci()) for e in entries]
+        weights = [w * multiplier(model, opponent, prefix + e.move.uci())
+                   for w, e in zip(weights, entries)]
     return random.choices([e.move for e in entries], weights=weights, k=1)[0]
 
 
@@ -95,14 +109,16 @@ def validate_book(bot, board, config, move, deadline=None):
     entries = list(source.find_all(board)) if source is not None else []
     # Keep variety in the first few plies. Require a second opinion where
     # multiple credible book moves disagree with the policy.
-    if board.ply() >= 6 and len(entries) > 1:
+    sicilian = auto_sicilian(board, config[0])
+    if board.ply() >= 6 and (len(entries) > 1 or sicilian):
         policy = bot._predict_policy(board, {})
         _, top = bot._top_legal_model_moves(board, policy, 1)
-        if top and top[0] != move and any(e.move == top[0] for e in entries):
+        if top and top[0] != move and (sicilian or any(e.move == top[0] for e in entries)):
             checked = bot.get_best_move_from_model(board, top_n=3, depth=3,
                 shortlist=[move, top[0]], deadline=stop)
             if bot.last_mate:
                 return checked
             if checked == top[0] and bot.last_depth >= 2:
+                logging.info("Book review %s -> %s depth=%d", move, checked, bot.last_depth)
                 move = checked
     return tactical_choice(board, move, lambda: list(board.legal_moves), stop)

@@ -104,7 +104,10 @@ def choose_move(bot, board, strategy='mcts', simulations=4000, *, deadline=None,
     bot.last_book_move = book_move(board, config, getattr(bot, "model_id", None),
                                    getattr(bot, "book_opponent", None)) if isinstance(config, tuple) else None
     if bot.last_book_move is not None:
-        bot.last_book_move = validate_book(bot, board, config, bot.last_book_move, deadline)
+        proposed = bot.last_book_move
+        bot.last_book_move = validate_book(bot, board, config, proposed, deadline)
+        if proposed != bot.last_book_move:
+            LOG.info("Book override ply=%s %s -> %s", board.ply()+1, proposed, bot.last_book_move)
         bot.mcts.reset_tree()
         return bot.last_book_move
     if strategy == 'hybrid':
@@ -379,8 +382,10 @@ class Ponder:
                     self.results[reply] = (board, result)
                     if index == 0 or self.result is None:
                         self.board, self.result = board, result
-                LOG.info("Ponder line=%d expected=%s response=%s complete=%s",
-                         index + 1, reply, move, complete)
+                stats = getattr(bot.mcts, 'last_review', {}) if not bot.last_book_move else {}
+                LOG.info("Ponder line=%d expected=%s response=%s complete=%s overrides=%s",
+                         index + 1, reply, move, complete,
+                         stats.get('overrides', []) if isinstance(stats, dict) else [])
 
             workers = getattr(self.live.mcts, 'ponder_workers', 1)
             if self.runner.strategy == 'mcts' and isinstance(workers, int) and workers > 1 and len(options) > 1:
@@ -641,7 +646,12 @@ class Runner:
                                     if isinstance(sizes, dict) and sizes and bot.mcts.last_simulations:
                                         mode += f' batches={sum(sizes.values())} avg_visits={bot.mcts.last_simulations / sum(sizes.values()):.1f} max_visits={max(sizes)}'
                                     if isinstance(bot.mcts.last_review, dict) and bot.mcts.last_review:
-                                        mode += f' review={bot.mcts.last_review}'
+                                        stats = bot.mcts.last_review
+                                        if stats.get('overrides'):
+                                            LOG.info("%s ply=%d overrides=%s decision=%s", game_id,
+                                                     board.ply()+1, stats['overrides'],
+                                                     stats.get('conflict', stats.get('reason')))
+                                        mode += f' review={stats}'
                                 elif bot.last_mate:
                                     mode = f'{self.strategy} mate in {bot.last_mate[1]}'
                                 else:

@@ -218,6 +218,12 @@ impl<'py> Search<'py> {
         let e = &self.engine;
         let py = e.py();
         let ranked = PyList::new(py, order(r))?;
+        let leader = best.clone();
+        let policy = r
+            .iter()
+            .reduce(|a, b| if b.p > a.p { b } else { a })
+            .map(|row| row.mv.clone())
+            .unwrap_or_else(|| leader.clone());
         let alternatives = ranked.getattr("__iter__")?;
         if let Some(mut end) = stop.filter(|s| *s != 0. && count >= 32) {
             if self.now()? < end {
@@ -259,9 +265,16 @@ impl<'py> Search<'py> {
                         }
                     }
                 }
+                if !candidates.contains(&policy)? {
+                    candidates.call_method1("append", (&policy,))?;
+                }
                 report(py, r, &candidates, &stats)?;
                 if locked {
                     end = end.min(self.now()? + (end - search_end.unwrap_or(end)));
+                }
+                if !leader.eq(&policy)? {
+                    // Reserve the last slice for an independent forcing-line comparison.
+                    end -= ((end - self.now()?).max(0.) * 0.1).min(0.055);
                 }
                 best = e.call_method1("review_candidates", (&self.board, candidates, end))?;
             }
@@ -288,12 +301,14 @@ impl<'py> Search<'py> {
                     ),
                 )?;
             }
+            let finish = best.clone();
             let kw = PyDict::new(py);
             kw.set_item("rejected", rejected(py, r)?)?;
             best = self
                 .api
                 .getattr("tactical_choice")?
                 .call((&self.board, best, &alternatives, self.deadline), Some(&kw))?;
+            let tactical = best.clone();
             if self.deadline.is_some()
                 && self
                     .api
@@ -312,6 +327,21 @@ impl<'py> Search<'py> {
                     ),
                 )?;
             }
+            best = self.api.call_method1(
+                "resolve_conflict",
+                (
+                    e,
+                    &self.board,
+                    root,
+                    &leader,
+                    &policy,
+                    &reviewed,
+                    &finish,
+                    &tactical,
+                    &best,
+                    self.deadline,
+                ),
+            )?;
         }
         let exploration = e.getattr("last_exploration")?;
         if exploration.is_truthy()? {

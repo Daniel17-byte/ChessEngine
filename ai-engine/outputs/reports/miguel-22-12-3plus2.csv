@@ -1,0 +1,72 @@
+Partida,UTC,Miguel Elo,Culoare,Adversar,Elo adversar,Rezultat Miguel,Delta rating,Deschidere,Ultimul ceas Miguel (s),Mutare,Jucat,Alternativa SF17.1 d16,Scor alternativa,Scor jucat,Ceas dupa mutare (s),FEN
+https://lichess.org/6XieKXQJ,16:47,2081,White,Chess3Bot,2161,L,-5,Ruy Lopez,40.0,36,Nc5,Rd6,+309,+207,69.0,6r1/8/R1n1Pk1p/4npp1/Npp5/6PP/PP6/3R2K1 w - - 1 36
+https://lichess.org/6XieKXQJ,16:47,2081,White,Chess3Bot,2161,L,-5,Ruy Lopez,40.0,39,Rd7+,bxc3,+163,-484,67.0,6r1/4k3/R3P2p/4npp1/1p6/2p3PP/PP6/3R2K1 w - - 0 39
+https://lichess.org/6XieKXQJ,16:47,2081,White,Chess3Bot,2161,L,-5,Ruy Lopez,40.0,72,Kf2,Kg3,-505,-605,37.0,7R/8/4k3/4n2P/8/5p2/6K1/1r6 w - - 0 72
+https://lichess.org/WrS4mDJr,16:37,2086,White,debzero,2144,L,-5,Scotch Game,84.0,20,Bb1,Bd3,-68,-203,103.0,2k2r2/p1ppr1pp/bnp3B1/8/1bP5/1P3N2/PB3PPP/3R1K1R w - - 1 20
+https://lichess.org/WrS4mDJr,16:37,2086,White,debzero,2144,L,-5,Scotch Game,84.0,43,Rh8,Re4,-188,-331,41.0,4R3/2p3Bp/6pP/p1p2r2/kb4n1/5NP1/5PK1/8 w - - 0 43
+https://lichess.org/WrS4mDJr,16:37,2086,White,debzero,2144,L,-5,Scotch Game,84.0,56,Kc2,Ke3,-222,-483,35.0,7b/1R5P/2n3p1/3r4/p5P1/k2K4/3N1P2/8 w - - 3 56
+https://lichess.org/WrS4mDJr,16:37,2086,White,debzero,2144,L,-5,Scotch Game,84.0,82,Nh8,Kb3,-383,-795,50.0,8/5N2/5bp1/3k4/5n2/K7/8/8 w - - 12 82
+https://lichess.org/3FhhfPnb,16:24,2084,Black,rudim-bot,2492,L,-1,Sicilian Defense,112.0,20,Bxf7,Bxc3,-228,-439,132.0,r2rbkn1/pp3Bp1/4p3/q3P1P1/1b6/2N1Q3/PPP3P1/1K3R1R b - - 0 20
+https://lichess.org/3FhhfPnb,16:24,2084,Black,rudim-bot,2492,L,-1,Sicilian Defense,112.0,23,Ne7,Nh6,-358,-514,123.0,r2rk1n1/pp3Rp1/4p1P1/q3P3/8/2P1Q3/P1P3P1/1K5R b - - 0 23
+https://lichess.org/3FhhfPnb,16:24,2084,Black,rudim-bot,2492,L,-1,Sicilian Defense,112.0,25,Nxg6,Kd7,-601,#-7,117.0,r2rk3/pp2nRp1/4p1P1/1q2P3/8/2P2Q2/P1P3P1/K6R b - - 4 25
+https://lichess.org/3FhhfPnb,16:24,2084,Black,rudim-bot,2492,L,-1,Sicilian Defense,112.0,26,Rd1+,Ne7,-954,#-5,114.0,r2rk3/pp4R1/4p1n1/1q2P3/8/2P2Q2/P1P3P1/K6R b - - 0 26
+https://lichess.org/LotBgyab,16:22,2084,Black,morabandbot,2269,D,3,King's Indian Attack,299.0,,,,,,,
+https://lichess.org/iY8tN32z,16:14,2085,Black,nebubot,2419,L,-1,Queen's Gambit Declined,45.0,15,Bxh2,Bc5,-116,-329,129.0,2r4r/pp2kppp/3bb3/8/2BR4/2N2P2/PP3PPP/2K1R3 b - - 6 15
+https://lichess.org/AmwhZNoB,16:01,2083,Black,INFARCHESS_BOT,2207,D,2,Sicilian Defense,34.0,,,,,,,
+https://lichess.org/ppgmxxAq,15:50,2088,Black,DarkDayOnip,2125,L,-5,Sicilian Defense,34.0,37,Bg5,Ng6,-159,-378,35.0,8/3bb3/pq1pp2k/4n2p/4Pr2/2R2P1P/1PPQ2R1/5B1K b - - 1 37
+https://lichess.org/va0ziq4l,15:40,2089,Black,AilenBOT,2035,D,-1,Nimzo-Larsen Attack,131.0,36,Qe6,Kf6,+232,+27,50.0,8/p4kp1/2pB2p1/2P1pq2/2Q1pp1P/1P3n2/PK3P2/8 b - - 5 36
+https://lichess.org/va0ziq4l,15:40,2089,Black,AilenBOT,2035,D,-1,Nimzo-Larsen Attack,131.0,42,f3,g5,-9,-336,41.0,8/6p1/2P1k1p1/p2pB3/P4p1n/1P6/1K3P2/8 b - - 0 42
+https://lichess.org/X0xcoRSj,15:26,2084,White,kybot,2009,W,5,Ruy Lopez,51.0,21,Qh5,Ra1,+296,+165,129.0,1k1rr3/2pb1pp1/p1p2qnp/p7/4PP2/2NN4/1PP1Q1PP/4RR1K w - - 0 21
+https://lichess.org/wQa7VBqW,15:09,2085,White,guitarfish-engine,2602,L,-1,Sicilian Defense,43.0,126,Bg6,Bf7+,-63,-435,34.0,8/3b4/8/1p1k2pB/4p3/P1K3P1/8/8 w - - 4 126
+https://lichess.org/wQa7VBqW,15:09,2085,White,guitarfish-engine,2602,L,-1,Sicilian Defense,43.0,140,Bf7,Be2,-682,-792,34.0,8/8/8/P6B/4pk2/3b2p1/3K4/8 w - - 0 140
+https://lichess.org/kiLEeqdh,15:00,2086,Black,grail-bot,2745,L,0,Sicilian Defense,45.0,30,f6,g6,-85,-202,69.0,6kr/1b3pp1/p1n1p3/1pRpP1pP/3P2P1/P2B1P2/1B6/6K1 b - - 0 30
+https://lichess.org/y67xoTaC,14:58,2086,Black,RictusChess,2644,L,-1,Zukertort Opening,47.0,25,Qg2,Bxc8,-479,-714,63.0,2B3k1/Q4p1p/8/5bp1/p5n1/1PN3Pq/P2PPP1P/4K2R b K - 0 25
+https://lichess.org/y67xoTaC,14:58,2086,Black,RictusChess,2644,L,-1,Zukertort Opening,47.0,31,h5,g4,-1150,-1612,46.0,8/4Q2p/5pk1/3B1bp1/P7/2N3Pq/P2PPP1n/4K2R b K - 3 31
+https://lichess.org/UfTSGPD3,14:47,2086,Black,Trident-bot,2602,L,0,Sicilian Defense,41.0,54,Kh8,Kh6,-936,#-1,41.0,8/5Qk1/1K6/3B4/1P6/8/7p/8 b - - 0 54
+https://lichess.org/EaKiE1Gn,14:34,2079,Black,Bongaclang,2494,L,-1,Sicilian Defense,35.0,26,Rf3+,Nf3+,-157,-334,66.0,1k6/ppq2p1p/5p1b/2pP4/8/6rP/PPPn1QBK/R3R3 b - - 1 26
+https://lichess.org/EaKiE1Gn,14:34,2079,Black,Bongaclang,2494,L,-1,Sicilian Defense,35.0,46,Nb5,Ke6,-583,-744,35.0,8/R6B/8/4kp2/2p4P/2n2K2/2P5/8 b - - 0 46
+https://lichess.org/Y5mDq26u,14:33,2081,White,frostwolf-r,2142,W,7,Sicilian Defense,73.0,66,Re6,Ne6,+578,+438,35.0,8/8/2K3r1/k7/3N4/2P5/4R1P1/8 w - - 2 66
+https://lichess.org/Y5mDq26u,14:33,2081,White,frostwolf-r,2142,W,7,Sicilian Defense,73.0,76,c7,Kc5,+477,+228,44.0,8/8/1rPR4/8/2K5/8/5k2/8 w - - 4 76
+https://lichess.org/S9PJeAmt,14:26,2075,Black,fpga-chess,2379,L,-2,Sicilian Defense,35.0,11,h5,e5,+20,-110,145.0,r1bqkb1r/1p3pp1/p2ppn1p/8/3NP1n1/2N3Q1/PPPB1P1P/2KR1B1R b kq - 1 11
+https://lichess.org/S9PJeAmt,14:26,2075,Black,fpga-chess,2379,L,-2,Sicilian Defense,35.0,15,Bd7,Nh5,-200,-318,98.0,r1bqkb1r/1p3pp1/p2ppnn1/8/2BNPP1p/2N4P/PPPB2Q1/2KR3R b kq - 2 15
+https://lichess.org/8RzClICe,14:23,2075,Black,StoneChessGo,2146,D,1,Indian Defense,34.0,157,Ke3,Re3,+332,+111,34.0,8/2R1p3/1p6/2bP4/2P1Bp2/r4P2/2K1k3/8 b - - 19 157
+https://lichess.org/8RzClICe,14:23,2075,Black,StoneChessGo,2146,D,1,Indian Defense,34.0,170,Bc5,Ra1,+201,+97,34.0,2R5/r7/1p6/3Bp3/2Pb1p2/1K3P2/4k3/8 b - - 3 170
+https://lichess.org/xooe4v7M,14:21,2075,White,EvilSmooch,2074,W,6,Ruy Lopez,34.0,,,,,,,
+https://lichess.org/pvkSyPYo,14:08,2076,White,latrunculi-bot,2567,L,-1,Caro-Kann Defense,52.0,24,Bf4,Kd1,-236,-425,96.0,2rq2k1/p4pp1/R7/1Nbprb2/7P/1Q6/1P1BB1P1/4K2R w K - 0 24
+https://lichess.org/pvkSyPYo,14:08,2076,White,latrunculi-bot,2567,L,-1,Caro-Kann Defense,52.0,51,Kh4,Kg2,-742,#-1,52.0,7k/5p2/6p1/8/8/4q1KP/8/8 w - - 4 51
+https://lichess.org/EXGj55A7,13:57,2068,Black,laura-bot,2246,W,8,Sicilian Defense,63.0,30,Qc6,Qe1+,+527,+334,51.0,6k1/p3pp1p/3p2p1/8/6P1/2qQK2P/2r2P2/5B1R b - - 6 30
+https://lichess.org/EXGj55A7,13:57,2068,Black,laura-bot,2246,W,8,Sicilian Defense,63.0,68,h3,e1=Q,+711,+554,36.0,8/6R1/8/8/3K1p1p/5k2/4p3/8 b - - 0 68
+https://lichess.org/U20T0pt7,13:50,2071,Black,JongsungKim,2194,L,-3,Sicilian Defense,54.0,25,f4,Ng4,+221,+121,94.0,1r3rk1/3b3p/p2p1bpP/3Pnp2/pq1B4/2N3R1/1PP3P1/1KQR1B2 b - - 9 25
+https://lichess.org/U20T0pt7,13:50,2071,Black,JongsungKim,2194,L,-3,Sicilian Defense,54.0,35,Rf1,Bxc2+,+76,-556,66.0,1r3rkB/7p/1q1p2pP/p2P4/8/3b2R1/NpP3P1/1K1RQ3 b - - 0 35
+https://lichess.org/U20T0pt7,13:50,2071,Black,JongsungKim,2194,L,-3,Sicilian Defense,54.0,39,Kg8,Qe3,-771,#-7,55.0,5r1k/3Q1r1p/1q1p2pP/p2P4/8/5R2/NpP3P1/1K1R4 b - - 4 39
+https://lichess.org/I1eHi6xM,13:40,2067,Black,Lynx_BOT,2495,L,-1,Queen's Pawn Game,36.0,42,Rxe3,f4,-268,-410,36.0,4r1rk/p6p/7b/2PP1p2/q6P/1R2P1P1/2Q5/2R2NK1 b - - 1 42
+https://lichess.org/6jzA533R,13:38,2067,Black,sxphia,2468,D,5,Queen's Gambit Declined,59.0,,,,,,,
+https://lichess.org/ZyT1wLiC,13:28,2070,White,NegaBot,2328,L,-3,Ruy Lopez,39.0,47,Rxf6,Kf2,-222,-478,37.0,8/2k5/R4p2/5P2/pr5p/3PKP2/8/8 w - - 2 47
+https://lichess.org/zmrY1wS0,13:20,2072,Black,chmod-bot,2299,L,-2,Sicilian Defense,41.0,32,Rf7,f4+,-140,-262,77.0,5rk1/1p6/pR5R/Pb1p1pp1/1N6/6KP/1P3PP1/2r5 b - - 0 32
+https://lichess.org/zmrY1wS0,13:20,2072,Black,chmod-bot,2299,L,-2,Sicilian Defense,41.0,35,Rc6,f4+,-332,-639,68.0,6k1/1p4r1/p2R3R/PbrN1pp1/8/6KP/1P3PP1/8 b - - 2 35
+https://lichess.org/YPD0nk41,13:09,2072,Black,CassidyChess-Bot,2062,D,0,Sicilian Defense,133.0,31,Ba8,Nf3+,+537,+31,66.0,1r4k1/1b1n1pp1/3bp3/1B1pn1PP/N3PQ2/4B3/2q5/3R1RK1 b - - 3 31
+https://lichess.org/QxAlzwhA,12:57,2069,White,aposeij,2131,W,7,Petrov's Defense,68.0,65,Rxc6,Bg5,+307,+17,34.0,8/3k4/RRn5/4r3/p5pP/6P1/2rB1PK1/8 w - - 39 65
+https://lichess.org/QxAlzwhA,12:57,2069,White,aposeij,2131,W,7,Petrov's Defense,68.0,71,Be3,Kh3,+137,+10,34.0,8/8/2k5/5rBP/6R1/6P1/4rPK1/8 w - - 1 71
+https://lichess.org/QxAlzwhA,12:57,2069,White,aposeij,2131,W,7,Petrov's Defense,68.0,84,Kg4,f5,+478,+264,39.0,8/r7/6P1/8/5P2/5K2/k7/8 w - - 0 84
+https://lichess.org/QxAlzwhA,12:57,2069,White,aposeij,2131,W,7,Petrov's Defense,68.0,96,f8=Q,Kg7,+617,+470,58.0,6K1/5P2/8/8/8/8/2k5/8 w - - 1 96
+https://lichess.org/ZP9TnKgi,12:56,2069,Black,AggressiveStockfish,2478,L,-1,Sicilian Defense,42.0,15,Nc5,axb5,-7,-214,107.0,rr4k1/2qnbpp1/p2pbn1p/1P2p3/4PP2/2N1B1PP/1PPN2B1/R2Q1RK1 b - - 0 15
+https://lichess.org/ZP9TnKgi,12:56,2069,Black,AggressiveStockfish,2478,L,-1,Sicilian Defense,42.0,35,Nfe2+,Nxh3+,-1017,#-13,43.0,4Q3/5Bpk/7p/5p2/4pn2/2P3nP/8/6K1 b - - 3 35
+https://lichess.org/MfPI2JGL,12:52,2066,Black,CLaude_Bot,2257,L,-3,Sicilian Defense,81.0,18,Rg4,Ng6,0,-119,193.0,N1b2b1r/3qnQ1p/2kp4/3Npp2/2P1r3/8/PP3PPP/R4RK1 b - - 2 18
+https://lichess.org/MfPI2JGL,12:52,2066,Black,CLaude_Bot,2257,L,-3,Sicilian Defense,81.0,19,Ng6,Rhg8,-37,-204,177.0,N1b2b1r/3qnQ1p/2kp4/3Npp2/2P3r1/8/PP3PPP/R1R3K1 b - - 4 19
+https://lichess.org/MfPI2JGL,12:52,2066,Black,CLaude_Bot,2257,L,-3,Sicilian Defense,81.0,21,Ka7,Kb8,-206,-461,150.0,N1b2b1r/1k1q3p/3p2n1/3Qpp2/1NP3r1/8/PP3PPP/R1R3K1 b - - 8 21
+https://lichess.org/MfPI2JGL,12:52,2066,Black,CLaude_Bot,2257,L,-3,Sicilian Defense,81.0,25,Bb7+,Qb7+,-585,-729,122.0,Nkb2b1r/3qn2p/3p4/Q3pp2/1NP5/1R6/PP3PKP/R7 b - - 0 25
+https://lichess.org/MfPI2JGL,12:52,2066,Black,CLaude_Bot,2257,L,-3,Sicilian Defense,81.0,26,Nc8,Qc8,-791,#-11,119.0,Nk3b1r/1b1qn2p/3p4/Q3pp2/1NP5/1R6/PP3P1P/R4K2 b - - 2 26
+https://lichess.org/tkPpYcLA,12:49,2066,White,SharpRustic,2447,L,-1,Sicilian Defense,49.0,36,Rbd1,Rgd1,-638,-837,73.0,8/5p1p/3p1k2/3Qp3/1q6/4KP2/1pr4P/1R4R1 w - - 0 36
+https://lichess.org/tkPpYcLA,12:49,2066,White,SharpRustic,2447,L,-1,Sicilian Defense,49.0,41,Rg2,Rg4,-778,-879,58.0,8/5p1p/3p1k2/8/3K4/5P2/1p5P/2r3R1 w - - 1 41
+https://lichess.org/gFjun53m,12:48,2066,White,KirinChessBot,2361,D,4,French Defense,57.0,,,,,,,
+https://lichess.org/4SQkxOt7,12:35,2067,White,TutorialBotelmejor,2631,L,-1,Ruy Lopez,77.0,,,,,,,
+https://lichess.org/F25Q8QWl,12:29,2067,White,StockfishRouletteBot,2666,L,0,French Defense,105.0,18,O-O,Nf3,+66,-39,171.0,r1b2rk1/p2n2pp/4pp2/q2pP3/1ppP1P2/8/P1QNB1PP/R2NK2R w KQ - 0 18
+https://lichess.org/F25Q8QWl,12:29,2067,White,StockfishRouletteBot,2666,L,0,French Defense,105.0,21,Nxe5,Qd2,-68,-276,168.0,r1b2rk1/p5pp/1q2p3/3pn3/1ppP4/5N2/P1Q1B1PP/R2N1RK1 w - - 0 21
+https://lichess.org/F25Q8QWl,12:29,2067,White,StockfishRouletteBot,2666,L,0,French Defense,105.0,22,Kh1,Nf2,-252,-385,162.0,r1b2rk1/p5pp/4p3/3pN3/1ppq4/8/P1Q1B1PP/R2N1RK1 w - - 0 22
+https://lichess.org/F25Q8QWl,12:29,2067,White,StockfishRouletteBot,2666,L,0,French Defense,105.0,25,Nf2,Qd2,-449,-692,162.0,r5k1/p2b2pp/4p3/3p4/1pp5/5N2/P1Q3PP/q2N1B1K w - - 2 25
+https://lichess.org/Bzz7AGnS,12:20,2068,Black,PawnOpenings,2517,L,-1,Sicilian Defense,37.0,47,gxf5,Ne5,-357,-470,38.0,8/5R2/2nkp1p1/p4PP1/1p4P1/8/1K1N4/3b4 b - - 1 47
+https://lichess.org/qWWRQBX3,12:10,2074,Black,MudskipperBot,2484,L,-1,Sicilian Defense,36.0,40,Bxe7,Bh6,-530,-652,40.0,2r1kb2/4P3/8/B4p1p/P7/1P3KPP/2P1R3/8 b - - 0 40
+https://lichess.org/d7Gr8dk4,12:08,2074,White,TroutBot,2133,L,-5,Ruy Lopez,39.0,55,Ne4+,Kd6,+299,+53,34.0,8/8/2p2kp1/1bK1R1Np/p1p2P1P/r1P3P1/8/8 w - - 0 55
+https://lichess.org/d7Gr8dk4,12:08,2074,White,TroutBot,2133,L,-5,Ruy Lopez,39.0,69,Ra5,Re7,-13,-299,34.0,1k6/R7/2p5/1b5P/p1p3K1/2P3N1/5r2/8 w - - 5 69
+https://lichess.org/d7Gr8dk4,12:08,2074,White,TroutBot,2133,L,-5,Ruy Lopez,39.0,72,Nf6,Nd6+,-292,-407,34.0,6r1/1k6/2p5/Rb3K1P/p1p1N3/2P5/8/8 w - - 11 72
+https://lichess.org/d7Gr8dk4,12:08,2074,White,TroutBot,2133,L,-5,Ruy Lopez,39.0,87,Nc8,Nd7,-927,-1059,34.0,8/8/1NpK4/8/3k4/2p2r2/2b5/8 w - - 0 87

@@ -122,7 +122,13 @@ impl Search {
                     return Ok(Some(settled));
                 }
             }
-            Ok(Some(-s.quiet(&work, 4, -30000, 30000)?))
+            let quick = -s.quiet(&work, 4, -30000, 30000)?;
+            // A checking sacrifice may win material only after the recapture.
+            // If time expires, tactical_choice keeps the original move.
+            if quick <= initial - 300 && !work.checkers().is_empty() {
+                return Ok(Some(-s.forcing(&work, 8, 2, true, -30000, 30000)?));
+            }
+            Ok(Some(quick))
         })
     }
 }

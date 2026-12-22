@@ -503,7 +503,9 @@ def review(engine, board, moves, deadline, stats):
         result = ranked[:width]
         for move in ranked[width:]:
             if (move in pushes or move.promotion or b.gives_check(move)
-                    or (ply == 1 and (knight_fork(b, move) or battery(b, move)))
+                    or (ply == 1 and (knight_fork(b, move) or battery(b, move)
+                                      or (b.piece_type_at(move.from_square) == chess.PAWN
+                                          and chess.square_rank(move.to_square) == (6 if b.turn else 1))))
                     or (b.is_capture(move) and see(b, move, deadline) >= 100)):
                 result.append(move)
             elif ply == 1 and danger >= 3:

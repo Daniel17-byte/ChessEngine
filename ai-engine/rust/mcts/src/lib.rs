@@ -186,6 +186,8 @@ fn mcts_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tactics::mate_iteration, m)?)?;
     m.add_function(wrap_pyfunction!(tactics::finish::checking_line, m)?)?;
     m.add_function(wrap_pyfunction!(tactics::finish::prove_attack, m)?)?;
+    m.add_function(wrap_pyfunction!(tactics::conflict::conflict_vote, m)?)?;
+    m.add_function(wrap_pyfunction!(tactics::conflict::conflict_scores, m)?)?;
     m.add_function(wrap_pyfunction!(tactics::finish::tactical_choice, m)?)?;
     m.add_function(wrap_pyfunction!(tactics::finish::queen_choice, m)?)?;
     m.add_function(wrap_pyfunction!(tactics::motifs, m)?)?;

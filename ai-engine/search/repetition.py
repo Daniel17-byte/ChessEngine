@@ -368,7 +368,7 @@ def _tactical_choice(board, chosen, alternatives, deadline=None, *, rejected=())
             return ((_raw(m), m in rejected) for m in alternatives())
         try:
             result = kernels.backend.tactical_choice(
-                kernels.history(board, 5), board.halfmove_clock, _raw(chosen),
+                kernels.history(board, 10), board.halfmove_clock, _raw(chosen),
                 candidates, kernels.remaining(stop))
         except TimeoutError:
             return chosen

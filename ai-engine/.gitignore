@@ -36,3 +36,5 @@ __pycache__/
 
 /rust/mcts/target/
 /fastgame/mcts_rust.so.new
+
+/outputs/analysis/mcts_conflicts*.json

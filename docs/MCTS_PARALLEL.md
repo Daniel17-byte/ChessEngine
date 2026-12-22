@@ -380,3 +380,38 @@ indică numărul de porțiuni trimise în avans în ultima căutare.
   suprapunerea la 128 folosește un lot fix `--mcts-batch-size 256` fără
   `--dynamic-batches` sau `--double-buffer`. Dimensiunea lotului MCTS poate
   schimba selecția mutărilor. Compară modurile la aceeași dimensiune.
+
+## Verificarea deciziilor tactice
+
+În căutarea competitivă, motorul păstrează în analiză mutarea cu cea mai
+mare probabilitate la rădăcină. Când propunerea finală diferă de liderul
+după vizite sau de prima alegere a rețelei, verificarea Rust compară
+continuările la 4, 6 și 8 semimutări după candidat. Prima replică include
+toate mutările legale. Urmează capturi, șahuri, răspunsuri la șah și
+amenințări de promovare. Se folosește doar ultima iterație completă.
+Verificarea respectă termenul căutării, cu cel mult 120 ms pentru comparație.
+Deciziile de mat, conversie și protecție au prioritate.
+
+În jurnal, `overrides` arată etapele care au schimbat mutarea în format UCI.
+`leader` și `policy_top` identifică votul MCTS și priorul maxim.
+`forcing_cp` este bilanțul material al variantelor după verificare, din
+perspectiva jucătorului la mutare. Nu reprezintă o evaluare Stockfish.
+
+Pentru regresie, din `ai-engine` cu Stockfish instalat local, rulează
+
+```sh
+./venv/bin/python -m evaluation.benchmarks.mcts_conflicts --backend mixed
+```
+
+Setul fix conține șapte poziții cu istoric complet. `--recent 20` adaugă
+până la 20 de greșeli distincte din analizele locale ale partidelor încheiate.
+Implicit se folosesc 5 secunde pe poziție, maximum 12.000 de simulări și
+adâncimea 6 pentru căutarea matului. Fără `--backend mixed` se folosește
+Torch. Nu se folosește cartea de deschideri sau analiza pe timpul adversarului.
+
+Stockfish la adâncimea 18 compară strict mutarea din partidă, alternativa
+arhivată și decizia curentă. Pierderea este diferența față de cea mai bună
+dintre acestea, în centipioni. Scorurile de mat sunt codificate cu 10.000.
+Rezultatele ajung în `outputs/analysis/mcts_conflicts.json`. La repetare,
+fișierul precedent se păstrează cu sufixul `.previous.json`. Pentru aceleași
+setări, `improvement_cp` pozitiv înseamnă o pierdere mai mică.

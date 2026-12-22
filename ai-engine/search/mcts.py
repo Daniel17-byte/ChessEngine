@@ -21,6 +21,7 @@ from search.mate_search import forced_mate, mate_plan, forcing_mate
 from search.policy_recovery import PolicyExtension, emergency_move
 from search.opponent import ReplyCoverage, worst_replies
 from search.root_exploration import RootExploration
+from search.mcts_conflict import resolve_conflict
 from search.mcts_defense import pressure, review, tactical_pool
 from search.repetition import guard_checking_line, tactical_choice, verify_finish
 from search.endgames import root_solution, table_value, native_tables
@@ -1006,6 +1007,9 @@ class MCTS:
                 return None
 
         if self.draw_on_threefold and not add_noise:
+            vote = best
+            prior = max(root.children, key=lambda c: c.prior).move if root.children else best
+
             def ranked_moves():
                 ordered = sorted(root.children, key=lambda c: (c.visit_count, c.prior), reverse=True)
                 return (child.move for child in ordered)
@@ -1038,6 +1042,8 @@ class MCTS:
                         self.last_review['q_candidate'] = alternative.move.uci()
                         if alternative.move not in candidates:
                             candidates.append(alternative.move)
+                if prior not in candidates:
+                    candidates.append(prior)
                 self.last_review["worst"] = worst_replies(root.children, candidates)
                 self.last_review["root"] = {
                     c.move.uci(): (c.visit_count, round(c.q_value, 3))
@@ -1045,6 +1051,8 @@ class MCTS:
                 if self.full_search and self.last_locked:
                     # Preserve the original review allowance even on early exit.
                     review_stop = min(review_stop, time.monotonic() + (review_stop - search_deadline))
+                if vote != prior:
+                    review_stop -= min(.055, max(0., review_stop - time.monotonic()) * .1)
                 best = self.review_candidates(board, candidates, review_stop)
             reviewed = best
             # Material guards must not undo an exhaustively verified mating sacrifice.
@@ -1052,13 +1060,16 @@ class MCTS:
                 if static_value(board) >= .35:
                     best = verify_finish(board, best, ranked_moves, static_value, deadline, {},
                                          getattr(self, "cancel_event", None))
+                finish = best
                 best = tactical_choice(board, best, ranked_moves, deadline,
                                       rejected={c.move for c in root.children if c.visit_count and c.q_value < 0})
 
+                tactical = best
                 if deadline is not None and pressure(board, board.turn) >= 3:
                     best = guard_checking_line(board, best, ranked_moves, deadline,
                                                getattr(self, "cancel_event", None))
 
+                best = resolve_conflict(self, board, root, vote, prior, reviewed, finish, tactical, best, deadline)
             if self.last_exploration:
                 self.last_review["exploration"] = self.last_exploration
             if self.last_review:

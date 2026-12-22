@@ -160,6 +160,9 @@ pub fn review_replies(
             if !next.checkers().is_empty()
                 || fork
                 || first && battery(&b, m)
+                || first
+                    && b.pieces(Piece::Pawn).has(m.from)
+                    && m.to.rank().relative_to(b.side_to_move()) == cozy_chess::Rank::Seventh
                 || capture(&b, m) && see(&b, m) >= 100
                 || first
                     && pressure >= 3
