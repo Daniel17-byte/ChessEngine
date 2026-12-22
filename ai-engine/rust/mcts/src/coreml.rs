@@ -6,7 +6,7 @@ use pyo3::{
 };
 use std::{
     ffi::{c_char, c_void, CStr, CString},
-    sync::Mutex,
+    sync::{mpsc, Mutex, OnceLock},
 };
 
 extern "C" {
@@ -35,6 +35,7 @@ impl Drop for Model {
 #[pyclass(frozen)]
 pub struct CoreML {
     model: Mutex<Model>,
+    encoder: OnceLock<mpsc::SyncSender<Job>>,
     moves: usize,
 }
 
@@ -69,6 +70,7 @@ impl CoreML {
             }
             Ok(Self {
                 model: Mutex::new(Model(ptr)),
+                encoder: OnceLock::new(),
                 moves,
             })
         })
@@ -95,19 +97,97 @@ impl CoreML {
 }
 
 impl CoreML {
+    // One bounded queue per model. The worker never holds the GIL or a tree reference.
+    fn encoder(&self) -> PyResult<&mpsc::SyncSender<Job>> {
+        if let Some(tx) = self.encoder.get() {
+            return Ok(tx);
+        }
+        let (tx, rx) = mpsc::sync_channel::<Job>(1);
+        std::thread::Builder::new()
+            .name("coreml-planes".into())
+            .spawn(move || {
+                for job in rx {
+                    let mut input = job.input;
+                    let result = encode(&mut input, &job.keys, job.delta).map(|_| input);
+                    let _ = job.reply.send(result);
+                }
+            })?;
+        Ok(self.encoder.get_or_init(|| tx))
+    }
+
     pub(crate) fn evaluate(
         &self,
         py: Python<'_>,
         keys: &[crate::Position],
         delta: bool,
-    ) -> PyResult<(Vec<f32>, Vec<f32>)> {
-        let mut input = vec![0u8; keys.len() * crate::features::STRIDE];
-        if delta {
-            crate::features::fill_delta(&mut input, keys)?;
+        buffers: &mut Buffers,
+    ) -> PyResult<()> {
+        let n = keys.len();
+        let chunk = if buffers.chunk == 0 {
+            128
         } else {
-            crate::features::fill_batch(&mut input, keys)?;
-        }
-        self.run(py, keys.len(), &input)
+            buffers.chunk
+        };
+        let encoder = if buffers.chunk > 0 && n > chunk {
+            Some(self.encoder()?)
+        } else {
+            None
+        };
+        buffers.policy.resize(
+            n.checked_mul(self.moves)
+                .ok_or_else(|| PyValueError::new_err("Batch too large"))?,
+            0.,
+        );
+        buffers.values.resize(n, 0.);
+        py.allow_threads(|| {
+            let mut chunks = keys.chunks(chunk);
+            let Some(first) = chunks.next() else {
+                return Ok(());
+            };
+            encode(&mut buffers.input, first, delta)?;
+            let model = self
+                .model
+                .lock()
+                .map_err(|_| PyRuntimeError::new_err("CoreML lock poisoned"))?;
+            let mut offset = 0;
+            loop {
+                let next = chunks.next();
+                let pending = if let (Some(worker), Some(part)) = (encoder, next) {
+                    let (reply, rx) = mpsc::channel();
+                    worker
+                        .send(Job {
+                            keys: part.to_vec(),
+                            delta,
+                            input: std::mem::take(&mut buffers.spare),
+                            reply,
+                        })
+                        .map_err(|_| PyRuntimeError::new_err("CoreML encoder stopped"))?;
+                    Some(rx)
+                } else {
+                    None
+                };
+                let end = (offset + chunk).min(n);
+                model.infer(
+                    &buffers.input,
+                    self.moves,
+                    &mut buffers.policy[offset * self.moves..end * self.moves],
+                    &mut buffers.values[offset..end],
+                )?;
+                offset = end;
+                if let Some(rx) = pending {
+                    let prepared = rx
+                        .recv()
+                        .map_err(|_| PyRuntimeError::new_err("CoreML encoder stopped"))??;
+                    buffers.spare = std::mem::replace(&mut buffers.input, prepared);
+                    buffers.overlaps += 1;
+                } else if let Some(part) = next {
+                    encode(&mut buffers.input, part, delta)?;
+                } else {
+                    break;
+                }
+            }
+            Ok(())
+        })
     }
 
     fn run(&self, py: Python<'_>, rows: usize, input: &[u8]) -> PyResult<(Vec<f32>, Vec<f32>)> {
@@ -125,26 +205,80 @@ impl CoreML {
                 .model
                 .lock()
                 .map_err(|_| PyRuntimeError::new_err("CoreML lock poisoned"))?;
-            let mut err = [0; 1024];
             for i in (0..rows).step_by(128) {
-                let count = (rows - i).min(128);
-                let ok = unsafe {
-                    chess_ml_run(
-                        model.0,
-                        input[i * crate::features::STRIDE..].as_ptr(),
-                        count,
-                        self.moves,
-                        policy[i * self.moves..].as_mut_ptr(),
-                        value[i..].as_mut_ptr(),
-                        err.as_mut_ptr(),
-                    )
-                };
-                if ok == 0 {
-                    return Err(failure(&err));
-                }
+                let end = (i + 128).min(rows);
+                model.infer(
+                    &input[i * crate::features::STRIDE..end * crate::features::STRIDE],
+                    self.moves,
+                    &mut policy[i * self.moves..end * self.moves],
+                    &mut value[i..end],
+                )?;
             }
             Ok(())
         })?;
         Ok((policy, value))
+    }
+}
+
+impl Model {
+    fn infer(
+        &self,
+        input: &[u8],
+        moves: usize,
+        policy: &mut [f32],
+        values: &mut [f32],
+    ) -> PyResult<()> {
+        let rows = values.len();
+        if !(1..=128).contains(&rows)
+            || input.len() != rows * crate::features::STRIDE
+            || policy.len() != rows * moves
+        {
+            return Err(PyValueError::new_err("Invalid CoreML chunk"));
+        }
+        let mut err = [0; 1024];
+        // The synchronous bridge copies the input and writes both exact-size heads.
+        let ok = unsafe {
+            chess_ml_run(
+                self.0,
+                input.as_ptr(),
+                rows,
+                moves,
+                policy.as_mut_ptr(),
+                values.as_mut_ptr(),
+                err.as_mut_ptr(),
+            )
+        };
+        if ok == 0 {
+            return Err(failure(&err));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Buffers {
+    input: Vec<u8>,
+    spare: Vec<u8>,
+    pub policy: Vec<f32>,
+    pub values: Vec<f32>,
+    pub chunk: usize,
+    pub overlaps: usize,
+}
+
+struct Job {
+    keys: Vec<crate::Position>,
+    delta: bool,
+    input: Vec<u8>,
+    reply: mpsc::Sender<PyResult<Vec<u8>>>,
+}
+
+fn encode(input: &mut Vec<u8>, keys: &[crate::Position], delta: bool) -> PyResult<()> {
+    // Both sparse encoders expect empty planes, including the first row per side.
+    input.clear();
+    input.resize(keys.len() * crate::features::STRIDE, 0);
+    if delta {
+        crate::features::fill_delta(input, keys)
+    } else {
+        crate::features::fill_batch(input, keys)
     }
 }

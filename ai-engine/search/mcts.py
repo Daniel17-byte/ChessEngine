@@ -145,6 +145,7 @@ class MCTS:
         self.last_buffered = 0
         self.overlap_mps = os.getenv("CHESS_MPS_OVERLAP", "0") == "1"
         default_native = "1" if hasattr(getattr(rust, "Rollouts", None), "run") else "0"
+        self.coreml_chunk = int(os.getenv("CHESS_COREML_CHUNK", "128"))
         self.direct_coreml = os.getenv("CHESS_DIRECT_COREML", "1") != "0"
         self.direct_batches = os.getenv("CHESS_DIRECT_BATCHES", "1") != "0"
         self.rust_control = os.getenv("CHESS_RUST_CONTROL", "1") != "0"
@@ -664,6 +665,7 @@ class MCTS:
 
     def _run_simulations(self, root: _Node, board: chess.Board, simulations: int, deadline=None, *, competitive=False, on_batch=None):
         completed = 0
+        self.last_coreml_overlaps = 0
         self.last_reused = root.visit_count
         self.last_puct = self.c_puct
         adaptive = competitive and deadline is not None
@@ -707,6 +709,8 @@ class MCTS:
                             and not self.model._forward_hooks and not self.model._forward_pre_hooks
                             and 'forward' not in vars(self.model)):
                         rollouts.connect_coreml(self.model.native)
+                        if hasattr(rollouts, 'coreml_chunk'):
+                            rollouts.coreml_chunk(self.coreml_chunk)
             if self.compact_policy and self.extension and hasattr(rollouts, "promotion_extension"):
                 rollouts.promotion_extension(self.extension.promotions_only)
             if self.tree_workers > 1 and (isinstance(root, self.rust.Node) or hasattr(root, "arena_size")):
@@ -717,8 +721,11 @@ class MCTS:
                                     and (isinstance(root, self.rust.Node) or hasattr(root, "arena_size"))
                                     and 0 <= simulations <= 2**31 - 1)
         if self.last_native_control:
-            return rollouts.run(self, root, history, self._position_key(board), simulations, competitive,
-                                deadline, time.monotonic, cancel, on_batch)
+            completed = rollouts.run(self, root, history, self._position_key(board), simulations,
+                                     competitive, deadline, time.monotonic, cancel, on_batch)
+            if hasattr(rollouts, 'coreml_overlaps'):
+                self.last_coreml_overlaps = rollouts.coreml_overlaps()
+            return completed
         plan = BatchPlan(self.batch_size) if self.dynamic_batches else None
         self.last_batch_sizes = plan.sizes if plan else {}
         batch_cost = 0.
@@ -801,6 +808,8 @@ class MCTS:
             self.last_exploration = exploration.report()
         if coverage:
             self.last_exploration["replies"] = coverage.report(root.children)
+        if hasattr(rollouts, 'coreml_overlaps'):
+            self.last_coreml_overlaps = rollouts.coreml_overlaps()
         return completed
 
     def shortlist(self, board, simulations, count, deadline=None):

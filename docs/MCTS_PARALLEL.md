@@ -321,3 +321,25 @@ backendul CoreML și dezactivează doar legătura directă cu arborele. Modelul
 cu hook-uri locale de tip forward, loturile speciale și cozile partajate
 păstrează ruta anterioară. Selecția `auto` rămâne independentă. În modul
 `mixed` căutarea principală folosește MPS, deci această optimizare nu se aplică.
+
+### Reutilizarea memoriei și codificarea în paralel
+
+La inferența directă CoreML, Rust reutilizează memoria pentru intrări și
+cele două ieșiri pe durata căutării. Sesiunea Apple păstrează cel mult două
+dimensiuni de intrare și furnizorii lor de date.
+
+`CHESS_COREML_CHUNK=128` este valoarea implicită. Când rămân peste 128 de
+poziții distincte de evaluat într-un lot, un fir Rust pregătește următoarea
+parte în timp ce CoreML procesează partea curentă. Arborele primește toate
+rezultatele înaintea selecției următoare. Contorul `last_coreml_overlaps`
+indică numărul de porțiuni trimise în avans în ultima căutare.
+
+- `CHESS_COREML_CHUNK=0` păstrează reutilizarea memoriei și procesează
+  secvențial porțiuni de maximum 128 de poziții.
+- Valorile 1–128 stabilesc dimensiunea porțiunilor. Valorile mici pot crește
+  numărul de apeluri CoreML și pot schimba rotunjirile numerice.
+- La dimensiunea implicită de 32 a lotului MCTS sau cu loturi dinamice de
+  maximum 128, setarea implicită evită pornirea firului. Pentru a testa
+  suprapunerea la 128 folosește un lot fix `--mcts-batch-size 256` fără
+  `--dynamic-batches` sau `--double-buffer`. Dimensiunea lotului MCTS poate
+  schimba selecția mutărilor. Compară modurile la aceeași dimensiune.

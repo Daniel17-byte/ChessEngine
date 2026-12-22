@@ -25,6 +25,8 @@ pub struct Rollouts {
     )>,
     #[cfg(all(target_os = "macos", feature = "buffer"))]
     coreml: Option<Py<crate::coreml::CoreML>>,
+    #[cfg(all(target_os = "macos", feature = "buffer"))]
+    buffers: crate::coreml::Buffers,
     fast: bool,
     workers: Option<crate::paths::Paths>,
     extension_origins: u64,
@@ -64,6 +66,22 @@ impl Rollouts {
     #[cfg(all(target_os = "macos", feature = "buffer"))]
     fn connect_coreml(&mut self, model: Py<crate::coreml::CoreML>) {
         self.coreml = Some(model);
+    }
+
+    #[cfg(all(target_os = "macos", feature = "buffer"))]
+    fn coreml_chunk(&mut self, size: usize) -> PyResult<()> {
+        if size > 128 {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "CoreML chunk exceeds 128",
+            ));
+        }
+        self.buffers.chunk = size;
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "macos", feature = "buffer"))]
+    fn coreml_overlaps(&self) -> usize {
+        self.buffers.overlaps
     }
 
     fn promotion_extension(&mut self, enabled: bool) {
@@ -515,7 +533,9 @@ impl Rollouts {
                     };
                     #[cfg(all(target_os = "macos", feature = "buffer"))]
                     if let Some(model) = &self.coreml {
-                        let (logits, values) = model.get().evaluate(py, &keys, *delta)?;
+                        model.get().evaluate(py, &keys, *delta, &mut self.buffers)?;
+                        let logits = &self.buffers.policy;
+                        let values = &self.buffers.values;
                         let width = logits.len() / keys.len();
                         let task = task.as_ref().map(|t| t.bind(py).try_borrow()).transpose()?;
                         let mut cache = table.try_borrow_mut()?;

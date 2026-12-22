@@ -55,7 +55,7 @@ def test_miguel_coreml_parity(monkeypatch):
     with pytest.raises(ValueError):
         native.native.predict(np.zeros((1, 17, 8, 8), np.float32))
     generator = torch.Generator().manual_seed(12)
-    for n in (1, 8, 32, 128, 129):
+    for n in (1, 8, 32, 128, 129, 128, 128, 1):
         x = torch.randint(2, (n, 18, 8, 8), generator=generator).float()
         torch.testing.assert_close(native(x), reference(x))
 
@@ -95,6 +95,21 @@ def test_mcts_direct_coreml(monkeypatch):
             root = engine._acquire_root(board)
             assert engine._run_simulations(root, board, 256, competitive=True) == 256
             assert bool(calls) == (not direct)
+            results.append([(c.move, c.visit_count, c.total_value) for c in root.children])
+        assert results[0] == results[1]
+
+    # Exercise multiple chunks with a partial tail and changing batch sizes.
+    for delta in (False, True):
+        engine.incremental = delta
+        engine.batch_size = 256
+        results = []
+        for chunk in (0, 128):
+            engine.coreml_chunk = chunk
+            engine.reset_tree()
+            engine.clear_cache()
+            root = engine._acquire_root(board)
+            assert engine._run_simulations(root, board, 1024, competitive=True) == 1024
+            assert bool(engine.last_coreml_overlaps) == bool(chunk)
             results.append([(c.move, c.visit_count, c.total_value) for c in root.children])
         assert results[0] == results[1]
 
