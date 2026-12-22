@@ -12,6 +12,7 @@ import numpy as np
 import os
 
 from search.native_search import rust
+from search import clock as timing
 from training.common.encoding import encode_board_array
 from models.inference import shared_model
 from models.chess_net import ChessNet, load_chessnet_auto
@@ -74,6 +75,8 @@ else:
 
 def adaptive_widths(seconds, base=3):
     """Expand near the root without multiplying the entire search tree."""
+    if timing.backend is not None:
+        return timing.backend.model_widths(seconds, base)
     if seconds >= 8:
         return base + 4, base + 1
     if seconds >= 3:
@@ -303,12 +306,47 @@ class ChessAI:
         mapping = self.mcts.move_to_idx if size > len(move_list) else self.move_to_idx
         return [(move, idx) for move in moves if 0 <= (idx := mapping.get(move.uci(), -1)) < size]
 
+    def _native_ranking(self, board, row, top_n, cache, position):
+        engine = self.mcts
+        if (type(board) is not chess.Board or board.chess960 or top_n < 1
+                or not engine.compact_policy or engine.extension is not inference_policy
+                or not hasattr(getattr(engine.rust, 'Policy', None), 'rank')
+                or row.ndim != 1 or len(row) != inference_policy.size):
+            return None
+        policy = engine._policy()
+        if policy.trained != inference_policy.size:
+            return None
+        # The network output is fixed throughout one move search. Keep indices
+        # into the same legal list for later full-width tactical requests.
+        cache_key = (position, 'native-ranking')
+        if cache_key not in cache:
+            if torch.is_tensor(row):
+                if row.dtype != torch.float32:
+                    return None
+                view = row.detach().cpu().numpy()
+            elif row.dtype == np.float32:
+                view = row
+            else:
+                return None
+            data = (view if engine.zero_copy and getattr(engine.rust, 'BUFFER', False)
+                    and view.flags.c_contiguous else view.tobytes())
+            cache[cache_key] = policy.rank(position, data, chess.Move)
+        result = cache[cache_key]
+        if result is None:
+            return None
+        legal, order = result
+        return legal, [legal[i] for i in order[:top_n]]
+
     def _get_legal_and_top_model_moves(self, board: chess.Board, prediction: torch.Tensor, top_n: int, cache: dict):
         cache_key = (self._board_cache_key(board), top_n)
         cached = cache.get(cache_key)
         if cached is not None:
             return cached
 
+        result = self._native_ranking(board, prediction, top_n, cache, cache_key[0])
+        if result is not None:
+            cache[cache_key] = result
+            return result
         legal_moves = list(board.legal_moves)
         if not legal_moves:
             result = ([], [])
@@ -651,6 +689,14 @@ class ChessAI:
         # --- Fast CPU path (numpy) ---
         if cpu_model is not None:
             pred_np = self._predict_policy_cpu(board, prediction_cache, cpu_model)
+            ranked = self._native_ranking(board, pred_np, top_n, move_cache, self._board_cache_key(board))
+            if ranked is not None:
+                legal, top = ranked
+                if not legal:
+                    return None
+                if not top:
+                    return emergency_move(board, "empty_fast_policy")
+                return random.choice(top[:max(sample_top_k, 1)])
 
             legal_moves = list(board.legal_moves)
             if not legal_moves:

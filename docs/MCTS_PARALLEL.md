@@ -73,8 +73,9 @@ export CHESS_RUST_CONTROL=1 CHESS_RUST_TACTICS=1
 - `CHESS_RUST_POLICY=1` este implicit cu extensia recompilată. Pentru pozițiile
   standard eligibile Rust păstrează mutările și probabilitățile în format compact,
   aplică softmax pe mutările legale și creează obiecte Python la cerere.
-  `CHESS_RUST_POLICY=0` păstrează calculul anterior. Extensiile de promovare
-  și Syzygy pot solicita în continuare o tablă Python.
+  `CHESS_RUST_POLICY=0` păstrează calculul anterior. În format compact,
+  Rust estimează și cele patru promovări lipsă de pe d7 pe e8. Indicii
+  antrenați și greutățile rețelei rămân neschimbate.
 - `--tree-workers 2` activează experimental execuția în paralel a ramurilor
   rezervate prin virtual loss. Un coordonator alege ramurile din același
   arbore și aplică rezultatele în ordine. De la 16 simulări cerute într-un lot,
@@ -222,3 +223,57 @@ accesate, separat de inferență și de simulările MCTS.
 ```bash
 ./venv/bin/python -m evaluation.benchmarks.rust_syzygy --positions 1000 --rounds 2
 ```
+
+## Selecția candidaților și analiza tactică
+
+Pentru scoruri float32 în șah standard, Rust generează mutările legale și
+calculează clasamentul o singură dată pe poziție în cadrul căutării. Dacă
+scorurile legale sunt egale sau nefinite, motorul folosește selecția originală
+din PyTorch sau NumPy pentru a păstra comportamentul dependent de dispozitiv.
+
+Verificarea MCTS stabilește câte mutări analizează în funcție de ceas,
+presiunea asupra regelui, sacrificii și faza partidei. Păstrează capturile
+profitabile, furcile confirmate, amenințările directe de mat și pionii liberi
+avansați chiar dacă depășesc limita. Pentru pozițiile cu cel puțin 14
+semimutări fără captură sau mutare de pion, analiza atacurilor păstrează
+implementarea care verifică istoricul complet al repetițiilor.
+
+Comanda următoare compară ordinea mutărilor legale, topul modelului și
+listele tactice folosind aceleași predicții. Timpii exclud inferența și
+simulările MCTS. Testul verifică echivalența deciziilor și timpul celor
+două etape, fără să estimeze Elo.
+
+```bash
+CHESS_INFERENCE_DEVICE=cpu ./venv/bin/python -m evaluation.benchmarks.rust_policy   --positions 1000 --rounds 3 --top-n 5 --review
+```
+
+## Timpul de gândire și contrajocul
+
+Extensia include deciziile de timp din `rust/mcts/src/clock.rs`. Pentru
+Lichess, Python citește ceasurile și incrementul în milisecunde. Rust
+calculează bugetele în secunde, adâncimea și limita de simulări. Python
+păstrează momentul de start, gestionează evenimentele și trimite mutarea.
+Un joc fără ceas nu primește o limită artificială.
+
+După ieșirea din carte, bonusul pentru primele cinci mutări și căutările
+intensive de la mijlocul jocului păstrează condițiile de timp existente.
+La nivel local, Rust calculează și timpul rezervat verificării MCTS,
+adâncimea căutării de mat și numărul de răspunsuri analizate.
+Pentru comparații, setează `CHESS_RUST_CLOCK=0` înainte de pornire.
+
+În analiza defensivă, Rust verifică schimburile de material și caută
+răspunsuri care amenință regele după o captură. Dacă timpul expiră în timpul
+analizei schimburilor, sunt păstrate doar scorurile finalizate. Un răspuns
+neverificat din lipsă de timp apare în statistici ca `incomplete`.
+
+Din directorul `ai-engine`, comenzile de verificare sunt
+
+```bash
+./venv/bin/python -m pytest -q tests/test_clock_search.py tests/test_rust_clock.py
+./venv/bin/python -m evaluation.benchmarks.rust_defense --positions 1000 --rounds 3
+```
+
+Benchmarkul compară primele opt mutări legale și capturile profitabile
+suplimentare pentru analiza schimburilor, apoi fiecare captură legală pentru
+contrajoc. Raportează mediana pe rundă. Timpii exclud inferența, simulările
+MCTS și comunicarea cu Lichess.

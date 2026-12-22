@@ -309,3 +309,42 @@ pub fn review_score(
     let settled = ((sign * cp - initial as f64) * 0.0002).clamp(-0.10, 0.10);
     Some(sign * (value + swing - mobility) - risk + structure + settled)
 }
+
+#[pyfunction]
+pub fn review_width(
+    key: Position,
+    move_number: u32,
+    sacrifice: bool,
+    post_book: bool,
+    clock_ms: Option<f64>,
+) -> Option<(usize, &'static str)> {
+    if let Some(time) = clock_ms.filter(|&t| t < 15000.) {
+        return Some((if time < 5000. { 4 } else { 6 }, "time_pressure"));
+    }
+    if sacrifice {
+        return Some((18, "sacrifice"));
+    }
+    let b = build(key)?;
+    let side = b.side_to_move();
+    Some(if !b.checkers().is_empty() || danger(&b, side) >= 3 {
+        (16, "king_defense")
+    } else if danger(&b, !side) >= 3 {
+        (16, "king_attack")
+    } else if b.occupied().len() <= 10 {
+        (6, "endgame")
+    } else if post_book {
+        (16, "post_book")
+    } else if move_number >= 12 && ((key.6 | key.7) & !(key.0 | key.5)).count_ones() >= 5 {
+        (12, "middlegame")
+    } else {
+        (8, "quiet")
+    })
+}
+
+// Destination mask for advanced passed pawns, computed once per shortlist.
+#[pyfunction]
+pub fn passer_targets(key: Position) -> u64 {
+    let enemies = key.0 & if key.8 { key.7 } else { key.6 };
+    let ranks = if key.8 { 0xffff0000000000 } else { 0xffff00 };
+    ranks & !span(enemies | adjacent(enemies), !key.8)
+}

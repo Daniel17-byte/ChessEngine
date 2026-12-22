@@ -68,6 +68,18 @@ def battery(board, move):
 
 def counterplay(board, move, deadline):
     """A profitable exchange is not a safe tie-breaker under forcing counterplay."""
+    if (kernels.standard(board) and hasattr(kernels.backend, 'counterplay')
+            and 0 <= board.halfmove_clock < 100 and deadline is not None):
+        result = kernels.backend.counterplay(kernels.history(board, 1), board.halfmove_clock,
+                                             (move.from_square, move.to_square, move.promotion),
+                                             deadline - time.monotonic())
+        if result is not None:
+            reason, reply = result
+            return chess.Move(*reply).uci() if reply else reason or None
+    return _portable_counterplay(board, move, deadline)
+
+
+def _portable_counterplay(board, move, deadline):
     side = board.turn
     board.push(move)
     try:
@@ -123,6 +135,26 @@ def fork_gain(board, square, targets, deadline):
 
 def attacking_moves(board, ranked, deadline, forks, motifs):
     """Order forcing ideas, including quiet mate threats, independently of prior."""
+    # Beyond 13 reversible plies, a defense can trigger an automatic fivefold
+    # draw. Keep the path-aware reference for those positions.
+    if (kernels.standard(board) and hasattr(kernels.backend, 'scan_attacks')
+            and 0 <= board.halfmove_clock < 14 and isinstance(ranked, (list, tuple))):
+        raw = [(m.from_square, m.to_square, m.promotion) for m in ranked]
+        result = kernels.backend.scan_attacks(kernels.key(board), raw, deadline - time.monotonic())
+        if result is not None:
+            attacks = {}
+            for index, labels, net, weight in result:
+                move = ranked[index]
+                if labels:
+                    motifs[move.uci()] = labels
+                if net:
+                    forks[move.uci()] = net
+                attacks[move] = weight
+            return attacks
+    return _portable_attacks(board, ranked, deadline, forks, motifs)
+
+
+def _portable_attacks(board, ranked, deadline, forks, motifs):
     enemy = not board.turn
     ring = chess.BB_KING_ATTACKS[board.king(enemy)]
     result = {}
@@ -172,9 +204,14 @@ def attacking_moves(board, ranked, deadline, forks, motifs):
 
 def adaptive_width(board, motifs, *, clock_ms=None, post_book=False):
     """Target for the timed root review, independent of the simulation count."""
+    sacrifice = any("king_sacrifice" in labels for labels in motifs.values())
+    result = kernels.evaluation(board, 'review_width', board.fullmove_number, sacrifice,
+                                post_book, clock_ms)
+    if result is not None:
+        return result
     if clock_ms is not None and clock_ms < 15000:
         return (4 if clock_ms < 5000 else 6), "time_pressure"
-    if any("king_sacrifice" in labels for labels in motifs.values()):
+    if sacrifice:
         return 18, "sacrifice"
     if board.is_check() or pressure(board, board.turn) >= 3:
         return 16, "king_defense"
@@ -228,6 +265,17 @@ def tactical_pool(board, ranked, deadline, stats, *, clock_ms=None, post_book=Fa
     width, phase = adaptive_width(board, motifs, clock_ms=clock_ms, post_book=post_book)
     stats.update(target_n=width, width_reason=phase)
     width = min(width, stats.get("review_cap", width))
+    if kernels.standard(board) and hasattr(kernels.backend, 'review_pool') and width >= 0:
+        def raw(m):
+            return m.from_square, m.to_square, m.promotion
+        chosen = kernels.backend.review_pool(
+            kernels.key(board), [raw(m) for m in ranked], [(raw(m), v) for m, v in own.items()],
+            sum(chess.BB_SQUARES[sq] for sq in targets), [(raw(m), v) for m, v in attacks.items()], width)
+        return [chess.Move(*m) for m in chosen]
+    return _portable_pool(board, ranked, own, targets, attacks, forks, width)
+
+
+def _portable_pool(board, ranked, own, targets, attacks, forks, width):
     # Never discard a profitable exchange, verified fork or direct mate threat.
     mandatory = list(dict.fromkeys([ranked[0], *sorted(own, key=own.get, reverse=True),
                     *(m for m in attacks if m.uci() in forks or attacks[m] == 5)]))
@@ -243,6 +291,19 @@ def tactical_pool(board, ranked, deadline, stats, *, clock_ms=None, post_book=Fa
 
 def pawn_options(board, moves, deadline):
     """Compare net gains after exchanges, including pieces outside the shortlist."""
+    if (kernels.standard(board) and hasattr(kernels.backend, 'pawn_options')
+            and 0 <= board.halfmove_clock < 100 and deadline is not None):
+        moves = list(moves)
+        raw = [(m.from_square, m.to_square, m.promotion) for m in moves]
+        result = kernels.backend.pawn_options(kernels.history(board, 6), board.halfmove_clock,
+                                              raw, kernels.remaining(deadline))
+        if result is not None:
+            candidates = [chess.Move(*m) for m, _ in result]
+            return candidates, {m: delta for m, (_, delta) in zip(candidates, result) if delta is not None}
+    return _portable_pawn_options(board, moves, deadline)
+
+
+def _portable_pawn_options(board, moves, deadline):
     start = balance(board)
     candidates = list(moves)
     for move in winning_captures(board, deadline):

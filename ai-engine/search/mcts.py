@@ -13,6 +13,7 @@ import numpy as np
 import torch
 import chess
 import logging
+from search import clock as timing
 from search.batching import BatchPlan, InferenceTuner
 from search.transpositions import Predictions
 from search.mate_search import forced_mate, mate_plan, forcing_mate
@@ -296,12 +297,8 @@ class MCTS:
             encode = self.rust.encode_delta
         return np.frombuffer(encode(keys), dtype=np.float32).reshape(-1, 18, 8, 8)
 
-    def _evaluate_native(self, items):
-        """Rust traversal already validated these positions and supplied raw keys."""
-        keys = [key for _, key in items]
-        compact = (self.compact_policy and isinstance(self._cache, Predictions)
-                   and hasattr(self.rust, "Policy") and all(b is None for b, _ in items))
-        if compact and self._policy_index is None:
+    def _policy(self):
+        if self._policy_index is None:
             entries = []
             for name, idx in self.move_to_idx.items():
                 try:
@@ -310,7 +307,27 @@ class MCTS:
                     continue
                 if move and not move.drop and idx >= 0:
                     entries.append(((move.from_square, move.to_square, move.promotion), idx))
-            self._policy_index = self.rust.Policy(entries)
+            if (hasattr(self.rust.Policy, 'rank') and type(self.extension) is PolicyExtension
+                    and self.extension.mapping == self.move_to_idx):
+                self._policy_index = self.rust.Policy(entries, self.extension.size)
+            else:
+                self._policy_index = self.rust.Policy(entries)
+        return self._policy_index
+
+    def _native_promotions(self):
+        return (self.compact_policy and isinstance(self._cache, Predictions)
+                and type(self.extension) is PolicyExtension
+                and hasattr(getattr(self.rust, 'Policy', None), 'rank')
+                and self._policy().trained == self.extension.size)
+
+    def _evaluate_native(self, items):
+        """Rust traversal already validated these positions and supplied raw keys."""
+        keys = [key for _, key in items]
+        compact = (self.compact_policy and isinstance(self._cache, Predictions)
+                   and hasattr(self.rust, "Policy")
+                   and (all(b is None for b, _ in items) or self._native_promotions()))
+        if compact:
+            self._policy()
         if (compact and self.double_buffer and len(keys) >= 64 and self.shared_queue is None
                 and self.device.type in ("mps", "cuda") and self.model is not self.review_model):
             self._buffered_native(keys)
@@ -662,7 +679,8 @@ class MCTS:
                 tb = native_tables(table_value)
                 if tb is not None:
                     rollouts.set_syzygy(tb)
-            rollouts.enable_pipeline(self.extension.origins if self.extension else 0)
+            origins = self.extension.origins if self.extension and not self._native_promotions() else 0
+            rollouts.enable_pipeline(origins)
             if self.compact_policy and self.extension and hasattr(rollouts, "promotion_extension"):
                 rollouts.promotion_extension(self.extension.promotions_only)
             if self.tree_workers > 1 and (isinstance(root, self.rust.Node) or hasattr(root, "arena_size")):
@@ -851,17 +869,9 @@ class MCTS:
         if deadline is not None and self.draw_on_threefold:
             # Leave room for the last inference batch and repetition check.
             remaining = max(0, deadline - time.monotonic())
-            search_deadline -= min(.1, remaining * .1)
-            if not add_noise and remaining >= 1.5 and len(root.children) > 1:
-                review_stop = search_deadline
-                critical = board.is_check() or pressure(board, board.turn) >= 3
-                # Give wider reviews room for the first four complete plies.
-                wide = (self.post_book or critical or pressure(board, not board.turn) >= 3
-                        or (board.fullmove_number >= 12 and board.occupied.bit_count() > 10))
-                if self.full_search:
-                    search_deadline -= min(3., remaining * (.16 if wide else .10))
-                else:
-                    search_deadline -= min(.65, remaining * (.16 if wide else .08))
+            review = not add_noise and remaining >= 1.5 and len(root.children) > 1
+            search_deadline, review_stop = timing.mcts_limits(
+                board, deadline, remaining, review, self.post_book, self.full_search)
         self.last_simulations = self._run_simulations(
             root, board, simulations, search_deadline, competitive=self.draw_on_threefold and not add_noise)
         # When even one batch would be too late, use the highest legal policy prior.

@@ -24,6 +24,7 @@ from urllib.parse import urlencode, quote
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 import chess
+from search import clock as timing
 from search.mate_search import DEFAULT_DEPTH
 from search.mcts_defense import pressure
 from search.mobility import trap_threats
@@ -142,6 +143,8 @@ def choose_move(bot, board, strategy='mcts', simulations=4000, *, deadline=None,
 
 def search_plan(state, color, depth, simulations, *, previous_extra=0):
     """Return seconds, target plies and simulation cap. Lichess clocks are ms."""
+    if timing.backend is not None:
+        return timing.backend.search_plan(timing.clocks(state, color), depth, simulations, previous_extra)
     side, other = ('w', 'b') if color else ('b', 'w')
     remaining = state.get(side + 'time')
     if remaining is None:
@@ -175,6 +178,12 @@ def search_plan(state, color, depth, simulations, *, previous_extra=0):
 
 def clock_limits(state, color, depth, simulations, strategy, previous_extra=0, *, board=None):
     """Normal and maximum seconds, with a network reserve even on unstable roots."""
+    if timing.backend is not None and (board is None or timing.standard(board)):
+        result = timing.backend.clock_limits(
+            timing.clocks(state, color), depth, simulations, previous_extra, strategy == 'mcts',
+            timing.key(board) if board is not None else None)
+        if result is not None:
+            return result
     base, target, cap = search_plan(state, color, depth, simulations, previous_extra=previous_extra)
     side = 'w' if color else 'b'
     if base is not None and state.get(side + 'inc') == 2000 and base >= .35:
@@ -212,6 +221,8 @@ def clock_limits(state, color, depth, simulations, strategy, previous_extra=0, *
 
 def opening_budget(state, color, budget):
     """Spend up to 18 seconds after book exit, tapering when behind."""
+    if timing.backend is not None:
+        return timing.backend.opening_budget(timing.clocks(state, color), budget)
     side, other = ('w', 'b') if color else ('b', 'w')
     own = state.get(side + 'time', 0) / 1000
     rival = state.get(other + 'time', 0) / 1000
@@ -223,6 +234,10 @@ def opening_budget(state, color, budget):
 
 def middlegame_push(board, state, used, budget):
     """One full MCTS search per phase, only with a healthy blitz clock."""
+    if budget is not None and timing.standard(board):
+        mask = sum(1 << phase for phase in (1, 2, 3) if phase in used)
+        return timing.backend.middle_push(timing.key(board), board.fullmove_number,
+                                          timing.clocks(state, board.turn), mask, budget)
     turn = board.fullmove_number
     if (budget is None or not 16 <= turn <= 40 or board.occupied.bit_count() < 12
             or not board.queens or board.legal_moves.count() < 2):

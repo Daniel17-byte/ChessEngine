@@ -1,5 +1,6 @@
 """Opponent coverage within the existing competitive simulation budget."""
 from collections import deque
+from search import clock as timing
 
 
 class ReplyCoverage:
@@ -91,6 +92,9 @@ def worst_replies(children, candidates):
 
 def reply_width(profile, danger, tactical, seconds, clock_ms=None):
     """First-reply policy width. Mandatory tactical moves are added separately."""
+    if timing.backend is not None:
+        return timing.backend.reply_width(profile.get('rating', 0) >= 2500, profile.get('style') or '',
+                                          danger >= 3, bool(tactical), seconds, clock_ms)
     if seconds < .08 or (clock_ms is not None and clock_ms < 5000):
         return 3
     if seconds < .18 or (clock_ms is not None and clock_ms < 15000):

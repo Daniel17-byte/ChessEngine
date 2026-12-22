@@ -2,6 +2,7 @@
 import time
 from itertools import chain
 import chess
+from search import clock as timing
 from search.native_search import search
 from search import tactical_kernels as kernels
 
@@ -10,6 +11,8 @@ DEFAULT_DEPTH = 3
 
 def mate_plan(board, depth, seconds):
     """Bounded targets for timed play only. Do not extend explicit depth one."""
+    if timing.standard(board):
+        return timing.backend.mate_plan(kernels.key(board), depth, seconds)
     pieces = board.occupied.bit_count()
     if depth <= 1 or seconds < .5 or pieces > 20:
         return depth, .25

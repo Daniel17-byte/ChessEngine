@@ -1,4 +1,5 @@
 //! Standard chess tactics. Preserve python-chess tie order in exchange sequences.
+pub mod defense;
 pub mod finish;
 use crate::{build, generate, Position};
 use cozy_chess::{Board, Color, Move, Piece, Square};
@@ -331,6 +332,17 @@ pub fn motifs(
     captured: Option<u8>,
 ) -> Option<Vec<&'static str>> {
     let b = build(key)?;
+    labels(&b, src, dst, old_ring, &previous, captured)
+}
+
+fn labels(
+    b: &Board,
+    src: u8,
+    dst: u8,
+    old_ring: u64,
+    previous: &HashMap<u8, (u64, u64)>,
+    captured: Option<u8>,
+) -> Option<Vec<&'static str>> {
     let src = Square::ALL.get(src as usize)?.bitboard();
     let to = *Square::ALL.get(dst as usize)?;
     let dst = to.bitboard();
@@ -338,7 +350,7 @@ pub fn motifs(
     let sliders = b.pieces(Piece::Rook) | b.pieces(Piece::Bishop) | b.pieces(Piece::Queen);
     let mut labels = Vec::new();
     let mut defenders = [(0, false); 64];
-    for (&target, &(old, guards)) in &previous {
+    for (&target, &(old, guards)) in previous {
         let sq = *Square::ALL.get(target as usize)?;
         if sq == to {
             continue;
@@ -439,8 +451,11 @@ pub fn fork(
     let Some(&src) = Square::ALL.get(square as usize) else {
         return Ok(None);
     };
+    fork_score(&mut search, &b, src, targets).map(Some)
+}
+fn fork_score(search: &mut Search, b: &Board, src: Square, targets: u64) -> PyResult<i32> {
     let mut worst = None;
-    search.history.push(b.clone());
+
     for (_, reply) in legal(&b) {
         search.poll()?;
         let next = after(&b, reply);
@@ -448,7 +463,7 @@ pub fn fork(
             || !next.generate_moves(|_| true)
             || crate::board::insufficient(&next)
         {
-            return Ok(Some(0));
+            return Ok(0);
         }
         let remaining = BitBoard(targets) & !reply.from.bitboard();
         let best = legal(&next)
@@ -459,9 +474,178 @@ pub fn fork(
             .unwrap_or(0);
         let net = best - gain(&b, reply);
         if net <= 0 {
-            return Ok(Some(0));
+            return Ok(0);
         }
         worst = Some(net.min(worst.unwrap_or(net)));
     }
-    Ok(Some(worst.unwrap_or(0)))
+    Ok(worst.unwrap_or(0))
+}
+
+type Attack = (usize, Vec<&'static str>, i32, u8);
+
+/// Analyze the full ranked list against a single immutable pre-move snapshot.
+/// A timeout returns only completed candidates, in policy order.
+#[pyfunction]
+pub fn scan_attacks(
+    py: Python<'_>,
+    key: Position,
+    ranked: Vec<Uci>,
+    seconds: f64,
+) -> PyResult<Option<Vec<Attack>>> {
+    let Some((mut search, b)) = Search::new(vec![key], 0, Some(seconds), None) else {
+        return Ok(None);
+    };
+    let Some((ring, targets)) = crate::evaluation::snapshot(key) else {
+        return Ok(None);
+    };
+    let previous = targets.into_iter().collect::<HashMap<_, _>>();
+    let enemy = !b.side_to_move();
+    let king = b.king(enemy);
+    let zone = get_king_moves(king);
+    py.allow_threads(move || {
+        let mut result = Vec::new();
+        for (i, u) in ranked.into_iter().enumerate() {
+            if search.start.elapsed().as_secs_f64() >= seconds {
+                break;
+            }
+            let Some(m) = convert(&b, u).filter(|m| b.is_legal(*m)) else {
+                return Ok(None);
+            };
+            let child = after(&b, m);
+            let dst = Square::ALL[u.1 as usize];
+            let captured = b.piece_on(dst).map(|p| p as u8 + 1);
+            let Some(mut tags) = labels(&child, u.0, u.1, ring, &previous, captured) else {
+                return Ok(None);
+            };
+            let mut weight = if tags.contains(&"king_sacrifice") {
+                4
+            } else if tags.is_empty() {
+                0
+            } else {
+                3
+            };
+            let occ = child.occupied();
+            let attacks = match child.piece_on(dst) {
+                Some(Piece::Pawn) => get_pawn_attacks(dst, !enemy),
+                Some(Piece::Knight) => get_knight_moves(dst),
+                Some(Piece::Bishop) => get_bishop_moves(dst, occ),
+                Some(Piece::Rook) => get_rook_moves(dst, occ),
+                Some(Piece::Queen) => get_rook_moves(dst, occ) | get_bishop_moves(dst, occ),
+                Some(Piece::King) => get_king_moves(dst),
+                None => return Ok(None),
+            };
+            let targets = attacks & child.colors(enemy) & !child.pieces(Piece::Pawn);
+            let mut net = 0;
+            if targets.len() >= 2 {
+                match fork_score(&mut search, &child, dst, targets.0) {
+                    Ok(value) => net = value,
+                    Err(_) => break,
+                }
+            }
+            if net > 0 {
+                weight = 6;
+            } else if !child.checkers().is_empty() {
+                let mut count = 0;
+                child.generate_moves(|moves| {
+                    count += moves.len();
+                    count > 2
+                });
+                if count <= 2
+                    && attacks.has(king)
+                    && !(attackers(&child, enemy, dst)).is_empty()
+                    && (child.pieces(Piece::Queen) | child.pieces(Piece::Rook)).has(dst)
+                {
+                    tags.push("king_sacrifice");
+                    weight = 5;
+                } else {
+                    weight = if count <= 2 { 4 } else { weight.max(2) };
+                }
+            } else if !(attacks & zone).is_empty() {
+                if let Some(null) = child.null_move() {
+                    if legal(&null).any(|(_, reply)| {
+                        let end = after(&null, reply);
+                        !end.checkers().is_empty() && !end.generate_moves(|_| true)
+                    }) {
+                        weight = 5;
+                    }
+                }
+            }
+            if weight > 0 {
+                result.push((i, tags, net, weight));
+            }
+        }
+        Ok(Some(result))
+    })
+}
+
+// Keep MCTS visit order in the result. Mandatory tactical ideas may enlarge
+// the review beyond the cap, even when absent from the neural shortlist.
+#[pyfunction]
+#[pyo3(signature=(key,ranked,captures,threats,attacks,width))]
+pub fn review_pool(
+    key: Position,
+    ranked: Vec<Uci>,
+    mut captures: Vec<(Uci, i32)>,
+    threats: u64,
+    mut attacks: Vec<(Uci, u8)>,
+    width: usize,
+) -> Vec<Uci> {
+    if ranked.is_empty() {
+        return Vec::new();
+    }
+    let mut selected = Vec::new();
+    let mut add = |m| {
+        if !selected.contains(&m) {
+            selected.push(m);
+        }
+    };
+    add(ranked[0]);
+    captures.sort_by_key(|r| std::cmp::Reverse(r.1));
+    for (m, _) in captures {
+        add(m);
+    }
+    for &(m, v) in &attacks {
+        if v >= 5 {
+            add(m);
+        }
+    }
+    let passers = crate::evaluation::passer_targets(key);
+    for &m in &ranked {
+        if m.0 < 64
+            && m.1 < 64
+            && m.2.is_none()
+            && key.0 & (1u64 << m.0) != 0
+            && passers & (1u64 << m.1) != 0
+        {
+            add(m);
+        }
+    }
+    let mandatory = selected.len();
+    let limit = width.max(mandatory);
+    attacks.sort_by_key(|r| std::cmp::Reverse(r.1));
+    let rescue = ranked
+        .iter()
+        .filter(|m| m.2.is_some() || (m.0 < 64 && threats & (1u64 << m.0) != 0))
+        .take(2);
+    for &m in ranked
+        .iter()
+        .take((width / 2).clamp(2, 5))
+        .chain(rescue)
+        .chain(attacks.iter().take(2).map(|p| &p.0))
+        .chain(&ranked)
+    {
+        if selected.len() >= limit {
+            break;
+        }
+        if !selected.contains(&m) {
+            selected.push(m);
+        }
+    }
+    let mut output = Vec::new();
+    for &m in ranked.iter().chain(&selected[..mandatory]) {
+        if selected.contains(&m) && !output.contains(&m) {
+            output.push(m);
+        }
+    }
+    output
 }

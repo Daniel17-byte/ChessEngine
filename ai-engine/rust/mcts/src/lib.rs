@@ -2,6 +2,7 @@ mod alpha;
 mod alpha_table;
 mod arena;
 mod board;
+mod clock;
 mod control;
 mod evaluation;
 mod features;
@@ -141,6 +142,8 @@ fn mcts_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(evaluation::review_score, m)?)?;
     m.add_function(wrap_pyfunction!(evaluation::forcing_moves, m)?)?;
     m.add_function(wrap_pyfunction!(evaluation::horizon, m)?)?;
+    m.add_function(wrap_pyfunction!(evaluation::review_width, m)?)?;
+    m.add_function(wrap_pyfunction!(evaluation::passer_targets, m)?)?;
     m.add_function(wrap_pyfunction!(evaluation::positional, m)?)?;
     m.add_function(wrap_pyfunction!(evaluation::material, m)?)?;
     m.add_function(wrap_pyfunction!(evaluation::evaluate, m)?)?;
@@ -165,8 +168,20 @@ fn mcts_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tactics::finish::queen_choice, m)?)?;
     m.add_function(wrap_pyfunction!(tactics::motifs, m)?)?;
     m.add_function(wrap_pyfunction!(tactics::fork, m)?)?;
+    m.add_function(wrap_pyfunction!(tactics::review_pool, m)?)?;
+    m.add_function(wrap_pyfunction!(tactics::defense::counterplay, m)?)?;
+    m.add_function(wrap_pyfunction!(tactics::defense::pawn_options, m)?)?;
+    m.add_function(wrap_pyfunction!(tactics::scan_attacks, m)?)?;
     #[cfg(feature = "syzygy")]
     m.add_class::<syzygy::Syzygy>()?;
+    m.add_function(wrap_pyfunction!(clock::search_plan, m)?)?;
+    m.add_function(wrap_pyfunction!(clock::clock_limits, m)?)?;
+    m.add_function(wrap_pyfunction!(clock::opening_budget, m)?)?;
+    m.add_function(wrap_pyfunction!(clock::middle_push, m)?)?;
+    m.add_function(wrap_pyfunction!(clock::mate_plan, m)?)?;
+    m.add_function(wrap_pyfunction!(clock::mcts_limits, m)?)?;
+    m.add_function(wrap_pyfunction!(clock::model_widths, m)?)?;
+    m.add_function(wrap_pyfunction!(clock::reply_width, m)?)?;
     m.add_class::<guards::Guard>()?;
     m.add_function(wrap_pyfunction!(guards::move_guard, m)?)?;
     m.add_function(wrap_pyfunction!(guards::safe_replies, m)?)?;
