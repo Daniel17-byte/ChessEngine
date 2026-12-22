@@ -23,6 +23,8 @@ pub struct Rollouts {
         Option<Py<crate::workers::LeafPool>>,
         bool,
     )>,
+    #[cfg(all(target_os = "macos", feature = "buffer"))]
+    coreml: Option<Py<crate::coreml::CoreML>>,
     fast: bool,
     workers: Option<crate::paths::Paths>,
     extension_origins: u64,
@@ -57,6 +59,11 @@ impl Rollouts {
         pool: Option<Py<crate::workers::LeafPool>>,
     ) {
         self.direct = Some((policy, pool, delta));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "buffer"))]
+    fn connect_coreml(&mut self, model: Py<crate::coreml::CoreML>) {
+        self.coreml = Some(model);
     }
 
     fn promotion_extension(&mut self, enabled: bool) {
@@ -506,6 +513,22 @@ impl Rollouts {
                     } else {
                         None
                     };
+                    #[cfg(all(target_os = "macos", feature = "buffer"))]
+                    if let Some(model) = &self.coreml {
+                        let (logits, values) = model.get().evaluate(py, &keys, *delta)?;
+                        let width = logits.len() / keys.len();
+                        let task = task.as_ref().map(|t| t.bind(py).try_borrow()).transpose()?;
+                        let mut cache = table.try_borrow_mut()?;
+                        return policy.get().pack(
+                            py,
+                            &mut cache,
+                            keys,
+                            width,
+                            |i| logits[i],
+                            |i| f64::from(values[i]),
+                            task.as_deref(),
+                        );
+                    }
                     let encode = if *delta {
                         crate::features::encode_delta
                     } else {

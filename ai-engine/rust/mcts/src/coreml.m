@@ -46,7 +46,7 @@ static BOOL copyHead(MLMultiArray *a, NSUInteger rows, NSUInteger cols, float *o
     return YES;
 }
 
-int chess_ml_run(void *handle, const float *input, size_t rows, size_t moves,
+int chess_ml_run(void *handle, const uint8_t *input, size_t rows, size_t moves,
                  float *policy, float *value, char *error) {
     @autoreleasepool {
         @try {

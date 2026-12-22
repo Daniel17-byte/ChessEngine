@@ -58,3 +58,50 @@ def test_miguel_coreml_parity(monkeypatch):
     for n in (1, 8, 32, 128, 129):
         x = torch.randint(2, (n, 18, 8, 8), generator=generator).float()
         torch.testing.assert_close(native(x), reference(x))
+
+
+@pytest.mark.skipif(not os.getenv('CHESS_TEST_COREML'), reason='requires a local Miguel V2 export and CoreML')
+def test_mcts_direct_coreml(monkeypatch):
+    import chess
+    from core.chess_ai import inference_policy
+    from search.mcts import MCTS
+
+    monkeypatch.setenv('CHESS_RUST_COREML', '1')
+    path = accelerated.paths.ROOT / 'models/production/miguelV2_best.pth'
+    net = accelerated.Runtime('coreml', path, 1964).eval()
+    mapping = inference_policy.mapping
+    engine = MCTS(net, torch.device('cpu'), mapping, list(mapping), None, batch_size=32)
+    engine.set_leaf_workers(2)
+    engine.full_search = True
+    board = chess.Board()
+    for move in 'e4 c5 Nf3 d6 d4 cxd4 Nxd4 Nf6 Nc3'.split():
+        board.push_san(move)
+    calls = []
+    predict = engine._predict_planes
+
+    def counted(planes, count):
+        calls.append(count)
+        return predict(planes, count)
+
+    monkeypatch.setattr(engine, '_predict_planes', counted)
+    for delta in (False, True):
+        engine.incremental = delta
+        results = []
+        for direct in (False, True):
+            calls.clear()
+            engine.direct_coreml = direct
+            engine.reset_tree()
+            engine.clear_cache()
+            root = engine._acquire_root(board)
+            assert engine._run_simulations(root, board, 256, competitive=True) == 256
+            assert bool(calls) == (not direct)
+            results.append([(c.move, c.visit_count, c.total_value) for c in root.children])
+        assert results[0] == results[1]
+
+    # A model hook must still see inference even when the direct path is enabled.
+    with net.register_forward_hook(lambda *_: None):
+        engine.reset_tree()
+        engine.clear_cache()
+        root = engine._acquire_root(board)
+        engine._run_simulations(root, board, 32)
+        assert calls

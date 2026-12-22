@@ -14,7 +14,7 @@ extern "C" {
     fn chess_ml_release(handle: *mut c_void);
     fn chess_ml_run(
         handle: *mut c_void,
-        input: *const f32,
+        input: *const u8,
         rows: usize,
         moves: usize,
         policy: *mut f32,
@@ -32,7 +32,7 @@ impl Drop for Model {
     }
 }
 
-#[pyclass]
+#[pyclass(frozen)]
 pub struct CoreML {
     model: Mutex<Model>,
     moves: usize,
@@ -83,6 +83,37 @@ impl CoreML {
             return Err(PyValueError::new_err("Expected [batch,18,8,8]"));
         };
         let input = board.to_vec(py)?;
+        let (policy, value) = self.run(py, rows, unsafe {
+            // Read only the initialized bytes of this owned float vector.
+            std::slice::from_raw_parts(
+                input.as_ptr().cast(),
+                std::mem::size_of_val(input.as_slice()),
+            )
+        })?;
+        Ok((output(py, &policy), output(py, &value)))
+    }
+}
+
+impl CoreML {
+    pub(crate) fn evaluate(
+        &self,
+        py: Python<'_>,
+        keys: &[crate::Position],
+        delta: bool,
+    ) -> PyResult<(Vec<f32>, Vec<f32>)> {
+        let mut input = vec![0u8; keys.len() * crate::features::STRIDE];
+        if delta {
+            crate::features::fill_delta(&mut input, keys)?;
+        } else {
+            crate::features::fill_batch(&mut input, keys)?;
+        }
+        self.run(py, keys.len(), &input)
+    }
+
+    fn run(&self, py: Python<'_>, rows: usize, input: &[u8]) -> PyResult<(Vec<f32>, Vec<f32>)> {
+        if rows.checked_mul(crate::features::STRIDE) != Some(input.len()) {
+            return Err(PyValueError::new_err("Invalid input length"));
+        }
         let mut policy = vec![
             0f32;
             rows.checked_mul(self.moves)
@@ -100,7 +131,7 @@ impl CoreML {
                 let ok = unsafe {
                     chess_ml_run(
                         model.0,
-                        input[i * 1152..].as_ptr(),
+                        input[i * crate::features::STRIDE..].as_ptr(),
                         count,
                         self.moves,
                         policy[i * self.moves..].as_mut_ptr(),
@@ -114,6 +145,6 @@ impl CoreML {
             }
             Ok(())
         })?;
-        Ok((output(py, &policy), output(py, &value)))
+        Ok((policy, value))
     }
 }

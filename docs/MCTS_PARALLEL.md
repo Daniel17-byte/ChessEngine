@@ -308,3 +308,16 @@ Loturile care cer o tablă Python pentru finaluri sau extensii ale politicii
 folosesc calea anterioară. Aceeași cale rămâne activă cu o coadă de inferență
 partajată sau cu două buffere. Pentru comparație setează
 `CHESS_DIRECT_BATCHES=0` înainte de pornire.
+
+### Predicții CoreML directe în arbore
+
+Pe macOS, cu `--strategy mcts --inference-backend coreml` și extensia
+recompilată, loturile directe compatibile trec din Rust la CoreML și înapoi
+în arbore fără apelul Python pentru predicție. Codificarea standard și cea
+incrementală folosesc aceleași funcții ca ruta intermediată de Python.
+
+Pentru comparație setează `CHESS_DIRECT_COREML=0`. Această opțiune păstrează
+backendul CoreML și dezactivează doar legătura directă cu arborele. Modelul
+cu hook-uri locale de tip forward, loturile speciale și cozile partajate
+păstrează ruta anterioară. Selecția `auto` rămâne independentă. În modul
+`mixed` căutarea principală folosește MPS, deci această optimizare nu se aplică.

@@ -204,6 +204,30 @@ impl Policy {
             }
             f32::from_ne_bytes(bytes.unwrap()[offset..offset + 4].try_into().unwrap())
         };
+        self.pack(
+            py,
+            &mut table,
+            keys,
+            width / 4,
+            |i| read(i * 4),
+            |i| values[i],
+            task.as_deref(),
+        )
+    }
+}
+
+impl Policy {
+    // Both the PyTorch buffer and native CoreML heads share the same legal softmax.
+    pub(crate) fn pack(
+        &self,
+        py: Python<'_>,
+        table: &mut Predictions,
+        keys: Vec<Position>,
+        width: usize,
+        read: impl Fn(usize) -> f32,
+        value: impl Fn(usize) -> f64,
+        task: Option<&crate::workers::LeafBatch>,
+    ) -> PyResult<()> {
         let mut ready = if let Some(batch) = task {
             Some(batch.take(py)?.into_iter().flatten())
         } else {
@@ -221,8 +245,8 @@ impl Policy {
                 .map(|mv| {
                     let j = self.mapping[index(mv)];
                     let mut v = f64::NEG_INFINITY;
-                    if j < width / 4 {
-                        let offset = i * width + 4 * j;
+                    if j < width {
+                        let offset = i * width + j;
                         let raw = read(offset);
                         if raw.is_finite() {
                             v = raw as f64;
@@ -232,7 +256,7 @@ impl Policy {
                     (mv, v)
                 })
                 .collect();
-            peak = self.extend(key, width / 4, &mut moves, peak)?;
+            peak = self.extend(key, width, &mut moves, peak)?;
             if peak.is_finite() {
                 let mut sum = 0.;
                 for (_, p) in &mut moves {
@@ -254,7 +278,7 @@ impl Policy {
                     py,
                     Packed {
                         moves,
-                        value: values[i],
+                        value: value(i),
                     },
                 )?
                 .into_any(),

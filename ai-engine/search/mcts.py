@@ -145,6 +145,7 @@ class MCTS:
         self.last_buffered = 0
         self.overlap_mps = os.getenv("CHESS_MPS_OVERLAP", "0") == "1"
         default_native = "1" if hasattr(getattr(rust, "Rollouts", None), "run") else "0"
+        self.direct_coreml = os.getenv("CHESS_DIRECT_COREML", "1") != "0"
         self.direct_batches = os.getenv("CHESS_DIRECT_BATCHES", "1") != "0"
         self.rust_control = os.getenv("CHESS_RUST_CONTROL", "1") != "0"
         self.last_native_control = False
@@ -698,6 +699,14 @@ class MCTS:
                     and getattr(self._evaluate_native, '__func__', None) is MCTS._evaluate_native
                     and getattr(self._predict, '__func__', None) is MCTS._predict):
                 rollouts.direct_batches(self._policy(), self.incremental, self.leaf_pool)
+                if (self.direct_coreml and hasattr(rollouts, 'connect_coreml')
+                        and str(self.device) == 'cpu' and self.model is not self.review_model):
+                    from models.accelerated import Runtime
+                    if (type(self.model) is Runtime and self.model.backend == 'coreml'
+                            and isinstance(self.model.native, self.rust.CoreML)
+                            and not self.model._forward_hooks and not self.model._forward_pre_hooks
+                            and 'forward' not in vars(self.model)):
+                        rollouts.connect_coreml(self.model.native)
             if self.compact_policy and self.extension and hasattr(rollouts, "promotion_extension"):
                 rollouts.promotion_extension(self.extension.promotions_only)
             if self.tree_workers > 1 and (isinstance(root, self.rust.Node) or hasattr(root, "arena_size")):
