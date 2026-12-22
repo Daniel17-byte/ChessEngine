@@ -6,6 +6,7 @@ from collections import Counter
 import chess
 from search.tactical_kernels import ordered, reversible_keys, remaining
 from search.native_search import rust
+from search.endgames import native_tables
 
 
 def native_enabled():
@@ -104,6 +105,8 @@ class Search:
         if self.native and 0 <= depth <= 48 and ply >= 0 and 0 <= b.halfmove_clock <= 150:
             # A null move can repeat after two plies. Include the complete
             # reversible prefix even when starting on a child during review.
+            self._syzygy = (native_tables(self.table_probe)
+                             if self.table_probe is not None and b.occupied.bit_count() <= 8 + depth else None)
             keys = reversible_keys(b)
             result = rust.alpha_beta(self, keys, b.halfmove_clock, ply, depth, alpha, beta,
                                      (pv, probe, extended), chess.Move.null(), remaining(self.deadline))

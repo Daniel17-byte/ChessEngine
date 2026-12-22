@@ -46,7 +46,7 @@ jobs:
       - run: pip install torch==2.15.0+cpu --extra-index-url https://download.pytorch.org/whl/cpu
       - run: pip install -r requirements.txt
       - run: sh scripts/build_mcts_rust.sh
-      - run: python -m pytest -q tests/test_rust_mcts.py tests/test_progress.py tests/test_metrics.py tests/test_move_quality.py tests/test_study_routes.py
+      - run: python -m pytest -q tests/test_rust_mcts.py tests/test_rust_syzygy.py tests/test_syzygy_search.py tests/test_progress.py tests/test_metrics.py tests/test_move_quality.py tests/test_study_routes.py
   compose:
     runs-on: ubuntu-latest
     steps:

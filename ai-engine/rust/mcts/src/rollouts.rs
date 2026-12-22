@@ -14,6 +14,10 @@ use std::collections::{HashMap, HashSet};
 #[derive(Default)]
 pub struct Rollouts {
     // Keep a strong reference to each node so its address cannot be recycled.
+    #[cfg(feature = "syzygy")]
+    syzygy: Option<Py<crate::syzygy::Syzygy>>,
+    #[cfg(feature = "syzygy")]
+    outcomes: HashMap<(crate::Position, u32), Option<i32>>,
     fast: bool,
     workers: Option<crate::paths::Paths>,
     extension_origins: u64,
@@ -27,6 +31,12 @@ impl Rollouts {
     #[new]
     fn new() -> Self {
         Self::default()
+    }
+
+    #[cfg(feature = "syzygy")]
+    fn set_syzygy(&mut self, tb: Py<crate::syzygy::Syzygy>) {
+        self.syzygy = Some(tb);
+        self.outcomes.clear();
     }
 
     fn enable_pipeline(&mut self, extension_origins: u64) {
@@ -312,6 +322,29 @@ impl Rollouts {
                         .transpose()?
                 };
                 let (board, key) = if let Some((key, half, full, promoted, terminal)) = native {
+                    #[cfg(feature = "syzygy")]
+                    let terminal = if terminal.is_none()
+                        && key.9 == 0
+                        && (key.6 | key.7).count_ones() <= 7
+                    {
+                        if let Some(tb) = &self.syzygy {
+                            let tb = tb.get();
+                            let exact = *self
+                                .outcomes
+                                .entry((key, half))
+                                .or_insert_with(|| py.allow_threads(|| tb.outcome(key, half)));
+                            if exact.is_some() {
+                                let name = intern!(py, "last_table_hits");
+                                engine
+                                    .setattr(name, engine.getattr(name)?.extract::<usize>()? + 1)?;
+                            }
+                            exact.map(f64::from)
+                        } else {
+                            None
+                        }
+                    } else {
+                        terminal
+                    };
                     if let Some(value) = terminal {
                         if arena.is_some() {
                             node.downcast::<ArenaNode>()?.try_borrow()?.backup(value);

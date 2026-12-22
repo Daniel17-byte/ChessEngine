@@ -17,7 +17,7 @@ python_bin="${PYO3_PYTHON:-python3}"
 if [ -z "${PYO3_PYTHON:-}" ] && [ -x venv/bin/python ]; then python_bin=venv/bin/python; fi
 set --
 if "$python_bin" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 10))'; then
-    set -- --no-default-features --features legacy
+    set -- --no-default-features --features legacy,syzygy
 fi
 cargo build --locked --manifest-path rust/mcts/Cargo.toml --release "$@"
 cp "$CARGO_TARGET_DIR/release/libmcts_rust.$ext" fastgame/mcts_rust.so.new

@@ -82,6 +82,8 @@ struct Search<'py> {
     bonuses: Bound<'py, PyDict>,
     killers: Bound<'py, PyDict>,
     evaluate: Bound<'py, PyAny>,
+    #[cfg(feature = "syzygy")]
+    syzygy: Option<Py<crate::syzygy::Syzygy>>,
     probe: Bound<'py, PyAny>,
     cancel: Bound<'py, PyAny>,
     null_move: Bound<'py, PyAny>,
@@ -345,6 +347,16 @@ impl<'py> Search<'py> {
             return Ok((0., none));
         }
         if ply > 0 && !self.probe.is_none() && b.occupied().len() <= 7 {
+            #[cfg(feature = "syzygy")]
+            if let Some(tb) = &self.syzygy {
+                let tb = tb.get();
+                if let Some(value) =
+                    py.allow_threads(|| tb.outcome(position_key(b), b.halfmove_clock() as u32))
+                {
+                    self.counters.table_hits += 1;
+                    return Ok((value as f64 * if max { 2. } else { -2. }, none));
+                }
+            }
             self.sync()?;
             if let Some(value) = self.probe.call1((&self.board,))?.extract::<Option<f64>>()? {
                 self.counters.table_hits += 1;
@@ -594,6 +606,8 @@ pub fn alpha_beta<'py>(
         bonuses: engine.getattr("history")?.downcast_into()?,
         killers: engine.getattr("killers")?.downcast_into()?,
         evaluate: engine.getattr("evaluate")?,
+        #[cfg(feature = "syzygy")]
+        syzygy: engine.getattr("_syzygy")?.extract()?,
         probe: engine.getattr("table_probe")?,
         cancel: engine.getattr("cancel_event")?,
         null_move,

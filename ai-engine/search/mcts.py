@@ -21,7 +21,7 @@ from search.opponent import ReplyCoverage, worst_replies
 from search.root_exploration import RootExploration
 from search.mcts_defense import pressure, review, tactical_pool
 from search.repetition import guard_checking_line, tactical_choice, verify_finish
-from search.endgames import root_solution, table_value
+from search.endgames import root_solution, table_value, native_tables
 from search.native_search import adaptive as kernels, search as native, rust
 
 try:
@@ -658,6 +658,10 @@ class MCTS:
                                      and (self.extension is None or type(self.extension) is PolicyExtension)
                                      and getattr(self._resolve_nonterminal, '__func__', None) is MCTS._resolve_nonterminal)
         if self.last_native_pipeline:
+            if self.draw_on_threefold and hasattr(rollouts, 'set_syzygy'):
+                tb = native_tables(table_value)
+                if tb is not None:
+                    rollouts.set_syzygy(tb)
             rollouts.enable_pipeline(self.extension.origins if self.extension else 0)
             if self.compact_policy and self.extension and hasattr(rollouts, "promotion_extension"):
                 rollouts.promotion_extension(self.extension.promotions_only)

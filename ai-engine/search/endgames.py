@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import time
 import chess.syzygy
+from search.native_search import rust
+from search.tactical_kernels import key, reversible_keys
 
 LOG = logging.getLogger(__name__)
 
@@ -16,10 +18,27 @@ def tables():
     folders = [layout.RESOURCES / "syzygy", *(Path(p) for p in paths if p)]
     tb = chess.syzygy.Tablebase()
     count = 0
-    for folder in dict.fromkeys(folders):
-        if folder.is_dir():
-            count += tb.add_directory(str(folder))
+    folders = [str(p) for p in dict.fromkeys(folders) if p.is_dir()]
+    for folder in folders:
+        count += tb.add_directory(folder)
+    if count and hasattr(rust, 'Syzygy') and os.getenv('CHESS_RUST_SYZYGY', '1') != '0':
+        try:
+            tb.native = rust.Syzygy(folders)
+            LOG.info("Rust Syzygy indexed %d files", tb.native.files)
+        except OSError as exc:
+            LOG.warning("Rust Syzygy unavailable, using python-chess: %s", exc)
     return tb if count else None
+
+
+def _native(tb):
+    return getattr(tb, 'native', None) if type(tb) is chess.syzygy.Tablebase else None
+
+
+def native_tables(probe):
+    # Custom probes, including test doubles, must retain their own semantics.
+    if probe is _default_probe and hasattr(rust, 'Syzygy'):
+        return _native(tables())
+    return None
 
 
 def table_move(board, deadline=None):
@@ -30,6 +49,18 @@ def table_move(board, deadline=None):
         return None
     # Always finish tiny local probes, even if inference already spent its budget.
     tiny = board.occupied.bit_count() <= 4
+    native = _native(tb)
+    if native is not None and type(board) is chess.Board and not board.chess960:
+        keys = reversible_keys(board)
+        seconds = None if deadline is None else deadline - time.monotonic()
+        result = native.root(keys, board.halfmove_clock, seconds)
+        if result is not None:
+            move, outcome = result
+            move = chess.Move(*move)
+            LOG.info("Rust Syzygy: %s outcome=%+d", move, outcome)
+            return move
+        if not tiny and deadline is not None and time.monotonic() >= deadline:
+            return None
     work = board.copy()
     scores = []
     incomplete = False
@@ -108,6 +139,11 @@ def table_value(board):
     tb = tables()
     if tb is None:
         return None
+    native = _native(tb)
+    if native is not None and type(board) is chess.Board and not board.chess960:
+        value = native.value(key(board), board.halfmove_clock)
+        if value is not None:
+            return value
     try:
         wdl = tb.probe_wdl(board)
         if abs(wdl) < 2:
@@ -117,3 +153,6 @@ def table_value(board):
         return wdl // 2
     except (KeyError, OSError):
         return None
+
+
+_default_probe = table_value

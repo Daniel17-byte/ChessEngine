@@ -60,7 +60,7 @@ export CHESS_RUST_CONTROL=1 CHESS_RUST_TACTICS=1
 - La șah standard, strategiile `mcts` și `model` folosesc codificarea în
   18 planuri din Rust. Evaluarea nativă include structura pionilor,
   mobilitatea, presiunea asupra regelui și analiza capturilor. Inferența
-  rețelei și integrarea Syzygy trec în continuare prin Python.
+  rețelei trece în continuare prin Python. Rust consultă direct tabelele Syzygy.
 - Variantele și extensiile vechi folosesc implementările compatibile.
   Pentru comparații, `CHESS_RUST_CONTROL=0` păstrează restul motorului
   și schimbă doar controlul simulărilor. `CHESS_RUST_TACTICS=0` dezactivează
@@ -146,7 +146,7 @@ tactice finale, latența rețelei sau managementul timpului din partide.
 Pentru șah standard, extensia Rust ordonează candidații după schimburile de
 material, mutarea preferată, mutările care au produs tăieri și istoricul lor.
 Verifică și condițiile de siguranță pentru null move. Python furnizează
-candidații rețelei, evaluările și accesul la Syzygy. Setarea
+candidații rețelei, evaluările și accesul de rezervă la Syzygy. Setarea
 `CHESS_RUST_ALPHA=0` selectează recursia de referință.
 
 Fiecare căutare Alpha-Beta are două cache-uri Rust reutilizate între iterații.
@@ -157,7 +157,7 @@ reversibile din căutare. Scorurile sondărilor și ale extensiilor au chei sepa
 Folosește câte un obiect `Search` pentru fiecare rădăcină și istoric de partidă.
 
 Tabla Python este actualizată înainte de apelurile pentru candidați, evaluare
-și Syzygy. Contoarele Rust sunt adăugate la `search.stats` la ieșirea din
+și consultarea tabelelor prin Python. Contoarele Rust sunt adăugate la `search.stats` la ieșirea din
 căutare, inclusiv la întrerupere. `search.table` expune diagnosticul rădăcinii
 pentru căutarea nativă. `search._native_table.sizes()` raportează numărul
 de scoruri și de liste de mutări când extensia este disponibilă.
@@ -197,3 +197,28 @@ cu o sămânță fixă. Ambele versiuni primesc aceeași ordine. Se raportează
 mediana timpului pe rundă, numărul total de alegeri schimbate și pozițiile
 la care versiunile au decis diferit. Măsurarea exclude inferența și căutarea
 MCTS. Nu estimează Elo.
+
+## Syzygy în Rust
+
+Buildul implicit folosește `shakmaty` și `shakmaty-syzygy` (GPL-3.0-or-later).
+Versiunile fixate în Cargo.lock necesită Rust 1.97 sau mai recent. Pentru
+un build fără aceste biblioteci, folosește opțiunile Cargo
+`--no-default-features --features buffer` pe Python 3.11+ sau
+`--no-default-features --features legacy` pe Python 3.10.
+
+Motorul indexează `resources/syzygy` și directoarele din `SYZYGY_PATH`.
+Fișierele sunt deschise la cerere. Pentru șah standard fără drepturi de rocadă,
+Rust consultă tabelele la rădăcină și în MCTS și Alpha-Beta până la șapte piese.
+Disponibilitatea depinde de material și de fișierele locale. WDL indică
+rezultatul după resetarea contorului. DTZ ajută la verificarea limitei de
+50 de mutări. Cu acoperire incompletă, motorul acceptă direct o mutare
+din tabele numai dacă victoria este demonstrată. La o citire nerezolvată,
+încearcă și python-chess, apoi continuă căutarea dacă rezultatul rămâne necunoscut.
+
+Setarea `CHESS_RUST_SYZYGY=0` înainte de pornire selectează python-chess.
+Compară implementările pe poziții de 3–5 piese cu fișierele locale deja
+accesate, separat de inferență și de simulările MCTS.
+
+```bash
+./venv/bin/python -m evaluation.benchmarks.rust_syzygy --positions 1000 --rounds 2
+```

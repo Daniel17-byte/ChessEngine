@@ -9,6 +9,8 @@ mod guards;
 mod paths;
 mod policy;
 mod rollouts;
+#[cfg(feature = "syzygy")]
+mod syzygy;
 mod table;
 mod tactics;
 mod tree;
@@ -163,6 +165,8 @@ fn mcts_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tactics::finish::queen_choice, m)?)?;
     m.add_function(wrap_pyfunction!(tactics::motifs, m)?)?;
     m.add_function(wrap_pyfunction!(tactics::fork, m)?)?;
+    #[cfg(feature = "syzygy")]
+    m.add_class::<syzygy::Syzygy>()?;
     m.add_class::<guards::Guard>()?;
     m.add_function(wrap_pyfunction!(guards::move_guard, m)?)?;
     m.add_function(wrap_pyfunction!(guards::safe_replies, m)?)?;
