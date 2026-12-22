@@ -43,6 +43,34 @@ nu estimează Elo.
 
 ## Lichess
 
+Pentru două partide rapid în același proces, din `ai-engine`, pornește
+
+```sh
+./venv/bin/python integrations/lichess/lichess_bot.py \
+  --strategy mcts --inference-backend mixed --simulations 30000 --depth 7 \
+  --threads 12 --tree-workers 4 --mcts-workers 2 --opening auto --book-moves 20 \
+  --ponder --ponder-seconds 10 --clock 10+0 --max-games 2 --auto-challenge --allow-rated
+```
+
+Comanda trimite provocări rated de 600 de secunde fără increment și selectează
+adversarii după ratingul rapid. Provocările primite pot avea orice cadență.
+`--max-games` este implicit 1 și limitează partidele noi. La reconectare,
+botul urmărește toate partidele începute, inclusiv cele peste limita curentă.
+
+În MCTS, arborii și istoricul rămân separate. Când mai multe partide sunt
+active, coada de inferență grupează pozițiile și păstrează până la 4.096
+de predicții brute ale rețelei principale. Analiza tactică Mixed păstrează
+CoreML separat. Urgențele de timp au prioritate, apoi pozițiile tactice.
+Ponder pornește numai când nicio partidă nu cere o mutare și este oprit
+când începe o căutare de joc.
+
+La începutul mutării, botul împarte `--tree-workers` la numărul de partide
+active, cu minimum un worker per arbore. Dacă există căutări concurente,
+reduce plafonul simulărilor pentru noua căutare în funcție de prioritate.
+Căutările deja începute își păstrează bugetul. `--threads` rămâne setarea
+globală PyTorch. Jurnalul afișează `active`, `searching`, `priority`, `sims`
+și `tree_workers` pentru mutări.
+
 - `--strategy mcts --ponder --ponder-workers 2` analizează simultan până la două
   răspunsuri ale adversarului. Valorile acceptate sunt 1–4, implicit 1.
   Toate variantele împart timpul din `--ponder-seconds`. Numai o variantă

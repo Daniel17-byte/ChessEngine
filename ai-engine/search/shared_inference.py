@@ -1,12 +1,22 @@
 """One frozen network per queue. Only raw neural predictions cross tree boundaries."""
 from collections import OrderedDict
 from concurrent.futures import Future
-from queue import Queue, Empty
+from itertools import count
+from queue import PriorityQueue, Empty
 from threading import Lock, Thread
 from time import monotonic
 
 import numpy as np
 import torch
+
+
+class InferenceLane:
+    """Per-search priority, sharing only raw network outputs with other games."""
+    def __init__(self, queue, priority):
+        self.queue, self.priority, self.model = queue, priority, queue.model
+
+    def predict(self, keys, array, cancel=None):
+        return self.queue.predict(keys, array, cancel, priority=self.priority)
 
 
 class SharedInference:
@@ -18,7 +28,8 @@ class SharedInference:
         self.cache_size = cache_size
         self.cache = OrderedDict()
         self.multi_head = False
-        self.queue = Queue(maxsize=32)
+        self.queue = PriorityQueue(maxsize=32)
+        self.sequence = count()
         self.lock = Lock()
         self.closed = False
         self.batches = self.rows = self.reused = 0
@@ -31,40 +42,46 @@ class SharedInference:
     def __exit__(self, *_):
         with self.lock:
             self.closed = True
-            self.queue.put(None)
+            self.queue.put((float('inf'), next(self.sequence), None))
         self.worker.join()
         self.cache.clear()
 
-    def predict(self, keys, array, cancel=None):
+    def lane(self, priority):
+        return InferenceLane(self, priority)
+
+    def predict(self, keys, array, cancel=None, *, priority=0):
         if not len(keys) or len(keys) != len(array):
             raise ValueError('Expected one key per input')
         future = Future()
         with self.lock:
             if self.closed or not self.worker.is_alive():
                 raise RuntimeError('Inference queue inactive')
-            self.queue.put((keys, array, cancel, future))
+            # Bound priority inversion without starving slower correspondence games.
+            rank = monotonic() - .010 * max(0, min(4, priority))
+            self.queue.put((rank, next(self.sequence), (keys, array, cancel, future)))
         return future.result()
 
     def _serve(self):
         while True:
-            job = self.queue.get()
+            rank, seq, job = self.queue.get()
             if job is None:
                 return
-            jobs = [job]
+            jobs = [(rank, seq, job)]
             count = len(job[0])
             until = monotonic() + self.wait
             closing = False
             while count < self.capacity:
                 try:
-                    job = self.queue.get(timeout=max(0., until - monotonic()))
+                    rank, seq, job = self.queue.get(timeout=max(0., until - monotonic()))
                 except Empty:
                     break
                 if job is None:
                     closing = True
                     break
-                jobs.append(job)
+                jobs.append((rank, seq, job))
                 count += len(job[0])
             try:
+                jobs = [entry[2] for entry in sorted(jobs)]
                 self._batch(jobs)
             except Exception as exc:
                 for *_, future in jobs:

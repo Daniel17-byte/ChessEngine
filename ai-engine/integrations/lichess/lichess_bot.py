@@ -20,6 +20,7 @@ import time
 from integrations.lichess.style import observe, weights
 from integrations.lichess.matchmaking import History
 from integrations.lichess.positions import initial_board
+from integrations.lichess.resources import allocate
 from urllib.parse import urlencode, quote
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
@@ -282,7 +283,7 @@ def challenge_allowed(challenge, allow_rated=False):
             and (allow_rated or not challenge.get('rated', False)))
 
 
-CLOCKS = {"1+0": (60, 0, "bullet"), "3+2": (180, 2, "blitz")}
+CLOCKS = {"1+0": (60, 0, "bullet"), "3+2": (180, 2, "blitz"), "10+0": (600, 0, "rapid")}
 
 
 def isolated_bot(source):
@@ -349,7 +350,7 @@ class Ponder:
                 if board.is_game_over():
                     return
                 stop = (now + (self.until - now) * shares[index] / sum(shares[index:])
-                        if queue is None else min(self.until, now + budget))
+                        if budget is None else min(self.until, now + budget))
                 bot = isolated_bot(predictor)
                 bot.mcts.shared_queue = queue
                 # Keep the whole vote until we know whether the server reply
@@ -388,12 +389,16 @@ class Ponder:
                          stats.get('overrides', []) if isinstance(stats, dict) else [])
 
             workers = getattr(self.live.mcts, 'ponder_workers', 1)
+            shared = self.runner.inference if self.runner.strategy == 'mcts' else None
             if self.runner.strategy == 'mcts' and isinstance(workers, int) and workers > 1 and len(options) > 1:
                 from concurrent.futures import ThreadPoolExecutor
                 from search.shared_inference import SharedInference
                 count = min(len(options), workers)
                 # Weighted waves reserve time for lower-ranked predictions.
-                with SharedInference(predictor.mcts.model, predictor.mcts.device) as queue, \
+                from contextlib import nullcontext
+                session = (nullcontext(shared.lane(0)) if shared is not None else
+                           SharedInference(predictor.mcts.model, predictor.mcts.device))
+                with session as queue, \
                         ThreadPoolExecutor(count, thread_name_prefix='ponder') as pool:
                     for start in range(0, len(options), count):
                         if self.cancel.is_set() or self.runner.stop.is_set():
@@ -406,11 +411,12 @@ class Ponder:
                         futures = [pool.submit(line, i, options[i], queue, scale * shares[i]) for i in group]
                         for future in futures:
                             future.result()
-                LOG.info('Ponder inference batches=%d positions=%d duplicates=%d',
-                         queue.batches, queue.rows, queue.reused)
+                if shared is None:
+                    LOG.info('Ponder inference batches=%d positions=%d duplicates=%d',
+                             queue.batches, queue.rows, queue.reused)
             else:
                 for index, reply in enumerate(options):
-                    line(index, reply)
+                    line(index, reply, shared.lane(0) if shared is not None else None)
         except Exception:
             LOG.exception('Ponder failed; using regular search')
         finally:
@@ -467,8 +473,12 @@ class Ponder:
 
 
 class Runner:
-    def __init__(self, api, bot, account_id, allow_rated=False, auto_challenge=False, strategy='mcts', simulations=4000, depth=DEFAULT_DEPTH, clock=None, ponder_seconds=0, history=None):
+    def __init__(self, api, bot, account_id, allow_rated=False, auto_challenge=False, strategy='mcts', simulations=4000, depth=DEFAULT_DEPTH, clock=None, ponder_seconds=0, history=None, max_games=1):
         self.api, self.bot, self.account_id = api, bot, account_id
+        if max_games < 1:
+            raise ValueError('max_games must be positive')
+        self.max_games = max_games
+        self.inference = None
         self.allow_rated = allow_rated or auto_challenge
         self.auto_challenge = auto_challenge
         self.clock = clock
@@ -488,6 +498,10 @@ class Runner:
         self.lock = threading.Lock()
         self.searching = set()
         self.stop = threading.Event()
+
+    def full(self):
+        # Caller holds self.lock. Reservations are handled separately by pending.
+        return len(self.active) >= self.max_games
 
     def game(self, game_id, live=None):
         bot = live if live is not None else self.bot
@@ -595,8 +609,17 @@ class Runner:
                                  state.get('wtime' if color else 'btime'), budget)
                         with self.lock:
                             self.searching.add(game_id)
+                            active_count, busy_count = len(self.active), len(self.searching)
                             if self.current_ponder:
                                 self.current_ponder.cancel.set()
+                        if self.strategy == 'mcts' and self.inference is not None:
+                            plan = allocate(board, speed, state.get('wtime' if color else 'btime'),
+                                            simulations, self.bot.mcts.tree_workers, active_count, busy_count)
+                            simulations = plan.simulations
+                            bot.mcts.tree_workers = plan.tree_workers
+                            bot.mcts.shared_queue = self.inference.lane(plan.priority) if active_count > 1 else None
+                            LOG.info('%s active=%d searching=%d priority=%d sims=%d tree_workers=%d',
+                                     game_id, active_count, busy_count, plan.priority, simulations, plan.tree_workers)
                         previous_extra = depth - self.depth
                         deadline = None if budget is None else started + budget
                         if self.strategy == 'mcts':
@@ -665,6 +688,8 @@ class Runner:
                         finally:
                             with self.lock:
                                 self.searching.discard(game_id)
+                        if self.stop.is_set():
+                            return
                         LOG.info('%s clocks (ms): white=%s black=%s', game_id, state.get('wtime'), state.get('btime'))
                         if move is None or move not in board.legal_moves:
                             raise ValueError('Model returned an illegal move')
@@ -693,7 +718,7 @@ class Runner:
                                 (budget is None or budget - elapsed > -0.1) and
                                 (state.get('wtime' if color else 'btime') or 0) > 5000):
                             with self.lock:
-                                if (len(self.active) <= 1 and not self.searching and not after.is_game_over()
+                                if (not self.searching and not after.is_game_over()
                                         and not (self.ponder_worker and self.ponder_worker.is_alive())):
                                     if self.strategy == 'mcts':
                                         bot.mcts.post_book = opening_window and (first_search_ply is None or opening_index < 4)
@@ -714,6 +739,8 @@ class Runner:
                     LOG.warning('Game %s: HTTP %s; reconnecting', game_id, exc.code)
                     self.stop.wait(60 if exc.code == 429 else 3)
                 except (URLError, OSError, ValueError):
+                    if self.stop.is_set():
+                        return
                     if ponder:
                         ponder.cancel.set()
                     LOG.warning('Game %s: stream interrupted; reconnecting', game_id)
@@ -722,6 +749,7 @@ class Runner:
             if ponder:
                 ponder.cancel.set()
             with self.lock:
+                self.searching.discard(game_id)
                 self.active.discard(game_id)
             if awake is not None:
                 awake.terminate()
@@ -739,7 +767,9 @@ class Runner:
             raise ValueError('Missing active game list')
         for game in games:
             self.event({'type': 'gameStart', 'game': {'id': game['gameId']}})
-        return bool(games)
+        # Reconnect every game already started, even after lowering the limit.
+        with self.lock:
+            return len({g['gameId'] for g in games} | self.active) >= self.max_games
 
     def event(self, event):
         kind = event.get('type')
@@ -751,14 +781,18 @@ class Runner:
                 if self.pending == 'creating':
                     self.early_status[game_id] = 'accepted'
                 self.history.resolve(game_id, 'accepted')
-                self.pending = None
-                if self.active:
-                    LOG.warning('Server already started multiple games. Isolating %s and pausing ponder', game_id)
+                if self.pending == game_id:
+                    self.pending = None
+                if self.full():
+                    LOG.warning('Following existing game %s above --max-games, pausing new challenges', game_id)
                 if self.current_ponder:
                     self.current_ponder.cancel.set()
                 self.active.add(game_id)
             LOG.info('Following https://lichess.org/%s', game_id)
-            threading.Thread(target=self.game, args=(game_id, isolated_bot(self.bot)), daemon=True).start()
+            live = isolated_bot(self.bot)
+            if self.inference is not None:
+                live.cancel_event = live.mcts.cancel_event = self.stop
+            threading.Thread(target=self.game, args=(game_id, live), daemon=True).start()
         elif kind in ('challengeCanceled', 'challengeDeclined'):
             status = 'declined' if kind == 'challengeDeclined' else 'canceled'
             with self.lock:
@@ -773,7 +807,7 @@ class Runner:
                 return
             ready = ready_for_game()
             with self.lock:
-                busy = not ready or bool(self.active) or (self.pending is not None
+                busy = not ready or self.full() or (self.pending is not None
                         and (self.auto_challenge or time.monotonic() < self.pending_until))
                 accept = not busy and challenge_allowed(challenge, self.allow_rated)
             if accept:
@@ -783,7 +817,7 @@ class Runner:
                         if time.monotonic() >= self.pending_until:
                             self.pending = None
             with self.lock:
-                accept = accept and not self.active and self.pending is None
+                accept = accept and not self.full() and self.pending is None
                 if accept:
                     self.pending = challenge['id']
                     self.pending_until = time.monotonic() + 25
@@ -795,7 +829,7 @@ class Runner:
     def auto_step(self):
         now = time.monotonic()
         with self.lock:
-            if not self.connected or self.active or now < self.next_challenge:
+            if not self.connected or self.full() or now < self.next_challenge:
                 return
             self.next_challenge = now + 25
 
@@ -850,7 +884,7 @@ class Runner:
                 or self.restore_games()):
             return
         with self.lock:
-            if not self.connected or self.active or self.pending or self.stop.is_set():
+            if not self.connected or self.full() or self.pending or self.stop.is_set():
                 return
             attempt = self.history.reserve(opponent, speed, strength)
             if attempt is None:
@@ -957,12 +991,18 @@ def main():
     parser.add_argument('--mcts-batch-size', type=int, help='Batch cap (default 32 fixed or 128 with --dynamic-batches)')
     parser.add_argument('--threads', type=int, default=8, help='PyTorch CPU threads')
     parser.add_argument('--allow-rated', action='store_true', help='Also accept rated challenges')
+    parser.add_argument('--max-games', type=int, default=1,
+                        help='Maximum simultaneous games to accept or start (default 1)')
     parser.add_argument('--clock', choices=CLOCKS, help='Clock for outgoing challenges only (default 3+2)')
     parser.add_argument('--auto-challenge', action='store_true', help='Automatically challenge online BOTs rated above 2000 to rated games (default 3+2)')
     parser.add_argument('--review-games', action=argparse.BooleanOptionalAction, default=True,
                         help='Queue offline Stockfish review after each finished game')
     parser.add_argument('--check', action='store_true', help='Check account/model without accepting or playing games')
     args = parser.parse_args()
+    if args.max_games < 1:
+        parser.error('--max-games must be positive')
+    if args.max_games > 1 and args.strategy == 'stockfish':
+        parser.error('One Stockfish UCI session can only play one game at a time')
     if args.ponder is None:
         args.ponder = args.strategy in ('model', 'hybrid') and args.depth > 1
     if not math.isfinite(args.ponder_seconds) or args.ponder_seconds <= 0:
@@ -1081,6 +1121,7 @@ def main():
         depth=args.depth,
         history=history,
         clock=args.clock,
+        max_games=args.max_games,
         ponder_seconds=args.ponder_seconds if args.ponder else 0,
     )
     runner.review_games = args.review_games
@@ -1089,8 +1130,22 @@ def main():
         'casual/rated' if runner.allow_rated else 'casual',
         'ON' if args.auto_challenge else 'OFF',
     )
+    LOG.info('Maximum concurrent games=%d outgoing clock=%s', args.max_games, args.clock or '3+2')
     try:
-        runner.run()
+        if args.strategy == 'mcts' and args.max_games > 1:
+            from search.shared_inference import SharedInference
+            with SharedInference(bot.mcts.model, bot.mcts.device, wait_ms=.20, cache_size=4096) as queue:
+                runner.inference = queue
+                try:
+                    runner.run()
+                finally:
+                    runner.stop.set()
+                    if runner.current_ponder:
+                        runner.current_ponder.cancel.set()
+                    LOG.info('Shared inference batches=%d positions=%d reused=%d',
+                             queue.batches, queue.rows, queue.reused)
+        else:
+            runner.run()
     except KeyboardInterrupt:
         runner.stop.set()
         if runner.current_ponder:

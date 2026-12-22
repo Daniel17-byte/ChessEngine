@@ -896,6 +896,7 @@ class MCTS:
             worker = copy.copy(self)
             worker.device = torch.device('cpu')
             worker.model = self.review_model
+            worker.shared_queue = None  # The shared queue belongs to the primary network.
             worker._cache = (self.new_cache() if isinstance(self._cache, Predictions)
                              and worker._native_model(worker.model) is not None else {})
             worker._review_base = self._cache
