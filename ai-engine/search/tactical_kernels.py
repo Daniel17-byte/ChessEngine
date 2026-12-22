@@ -21,10 +21,21 @@ def key(b):
             b.occupied_co[True], b.occupied_co[False], b.turn, b.castling_rights, b.ep_square)
 
 
+def move_guard(board):
+    if standard(board) and hasattr(backend, 'move_guard') and 0 <= board.halfmove_clock <= 150:
+        # Twofold avoidance needs the full reversible path even after three plies.
+        return backend.move_guard(reversible_keys(board), board.halfmove_clock)
+    return None
+
+
 def history(board, depth):
     # Three occurrences require at least eight reversible plies.
     if board.halfmove_clock + depth < 8 or not board.move_stack:
         return [key(board)]
+    return reversible_keys(board)
+
+
+def reversible_keys(board):
     cursor = board.copy(stack=board.halfmove_clock)
     keys = [key(cursor)]
     while cursor.move_stack:

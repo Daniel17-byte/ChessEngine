@@ -143,3 +143,54 @@ def test_rust_encoder_without_cython(monkeypatch):
         expected = _encode_board_numpy(board)
         np.testing.assert_array_equal(_fast_encode(board), expected)
         np.testing.assert_array_equal(engine._encode_native([engine._position_key(board)])[0], expected)
+
+
+@pytest.mark.skipif(not hasattr(rust, 'move_guard'), reason='Rebuild Rust guards')
+def test_move_guards_against_real_history(monkeypatch):
+    boards = list(positions())
+    cycle = chess.Board()
+    for uci in 'g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1'.split():
+        cycle.push_uci(uci)
+        boards.append(cycle.copy())
+    for half in (97, 98, 99):
+        boards.append(chess.Board(f'7k/5K2/8/6Q1/8/8/8/8 w - - {half} 77'))
+    monkeypatch.setattr(tactical_kernels, 'backend', None)
+    for index, board in enumerate(boards):
+        guard = rust.move_guard(tactical_kernels.reversible_keys(board), board.halfmove_clock)
+        assert guard is not None, board.fen()
+        side = board.turn
+        lead = repetition.material(board, side)
+        key = tactical_kernels.key(board)
+        assert rust.safe_replies(key, not side, 1) == repetition.safe_replies(board, not side, 1, None)
+        assert rust.exposed_queen(key) == any(
+            tactical_kernels.see(board, m) >= 300
+            for m in board.generate_legal_captures(to_mask=board.queens & board.occupied_co[not side]))
+        moves = list(board.legal_moves)
+        sample = moves if index >= len(boards) - 10 else moves[:2]
+        for move in sample:
+            raw = (move.from_square, move.to_square, move.promotion)
+            board.push(move)
+            try:
+                count = 3 if board.is_repetition(3) else 2 if board.is_repetition(2) else 1
+                assert guard.repetition(raw) == count
+                progress = board.is_checkmate() or (
+                    not board.is_game_over() and count == 1
+                    and not board.can_claim_threefold_repetition() and not board.can_claim_fifty_moves()
+                    and repetition.safe_replies(board, side, lead, None))
+                assert guard.progress(raw) == progress, board.fen()
+                result = 'play'
+                if board.is_checkmate():
+                    result = 'win'
+                elif board.is_game_over() or count == 3 or board.is_fifty_moves():
+                    result = 'draw'
+                else:
+                    for reply in list(board.legal_moves):
+                        board.push(reply)
+                        mating = board.is_checkmate()
+                        board.pop()
+                        if mating:
+                            result = 'loss'
+                            break
+                assert guard.outcome(raw) == result, board.fen()
+            finally:
+                board.pop()

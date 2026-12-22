@@ -88,3 +88,21 @@ def test_mcts_review_rejects_mating_reply_in_both_backends(monkeypatch):
         assert choice == moves[1] and not board.move_stack
         results.append((stats['depth'], stats['scores']))
     assert results[0] == results[1]
+
+
+def test_native_ordering_and_null_guards(monkeypatch):
+    if not hasattr(rust, "move_guard"):
+        pytest.skip("Rebuild native ordering")
+    def unexpected(*args):
+        pytest.fail("native search called portable ordering")
+    for line, allowed in [('e4', True), ('e4 a6 e5 d5', False), ('Nf3 Nf6 Ng1 Ng8', False)]:
+        board = chess.Board()
+        search = Search(board, lambda b, _: list(b.legal_moves)[:3], lambda b: 0.)
+        search.native = search.null_move = True
+        for san in line.split():
+            board.push_san(san)
+        for method in ('_rank', '_cutoff', '_ordered_candidates', 'null_safe'):
+            monkeypatch.setattr(search, method, unexpected)
+        search.run(4, 0., .1, pv=False)
+        assert search.last_native
+        assert bool(search.stats['null_probes']) == allowed

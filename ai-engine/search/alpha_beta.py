@@ -4,7 +4,7 @@ import math
 import os
 from collections import Counter
 import chess
-from search.tactical_kernels import ordered, key, remaining
+from search.tactical_kernels import ordered, reversible_keys, remaining
 from search.native_search import rust
 
 
@@ -91,13 +91,7 @@ class Search:
         if self.native and 0 <= depth <= 48 and ply >= 0 and 0 <= b.halfmove_clock <= 150:
             # A null move can repeat after two plies. Include the complete
             # reversible prefix even when starting on a child during review.
-            keys = [key(b)]
-            if b.halfmove_clock and b.move_stack:
-                cursor = b.copy(stack=b.halfmove_clock)
-                while cursor.move_stack:
-                    cursor.pop()
-                    keys.append(key(cursor))
-                keys.reverse()
+            keys = reversible_keys(b)
             result = rust.alpha_beta(self, keys, b.halfmove_clock, ply, depth, alpha, beta,
                                      (pv, probe, extended), chess.Move.null(), remaining(self.deadline))
             if result is not None:

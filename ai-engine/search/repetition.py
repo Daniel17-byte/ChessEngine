@@ -2,9 +2,13 @@
 import logging
 import time
 import chess
-from search.tactical_kernels import evaluation as native_eval
+from search.tactical_kernels import evaluation as native_eval, move_guard
 
 LOG = logging.getLogger(__name__)
+
+
+def _raw(move):
+    return move.from_square, move.to_square, move.promotion
 
 
 def played_result(board):
@@ -23,7 +27,7 @@ def material(board, side):
                for piece, value in enumerate((1, 3, 3, 5, 9), start=1))
 
 
-def prefer_progress(board, chosen, alternatives, deadline=None):
+def prefer_progress(board, chosen, alternatives, deadline=None, *, guard=None):
     """Lazy alternatives are ordered by the engine, not by legal move order."""
     if len(board.move_stack) < 3 or board.halfmove_clock < 3 or board.is_irreversible(chosen):
         return chosen
@@ -32,26 +36,34 @@ def prefer_progress(board, chosen, alternatives, deadline=None):
     if lead < 0:
         return chosen
 
-    work = board.copy()
-    work.push(chosen)
-    if not work.is_repetition(2):
+    guard = guard or move_guard(board)
+    occurrences = guard.repetition(_raw(chosen)) if guard else None
+    work = None
+    if occurrences is None:
+        work = board.copy()
+        work.push(chosen)
+        occurrences = 3 if work.is_repetition(3) else 2 if work.is_repetition(2) else 1
+        work.pop()
+    if occurrences < 2 or (occurrences == 2 and lead == 0):
         return chosen
-    third = work.is_repetition(3)
-    if not third and lead == 0:
-        return chosen
-    work.pop()
 
     for candidate in alternatives():
         if deadline is not None and time.monotonic() >= deadline:
             break
         if candidate == chosen:
             continue
-        work.push(candidate)
-        safe = work.is_checkmate() or (
-            not work.is_game_over() and not work.is_repetition(2)
-            and not work.can_claim_threefold_repetition() and not work.can_claim_fifty_moves()
-            and safe_replies(work, side, lead, deadline))
-        work.pop()
+        safe = guard.progress(_raw(candidate)) if guard else None
+        if safe is None:
+            if work is None:
+                work = board.copy()
+            work.push(candidate)
+            safe = work.is_checkmate() or (
+                not work.is_game_over() and not work.is_repetition(2)
+                and not work.can_claim_threefold_repetition() and not work.can_claim_fifty_moves()
+                and safe_replies(work, side, lead, deadline))
+            work.pop()
+        elif deadline is not None and time.monotonic() >= deadline:
+            break
         if safe:
             LOG.info("Avoided repetition %s -> %s (material %+d)", chosen, candidate, lead)
             return candidate
@@ -60,6 +72,12 @@ def prefer_progress(board, chosen, alternatives, deadline=None):
 
 def safe_replies(board, side, lead, deadline):
     # Conservative guard: don't trade a draw for mate or a lost material edge.
+    try:
+        safe = native_eval(board, 'safe_replies', side, lead, deadline=deadline)
+    except TimeoutError:
+        return False
+    if safe is not None:
+        return safe
     for reply in board.legal_moves:
         if deadline is not None and time.monotonic() >= deadline:
             return False
@@ -78,12 +96,20 @@ def protected_move(board, chosen, alternatives, deadline=None, *, rejected=()):
     """Preserve engine ranking unless the chosen move allows immediate mate or pat."""
     from search.mate_search import forced_mate
 
-    chosen = prefer_progress(board, chosen, lambda: (m for m in alternatives() if m not in rejected), deadline)
     if deadline is not None and time.monotonic() >= deadline:
         return chosen
-    work = board.copy()
+    guard = move_guard(board)
+    chosen = prefer_progress(board, chosen, lambda: (m for m in alternatives() if m not in rejected),
+                             deadline, guard=guard)
+    if deadline is not None and time.monotonic() >= deadline:
+        return chosen
 
     def outcome(move):
+        if guard:
+            result = guard.outcome(_raw(move))
+            if result is not None:
+                return result
+        work = board.copy()
         work.push(move)
         try:
             if work.is_checkmate():
@@ -98,6 +124,7 @@ def protected_move(board, chosen, alternatives, deadline=None, *, rejected=()):
 
     danger = outcome(chosen)
     if danger == 'draw':
+        work = board.copy(stack=False)
         work.push(chosen)
         # Repetition was handled separately, including saving draws.
         if not work.is_stalemate() or material(work, board.turn) <= 0:
@@ -143,6 +170,12 @@ def prevent_stalemate(board, chosen):
     exact = table_move(board, time.monotonic() + .005)
     if exact is not None:
         return exact
+    guard = move_guard(board)
+    if guard:
+        replacement = chess.Move(*guard.avoid_stalemate(_raw(chosen)))
+        if replacement != chosen:
+            LOG.warning("Stalemate avoided: %s -> %s", chosen, replacement)
+        return replacement
     work = board.copy()
     # With no tables, require an alternative retaining an edge after every capture.
     for move in board.legal_moves:
@@ -179,8 +212,11 @@ def queen_guard(board, chosen, alternatives, deadline):
     if deadline is not None:
         stop = max(now + .004, min(stop, deadline))
     try:
-        replies = work.generate_legal_captures(to_mask=work.queens & work.occupied_co[side])
-        if not any(see(work, reply, stop) >= 300 for reply in replies):
+        exposed = native_eval(work, 'exposed_queen', deadline=stop)
+        if exposed is None:
+            replies = work.generate_legal_captures(to_mask=work.queens & work.occupied_co[side])
+            exposed = any(see(work, reply, stop) >= 300 for reply in replies)
+        if not exposed:
             return chosen, False
         initial = balance(board)
         # A sacrifice is sound if every reply allows a proven mating continuation.

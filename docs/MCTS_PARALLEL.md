@@ -140,3 +140,25 @@ cu două în arenă. `fp16` raportează separat mutările alese după simulări,
 prima mutare legală din politica rețelei și abaterea evaluării la rădăcină.
 Aceste teste măsoară căutarea MCTS, fără carte de deschideri, verificările
 tactice finale, latența rețelei sau managementul timpului din partide.
+
+## Alpha-Beta și verificarea mutării finale
+
+Pentru șah standard, extensia Rust ordonează candidații după schimburile de
+material, mutarea preferată, mutările care au produs tăieri și istoricul lor.
+Verifică și condițiile de siguranță pentru null move. Python furnizează
+candidații rețelei, evaluările și accesul la Syzygy. Setarea
+`CHESS_RUST_ALPHA=0` selectează recursia de referință.
+
+Înaintea mutării, motorul verifică matul imediat, patul, repetările și
+posibilitatea adversarului de a cere remiza. Când există o soluție Syzygy
+pentru evitarea patului, aceasta are prioritate. Setarea
+`CHESS_RUST_TACTICS=0` dezactivează verificările Rust din adaptorul tactic.
+
+Compară separat căutarea cu evaluator simplu și rularea cu inferență pe CPU.
+Ambele teste verifică acordul dintre decizii și folosesc poziții fixe.
+
+```bash
+./venv/bin/python -m evaluation.benchmarks.rust_alpha --positions 128 --rounds 3
+CHESS_INFERENCE_DEVICE=cpu ./venv/bin/python -m evaluation.benchmarks.rust_alpha \
+  --model --positions 8 --depth 3 --width 3 --rounds 2
+```

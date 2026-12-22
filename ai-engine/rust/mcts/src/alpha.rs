@@ -27,6 +27,9 @@ struct Search<'py> {
     order: Bound<'py, PyDict>,
     stats: Bound<'py, PyAny>,
     scores: Bound<'py, PyDict>,
+    candidates: Bound<'py, PyAny>,
+    bonuses: Bound<'py, PyDict>,
+    killers: Bound<'py, PyDict>,
     evaluate: Bound<'py, PyAny>,
     probe: Bound<'py, PyAny>,
     cancel: Bound<'py, PyAny>,
@@ -88,6 +91,141 @@ impl<'py> Search<'py> {
         self.history.pop();
         self.board.call_method0(intern!(py, "pop"))?;
         result
+    }
+
+    fn null_safe(&self, b: &Board, depth: i32, bound: f64) -> bool {
+        if bound.abs() >= self.mate * 0.8
+            || !b.checkers().is_empty()
+            || i32::from(b.halfmove_clock()) + depth >= 95
+            || b.occupied().len() < 12
+        {
+            return false;
+        }
+        let pieces = b.colors(b.side_to_move()) & !(b.pieces(Piece::King) | b.pieces(Piece::Pawn));
+        if pieces.len() < 2
+            || (pieces & (b.pieces(Piece::Queen) | b.pieces(Piece::Rook))).is_empty()
+        {
+            return false;
+        }
+        // A double push only blocks null pruning if the en passant capture is legal.
+        if b.en_passant().is_some()
+            && b.generate_moves(|moves| {
+                b.pieces(Piece::Pawn).has(moves.from)
+                    && moves
+                        .into_iter()
+                        .any(|m| m.from.file() != m.to.file() && !b.occupied().has(m.to))
+            })
+        {
+            return false;
+        }
+        !self
+            .history
+            .iter()
+            .rev()
+            .take(b.halfmove_clock() as usize)
+            .skip(1)
+            .step_by(2)
+            .any(|old| b.same_position(old))
+    }
+
+    fn decode(b: &Board, mv: &Bound<'py, PyAny>) -> PyResult<cozy_chess::Move> {
+        let py = mv.py();
+        let u = (
+            mv.getattr(intern!(py, "from_square"))?.extract()?,
+            mv.getattr(intern!(py, "to_square"))?.extract()?,
+            mv.getattr(intern!(py, "promotion"))?.extract()?,
+        );
+        crate::tactics::convert(b, u)
+            .filter(|&m| b.is_legal(m))
+            .ok_or_else(|| PyValueError::new_err("Illegal alpha-beta candidate"))
+    }
+
+    fn ranked(
+        &self,
+        b: &Board,
+        key: &Bound<'py, PyAny>,
+        ply: usize,
+        preferred: &Bound<'py, PyAny>,
+        killers: &[Bound<'py, PyAny>],
+    ) -> PyResult<Vec<(Bound<'py, PyAny>, cozy_chess::Move, bool)>> {
+        let py = self.board.py();
+        let cached = self.order.get_item(key)?;
+        let hit = cached.is_some();
+        let row = if let Some(row) = cached {
+            self.count("order_hits")?;
+            row
+        } else {
+            self.candidates.call1((&self.board, ply))?
+        };
+        let white = b.side_to_move() == cozy_chess::Color::White;
+        let mut moves = Vec::new();
+        for item in row.try_iter()? {
+            let mv = item?;
+            let m = Self::decode(b, &mv)?;
+            let priority = if hit {
+                (0, 0)
+            } else {
+                crate::tactics::priority(b, m)
+            };
+            let rank = if !preferred.is_none() && mv.eq(preferred)? {
+                (3, 0)
+            } else if !killers.is_empty() && mv.eq(&killers[0])? {
+                (2, 0)
+            } else if killers.len() > 1 && mv.eq(&killers[1])? {
+                (2, -1)
+            } else {
+                (
+                    1,
+                    self.bonuses
+                        .get_item((white, &mv))?
+                        .map(|v| v.extract::<i64>())
+                        .transpose()?
+                        .unwrap_or(0),
+                )
+            };
+            moves.push((mv, m, priority, rank));
+        }
+        if !hit {
+            // Cache only the stable tactical ordering. History changes after every cutoff.
+            moves.sort_by_key(|r| std::cmp::Reverse(r.2));
+            if self.order.len() >= 8192 {
+                self.order.clear();
+            }
+            self.order
+                .set_item(key, PyTuple::new(py, moves.iter().map(|r| &r.0))?)?;
+        }
+        moves.sort_by_key(|r| std::cmp::Reverse(r.3));
+        Ok(moves
+            .into_iter()
+            .map(|(mv, m, _, rank)| (mv, m, rank.0 > 1))
+            .collect())
+    }
+
+    fn cutoff(
+        &self,
+        b: &Board,
+        ply: usize,
+        depth: i32,
+        mv: &Bound<'py, PyAny>,
+        killers: &[Bound<'py, PyAny>],
+    ) -> PyResult<()> {
+        let mut updated = vec![mv];
+        for old in killers {
+            if !mv.eq(old)? {
+                updated.push(old);
+                break;
+            }
+        }
+        self.killers
+            .set_item(ply, PyTuple::new(mv.py(), updated)?)?;
+        let key = (b.side_to_move() == cozy_chess::Color::White, mv);
+        let old = self
+            .bonuses
+            .get_item(key)?
+            .map(|v| v.extract::<i64>())
+            .transpose()?
+            .unwrap_or(0);
+        self.bonuses.set_item(key, old + i64::from(depth * depth))
     }
 
     fn run(&mut self, b: &Board, ply: usize, mut depth: i32, mut w: Window) -> ResultMove<'py> {
@@ -173,10 +311,7 @@ impl<'py> Search<'py> {
             && !w.probe
             && depth >= 4
             && ply > 0
-            && self
-                .engine
-                .call_method1(intern!(py, "null_safe"), (depth, ply, bound))?
-                .is_truthy()?
+            && self.null_safe(b, depth, bound)
         {
             let eval = self.engine.getattr(intern!(py, "static"))?;
             let estimate = if eval.is_none() {
@@ -221,38 +356,20 @@ impl<'py> Search<'py> {
                 }
             }
         }
-        let ordered = if let Some(row) = self.order.get_item(&order_key)? {
-            self.count("order_hits")?;
-            row
-        } else {
-            let row = self
-                .engine
-                .call_method1(intern!(py, "_ordered_candidates"), (ply,))?;
-            if self.order.len() >= 8192 {
-                self.order.clear();
-            }
-            self.order.set_item(&order_key, &row)?;
-            row
-        };
-        let (moves, killers): (Vec<Bound<'py, PyAny>>, Bound<'py, PyTuple>) = self
-            .engine
-            .call_method1(intern!(py, "_rank"), (ordered, ply, &preferred))?
-            .extract()?;
+        let killers: Vec<Bound<'py, PyAny>> = self
+            .killers
+            .get_item(ply)?
+            .map(|v| v.extract())
+            .transpose()?
+            .unwrap_or_default();
+        let moves = self.ranked(b, &order_key, ply, &preferred, &killers)?;
         let mut best = none.clone();
         let mut value = if max {
             f64::NEG_INFINITY
         } else {
             f64::INFINITY
         };
-        for (index, mv) in moves.into_iter().enumerate() {
-            let u = (
-                mv.getattr(intern!(py, "from_square"))?.extract()?,
-                mv.getattr(intern!(py, "to_square"))?.extract()?,
-                mv.getattr(intern!(py, "promotion"))?.extract()?,
-            );
-            let m = crate::tactics::convert(b, u)
-                .filter(|&m| b.is_legal(m))
-                .ok_or_else(|| PyValueError::new_err("Illegal alpha-beta candidate"))?;
+        for (index, (mv, m, protected)) in moves.into_iter().enumerate() {
             let next = crate::tactics::after(b, m);
             let scout = self.pvs && w.pv && index > 0 && depth >= 4;
             let mut narrow = Window {
@@ -279,8 +396,7 @@ impl<'py> Search<'py> {
                 && !b.pieces(Piece::Pawn).has(m.from)
                 && !(self.tactical && b.pieces(Piece::King).has(m.from))
                 && next.checkers().is_empty()
-                && !killers.contains(&mv)?
-                && !mv.eq(&preferred)?;
+                && !protected;
             let score = self.child(b, &mv, |s| {
                 if reduce {
                     s.count("reductions")?;
@@ -321,8 +437,7 @@ impl<'py> Search<'py> {
             if w.hi <= w.lo {
                 self.count("cutoffs")?;
                 if !w.probe && quiet {
-                    self.engine
-                        .call_method1(intern!(py, "_cutoff"), (ply, &mv, &killers, depth))?;
+                    self.cutoff(b, ply, depth, &mv, &killers)?;
                 }
                 break;
             }
@@ -373,6 +488,9 @@ pub fn alpha_beta<'py>(
         order: engine.getattr("order_cache")?.downcast_into()?,
         stats: engine.getattr("stats")?,
         scores: engine.getattr("root_scores")?.downcast_into()?,
+        candidates: engine.getattr("candidates")?,
+        bonuses: engine.getattr("history")?.downcast_into()?,
+        killers: engine.getattr("killers")?.downcast_into()?,
         evaluate: engine.getattr("evaluate")?,
         probe: engine.getattr("table_probe")?,
         cancel: engine.getattr("cancel_event")?,

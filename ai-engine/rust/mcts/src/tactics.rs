@@ -64,7 +64,7 @@ pub(crate) fn see(b: &Board, m: Move) -> i32 {
         });
     gain(b, m) - reply.map_or(0, |r| see(&next, r).max(0))
 }
-fn priority(b: &Board, m: Move) -> (i32, i32) {
+pub(crate) fn priority(b: &Board, m: Move) -> (i32, i32) {
     if gain(b, m) > 0 {
         let v = see(b, m);
         (if v >= 0 { 3 } else { 0 }, v)
