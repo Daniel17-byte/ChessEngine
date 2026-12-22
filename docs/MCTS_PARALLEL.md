@@ -53,7 +53,9 @@ Pentru două partide rapid în același proces, din `ai-engine`, pornește
 ```
 
 Comanda trimite provocări rated de 600 de secunde fără increment și selectează
-adversarii după ratingul rapid. Provocările primite pot avea orice cadență.
+adversarii după ratingul rapid. Pentru Classical folosește `--clock 30+0`
+sau `--clock 30+20`. Ambele selectează adversarii după ratingul Classical.
+Provocările primite pot avea orice cadență.
 `--max-games` este implicit 1 și limitează partidele noi. La reconectare,
 botul urmărește toate partidele începute, inclusiv cele peste limita curentă.
 

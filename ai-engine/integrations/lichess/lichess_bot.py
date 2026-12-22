@@ -283,7 +283,13 @@ def challenge_allowed(challenge, allow_rated=False):
             and (allow_rated or not challenge.get('rated', False)))
 
 
-CLOCKS = {"1+0": (60, 0, "bullet"), "3+2": (180, 2, "blitz"), "10+0": (600, 0, "rapid")}
+CLOCKS = {
+    "1+0": (60, 0, "bullet"),
+    "3+2": (180, 2, "blitz"),
+    "10+0": (600, 0, "rapid"),
+    "30+0": (1800, 0, "classical"),
+    "30+20": (1800, 20, "classical"),
+}
 
 
 def isolated_bot(source):

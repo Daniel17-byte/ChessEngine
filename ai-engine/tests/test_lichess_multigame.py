@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 
 import chess
 import numpy as np
+import pytest
 
 from integrations.lichess.lichess_bot import Runner, isolated_bot
 from integrations.lichess.resources import allocate
@@ -110,3 +111,17 @@ def test_priority_queue_skips_background_backlog():
             for future in (first, slow, fast):
                 future.result(timeout=5)
         assert seen == [1, 3, 2]
+
+
+@pytest.mark.parametrize('increment', [0, 20])
+@patch('integrations.lichess.lichess_bot.ready_for_game', return_value=True)
+def test_classical_outgoing_uses_classical_rating(_, increment):
+    runner = rapid_runner()
+    runner.clock = f'30+{increment}'
+    runner.api.stream.return_value = iter([
+        {'id': 'rapidbot', 'perfs': {'rapid': {'rating': 2400}}},
+        {'id': 'classicalbot', 'perfs': {'classical': {'rating': 2200}}}])
+    runner.auto_step()
+    runner.api.request.assert_called_with('/api/challenge/classicalbot', post=True, data={
+        'rated': 'true', 'clock.limit': 1800, 'clock.increment': increment,
+        'color': 'random', 'variant': 'standard'})
